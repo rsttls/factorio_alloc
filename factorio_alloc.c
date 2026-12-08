@@ -607,7 +607,9 @@ static void ensure_init(void) {
         if (cfg_color_kb < 0) cfg_color_kb = 0;
         if (cfg_color_kb > 60) cfg_color_kb = 60;
 
-        if (cfg_pool_gb <= 0) {
+        if (cfg_pool_gb < 0) {
+            cfg_pool_gb = 0; // explicitly force 2 MiB THP fallback
+        } else if (cfg_pool_gb == 0) {
             cfg_pool_gb = target_proc ? detect_free_1gb_hugepages() : 0;
         }
         if ((uint64_t)cfg_pool_gb > MAX_POOL_GB) cfg_pool_gb = (int)MAX_POOL_GB;
