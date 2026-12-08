@@ -4,6 +4,8 @@ A standalone, zero-dependency Linux `LD_PRELOAD` memory allocator engineered spe
 
 In large Factorio saves, steady-state simulation ticks spend very little time inside `malloc`/`free`—they are overwhelmingly **L3/DRAM latency bound** (often ~0.3–0.4 IPC during pointer-chasing across gigabytes of entities, fluid boxes, belts, and electric networks). `factorio_alloc` beats both stock `glibc` and 1 GiB HugeTLB `mimalloc` by eliminating TLB pressure, isolating hot entity types from passive map objects and load-time churn, and eliminating cache-set aliasing.
 
+> **Disclaimer:** Everything in this repository has been "vibe coded" using **Google's Gemini Carbon and Gemini Neon**. Treat this as an experimental prototype and proof of concept rather than battle-tested production software. I put this together because AI has recently made huge advancements in math and reasoning—not just in headline releases from Anthropic and other AI companies, but also in what I've seen commercially available models pull off at my university. This might be the fastest allocator for Factorio yet, or there might still be plenty of room to push it even further—nobody really knows, but it turns out modern AI is pretty great at this kind of low-level systems optimization.
+
 ## Benchmark Results
 
 All benchmarks below were run on an **AMD Ryzen 7 5800H** (Zen 3, 16 MiB shared L3, 10 × 1 GiB HugeTLB pages, Fedora Linux) in matched back-to-back sessions (`3` runs per configuration).
