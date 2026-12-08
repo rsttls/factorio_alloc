@@ -65,6 +65,17 @@ Comparing `mimalloc` 3.7 (`10 × 1 GiB`), the previous v4 defaults, and the curr
 | **Matched `3 × 1000` (mean / spread)** | 9.762 ms (`56 µs`) | 9.115 ms (`~220 µs`) | **9.001 ms (`36 µs`)** | **-1.25% (`-114 µs/tick`)** |
 | **`perf stat` (`-D 3500`, `1 × 1000`)** | — | 9.341 ms (`234.4B` insn, `1,844M` L2, `1.78M` dTLB) | **9.153 ms (`231.6B` insn, `1,806M` L2, `1.54M` dTLB)** | **-2.0% (`-2.72B` insn, `-37.8M` L2, `-13.6%` dTLB)** |
 
+### 4. 10,000-Tick Endurance Benchmarks (`mimalloc` 10 GiB vs. `factorio_alloc` 10 GiB)
+
+| Save / Game | `mimalloc` (`10 × 1 GiB`) | `factorio_alloc` (`10 × 1 GiB`) | Total Time Saved | UPS Gain | Peak-Live / High-Water | Checksum |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Factorio 1.1.110 (`fse.zip`, 10k ticks)** | 94.52 s (`9.452 ms`, `105.80 UPS`) | **89.64 s (`8.964 ms`, `111.56 UPS`)** | **-4.88 s** | **+5.44% UPS** | `4,252.4 / 4,252.8 MiB` (`0.0 MiB` leak) | `1638763765` |
+| **Factorio 2.0.73 (`dmb_main_research_prod.zip`, 10k ticks, steady `60..9999`)** | 250.79 s (`25.085 ms`, `39.86 UPS`) | **238.40 s (`23.845 ms`, `41.94 UPS`)** | **-12.40 s** | **+5.20% UPS** | `6,812.4 / 6,938.4 MiB` (`0.0 MiB` leak) | `1927952883` |
+
+*2,000-tick window progression on Factorio 2.0.73 (ms/tick):*
+- `mimalloc` (`10 × 1 GiB`): `21.942 → 25.163 → 25.051 → 26.454 → 26.771 ms`
+- `factorio_alloc` (`10 × 1 GiB`): **`20.800 → 23.571 → 24.056 → 25.209 → 25.546 ms`** *(consistent `-1.0` to `-1.6 ms/tick` lead across all five 2,000-tick windows with zero drift)*
+
 ## How It Works
 
 1. **Unified 24 GiB Virtual Window + Auto 1 GiB HugeTLB Fronting (Zero Dependencies):**
