@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <elf.h>
+#include <pthread.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <linux/mman.h>
 
@@ -16,33 +20,39 @@
 #endif
 
 // ============================================================================
-// factorio_alloc — Custom Linux LD_PRELOAD Allocator for Factorio
-// - Standalone unified 8 x 1 GiB HugeTLB pool (zero libmimalloc dependency)
-// - 64 KiB base page quantum:
+// factorio_alloc — Custom Linux LD_PRELOAD Allocator for Factorio (1.1 & 2.0+)
+// - Standalone unified 24 GiB virtual pool (zero external allocator deps):
+//     * Auto-claims all free 1 GiB HugeTLB pages at the front via MAP_FIXED
+//     * Seamless 2 MiB THP overflow behind 1 GiB huge pages
+// - 64 KiB base page quantum + compact 32-byte PageMeta:
 //     * 64 KiB -> 2 MiB geometric slabs for small/medium classes (<= 32832 B)
 //     * K x 64 KiB colored multi-page spans for large simulation arrays (> 32832 B)
 //     * OS mmap fallback if pool is exceeded or alignment > 64 KiB
 // - Portable x86_64 machine-code epilogue unwrapper for statically linked C++
-//   operator new / operator new[] / nothrow new (works on 1.1 & 2.1 stripped/PIE)
-// - Call-site promotion: cold singletons share per-class Nursery Arenas while
-//   high-volume entities, Lua states, and load-time churn sites promote to
-//   dedicated type-homogeneous Arenas (up to 4096 arenas)
-// - Exact binary min-heap per arena + lowest-bit slab bitmap compaction
-// - Zero-cost slack cache-set coloring + odd-64B power-of-2 anti-aliasing
+//   operator new / operator new[] / nothrow new (works on 1.1 & 2.0+ PIE/stripped)
+// - Call-site promotion (up to 8192 arenas) with 256B PC locality bucketing
+//   to co-locate sibling constructor allocations (e.g. Left & Right TransportLines)
+// - Exact binary min-heap per arena + lowest-bit slab bitmap compaction +
+//   single-slab recycle hysteresis (prevents 0->1->0 scratch pool_lock thrashing)
+// - Lock-free per-arena TLS magazine for worker threads only (eliminates cross-core
+//   spinlock bouncing during multi-threaded simulation while keeping main-thread
+//   save-load spatial bitmap ordering 100% intact)
+// - 64B cache-line alignment (>= 240 B) + odd-64B anti-aliasing (>= 512 B) +
+//   4 KiB L1d coloring on even-64B / small slabs
 // ============================================================================
 
 #define PAGE_SHIFT        16ULL                        // 64 KiB base quantum
 #define PAGE_SIZE         (1ULL << PAGE_SHIFT)         // 65,536 B
 #define MED_SLAB_PAGES    4U                           // 256 KiB for > 1024 B classes
-#define MAX_POOL_GB       12ULL
-#define MAX_PAGES         ((MAX_POOL_GB << 30) >> PAGE_SHIFT) // 196,608 pages
-#define PAGE_BM_WORDS     (MAX_PAGES / 64)             // 3,072 words (24 KiB)
-#define PAGE_BM_L1_WORDS  (PAGE_BM_WORDS / 64)         // 48 words
+#define MAX_POOL_GB       24ULL                        // 8+ GiB 1GiB-HugeTLB + seamless 2MiB-THP overflow
+#define MAX_PAGES         ((MAX_POOL_GB << 30) >> PAGE_SHIFT) // 393,216 pages
+#define PAGE_BM_WORDS     (MAX_PAGES / 64)             // 6,144 words (48 KiB)
+#define PAGE_BM_L1_WORDS  (PAGE_BM_WORDS / 64)         // 96 words
 
 #define MAX_CLASSES       128
 #define MAX_LUT_IDX       2053                         // (32832 + 15) >> 4
-#define MAX_ARENAS        4096
-#define PC_TABLE_SIZE     65536                        // Power of 2 (covers 17K+ sites at <30% load)
+#define MAX_ARENAS        8192
+#define PC_TABLE_SIZE     131072                       // Power of 2 (covers 30K+ sites at <25% load)
 #define WRAP_CACHE_SIZE   512
 #define MAX_OS_FALLBACKS  4096
 
@@ -53,22 +63,21 @@
 #define KIND_LARGE_TAIL   4
 
 typedef struct {
-    uint64_t  magic_mul;      // ceil(2^40 / slot_size) for exact 3-cycle slot index
-    uint64_t *bm;             // pointer into slab bitmap storage
+    union {
+        uint64_t *bm;         // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap)
+        size_t    usable_bytes; // KIND_LARGE_HEAD: exact usable capacity
+    };
     uint32_t  head_page;      // head page index for SLAB_TAIL / LARGE_TAIL
-    uint32_t  slot_size;      // bytes per slot (for SLAB_HEAD) or span_pages (for LARGE_HEAD)
-    size_t    usable_bytes;   // exact usable capacity for LARGE_HEAD
-    uint32_t  num_slots;
-    uint32_t  free_count;
+    uint32_t  free_count;     // KIND_SLAB_HEAD: free slots; KIND_LARGE_HEAD: span npages
+    uint32_t  num_slots;      // KIND_SLAB_HEAD: total slots in slab
     uint32_t  heap_pos;       // index in Arena::avail_heap (0xFFFFFFFF if not in heap)
-    uint16_t  base_bias;      // 64B-multiple cache-set color offset within tail slack
-    uint16_t  hint_word;
-    uint16_t  num_words;
-    uint16_t  bm_cap;
-    uint16_t  arena_id;
-    uint8_t   slab_pages;     // 1 (64 KiB) or 4 (256 KiB)
-    uint8_t   kind;
+    uint16_t  base_bias;      // 64B-multiple cache-set color offset
+    uint16_t  hint_word;      // first potentially non-zero bitmap word
+    uint16_t  arena_id;       // owning Arena index
+    uint8_t   slab_pages;     // 1..64 pages
+    uint8_t   kind;           // KIND_FREE..KIND_LARGE_TAIL
 } PageMeta;
+_Static_assert(sizeof(PageMeta) == 32, "PageMeta must remain 32 bytes");
 
 typedef struct __attribute__((aligned(64))) {
     int       lock;
@@ -101,6 +110,26 @@ typedef struct {
 #define TLS_PC_CACHE_SIZE 128 // 2 KiB per thread in L1d, prevents 1 MiB pc_table L2/L3 pollution
 static __thread __attribute__((tls_model("initial-exec"))) TlsPcEntry tls_pc_cache[TLS_PC_CACHE_SIZE];
 
+// Lock-free per-arena TLS magazine for worker threads only (!tls_is_main):
+// eliminates cross-core Arena spinlock bouncing on mid-tick worker scratch allocs
+// (<= 8256 B) while keeping main-thread save-load lowest-address spatial bitmap
+// ordering 100% intact. Uses an 8-byte initial-exec TLS pointer; table carved lazily.
+#define WTLS_BUCKETS 64
+#define WTLS_DEPTH   16
+typedef struct {
+    uint16_t arena_id;
+    uint16_t count;
+    void    *ptrs[WTLS_DEPTH];
+} WtlsBucket;
+typedef struct {
+    WtlsBucket b[WTLS_BUCKETS];
+} WtlsCache;
+
+static __thread __attribute__((tls_model("initial-exec"))) int tls_is_main;
+static __thread __attribute__((tls_model("initial-exec"))) WtlsCache *tls_wtls_ptr;
+static pthread_key_t wtls_key;
+static int           wtls_key_ready;
+
 // Packed single-word atomic entry: bits [63:48] = qword_delta, bits [47:0] = pc
 static uint64_t       wrap_cache[WRAP_CACHE_SIZE];
 
@@ -113,17 +142,21 @@ typedef struct {
 
 static uint8_t       *pool_base;
 static size_t         pool_size;
+static size_t         pool_huge_bytes;
 static uint32_t       pool_total_pages;
 static uint32_t       pool_high_water;
+static uint32_t       pool_live_pages;
+static uint32_t       pool_peak_pages;
 static int            pool_is_1gb;
 static int            pool_lock;
+static uintptr_t      exe_load_bias;
 
 // Global free 64 KiB page bitmap (bit 1 = free, bit 0 = allocated)
 static uint64_t       page_bm_l2[PAGE_BM_WORDS];
 static uint64_t       page_bm_l1[PAGE_BM_L1_WORDS];
 static uint32_t       large_color_seq;
 
-// Metadata bump pool (demand-paged for slab bitmaps & arena min-heaps)
+// Metadata bump pool (demand-paged THP for slab bitmaps, min-heaps, and worker TLS tables)
 #define META_POOL_BYTES (128ULL << 20)
 static uint8_t       *meta_pool;
 static size_t         meta_bump;
@@ -144,14 +177,21 @@ static int            pc_lock;
 static OsAllocEntry   os_allocs[MAX_OS_FALLBACKS];
 static int            os_lock;
 
-// Runtime configuration flags (tuned defaults from fse.zip PMU & UPS sweeps)
-static int            cfg_pool_gb      = 8;
+// Runtime configuration flags (tuned defaults from Factorio 1.1 & 2.0 PMU/UPS sweeps)
+static int            cfg_pool_gb      = 0;  // 0 = auto-claim all free 1 GiB hugepages (up to MAX_POOL_GB)
 static int            cfg_unwrap       = 1;
 static int            cfg_promote      = 32;
+static int            cfg_pc_shift     = 8;  // right-shift caller PC (256B bucket) to co-locate sibling allocs
 static int            cfg_geom_slab    = 2;
 static int            cfg_full_recycle = 1;
+static int            cfg_recycle_hyst = 1;  // retain single initial slab of tiny scratch arenas (no pool_lock thrash)
+static int            cfg_wtls         = 1;  // lock-free per-arena TLS magazine on worker threads (!tls_is_main)
 static int            cfg_color        = 1;
+static int            cfg_odd64        = 1;  // odd-64B anti-aliasing for classes >= 512 B
+static int            cfg_align64      = 1;  // 64B cache-line alignment for classes >= 240 B
 static int            cfg_slack_col    = 1;
+static int            cfg_color_kb     = 4;  // 4 KiB L1d coloring slack on >= 512 KiB slabs
+static int            cfg_even_color   = 1;  // apply cfg_color_kb only to even-64B / <= 160 B classes
 static int            cfg_a48          = 0;
 static int            cfg_a600         = 1;
 static int            cfg_allow_8b     = 1;
@@ -336,6 +376,8 @@ static int32_t pool_alloc_pages(uint32_t npages) {
             if (p >= pool_total_pages) break;
             page_bm_clear_free(p);
             if (p + 1 > pool_high_water) pool_high_water = p + 1;
+            pool_live_pages += 1U;
+            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
             spin_unlock(&pool_lock);
             return (int32_t)p;
         }
@@ -376,6 +418,8 @@ static int32_t pool_alloc_pages(uint32_t npages) {
                 page_bm_clear_free(p + k);
             }
             if (p + npages > pool_high_water) pool_high_water = p + npages;
+            pool_live_pages += npages;
+            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
             spin_unlock(&pool_lock);
             return (int32_t)p;
         }
@@ -385,12 +429,16 @@ static int32_t pool_alloc_pages(uint32_t npages) {
     return -1;
 }
 
-static void pool_free_pages(uint32_t start_page, uint32_t npages) {
+static void pool_free_pages(uint32_t start_page, uint32_t npages, int clear_bm) {
     spin_lock(&pool_lock);
+    if (clear_bm) {
+        page_metas[start_page].bm = NULL;
+    }
     for (uint32_t k = 0; k < npages; k++) {
         page_metas[start_page + k].kind = KIND_FREE;
         page_bm_set_free(start_page + k);
     }
+    if (pool_live_pages >= npages) pool_live_pages -= npages;
     spin_unlock(&pool_lock);
 }
 
@@ -488,26 +536,80 @@ static int is_target_process(void) {
     return 1;
 }
 
+static int detect_free_1gb_hugepages(void) {
+    int fd = open("/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages", O_RDONLY);
+    if (fd < 0) return 8;
+    char buf[32];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    return atoi(buf);
+}
+
+static void arena_free_direct(void *p);
+
+static void wtls_flush_thread(void *arg) {
+    WtlsCache *c = (WtlsCache *)arg;
+    if (!c) return;
+    tls_wtls_ptr = NULL;
+    for (int i = 0; i < WTLS_BUCKETS; i++) {
+        uint16_t cnt = c->b[i].count;
+        c->b[i].count = 0;
+        for (uint16_t j = 0; j < cnt; j++) {
+            arena_free_direct(c->b[i].ptrs[j]);
+        }
+    }
+}
+
+static WtlsCache *wtls_get_or_init(void) {
+    WtlsCache *c = tls_wtls_ptr;
+    if (__builtin_expect(c != NULL, 1)) return c;
+    c = (WtlsCache *)meta_alloc(sizeof(WtlsCache));
+    if (!c) return NULL;
+    memset(c, 0, sizeof(WtlsCache));
+    tls_wtls_ptr = c;
+    if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
+        pthread_setspecific(wtls_key, c);
+    }
+    return c;
+}
+
 static void ensure_init(void) {
     if (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 2) return;
     int expected = 0;
     if (__atomic_compare_exchange_n(&init_state, &expected, 1, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        tls_is_main = 1;
         int target_proc  = is_target_process();
-        cfg_pool_gb      = env_flag("FA_POOL_GB",      8);
+        cfg_pool_gb      = env_flag("FA_POOL_GB",      0);
         cfg_unwrap       = env_flag("FA_UNWRAP",       1);
         cfg_promote      = env_flag("FA_PROMOTE",      32);
+        cfg_pc_shift     = env_flag("FA_PC_SHIFT",     8);
         cfg_geom_slab    = env_flag("FA_GEOM_SLAB",    2);
         cfg_full_recycle = env_flag("FA_FULL_RECYCLE", 1);
+        cfg_recycle_hyst = env_flag("FA_RECYCLE_HYST", 1);
+        cfg_wtls         = env_flag("FA_WTLS",         1);
         cfg_color        = env_flag("FA_COLOR",        1);
+        cfg_odd64        = env_flag("FA_ODD64",        1);
+        cfg_align64      = env_flag("FA_ALIGN64",      1);
         cfg_slack_col    = env_flag("FA_SLACK_COLOR",  1);
+        cfg_color_kb     = env_flag("FA_COLOR_KB",     4);
+        cfg_even_color   = env_flag("FA_EVEN_COLOR",   1);
         cfg_a48          = env_flag("FA_A48",          0);
         cfg_a600         = env_flag("FA_A600",         1);
         cfg_allow_8b     = env_flag("FA_ALLOW_8B",     1);
         cfg_tight_big    = env_flag("FA_TIGHT",        0);
         cfg_stats        = target_proc ? env_flag("FA_STATS", 0) : 0;
 
-        if (cfg_pool_gb < 1) cfg_pool_gb = 1;
+        if (cfg_pc_shift < 0) cfg_pc_shift = 0;
+        if (cfg_pc_shift > 16) cfg_pc_shift = 16;
+        if (cfg_color_kb < 0) cfg_color_kb = 0;
+        if (cfg_color_kb > 60) cfg_color_kb = 60;
+
+        if (cfg_pool_gb <= 0) {
+            cfg_pool_gb = target_proc ? detect_free_1gb_hugepages() : 0;
+        }
         if ((uint64_t)cfg_pool_gb > MAX_POOL_GB) cfg_pool_gb = (int)MAX_POOL_GB;
 
         meta_pool = mmap(NULL, META_POOL_BYTES, PROT_READ | PROT_WRITE,
@@ -522,19 +624,52 @@ static void ensure_init(void) {
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         madvise(pc_table, PC_TABLE_SIZE * sizeof(PcSite), MADV_HUGEPAGE);
 
+        // Detect PIE ASLR load bias from AT_PHDR so FA_STATS prints ELF-relative offsets
+        const Elf64_Phdr *phdr = (const Elf64_Phdr *)getauxval(AT_PHDR);
+        unsigned long phnum = getauxval(AT_PHNUM);
+        if (phdr && phnum > 0) {
+            for (unsigned long i = 0; i < phnum; i++) {
+                if (phdr[i].p_type == PT_PHDR) {
+                    exe_load_bias = (uintptr_t)phdr - (uintptr_t)phdr[i].p_vaddr;
+                    break;
+                }
+            }
+        }
+
         uint8_t *base = NULL;
         size_t mapped_sz = 0;
         if (target_proc) {
-            for (int gb = cfg_pool_gb; gb >= 1; gb--) {
-                size_t sz = (size_t)gb << 30;
-                void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE,
-                               -1, 0);
-                if (p != MAP_FAILED) {
-                    base = (uint8_t *)p;
-                    mapped_sz = sz;
-                    pool_is_1gb = 1;
-                    break;
+            // Reserve a 1 GiB-aligned 24 GiB contiguous virtual window backed by demand-paged 2 MiB THP,
+            // then overlay the front [0 .. huge_gb GiB) with static 1 GiB HugeTLB pages.
+            size_t total_sz = (size_t)MAX_POOL_GB << 30;
+            size_t align_1g = 1ULL << 30;
+            void *raw = mmap(NULL, total_sz + align_1g, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (raw != MAP_FAILED) {
+                uintptr_t raw_addr = (uintptr_t)raw;
+                uintptr_t aligned  = (raw_addr + align_1g - 1ULL) & ~(align_1g - 1ULL);
+                size_t lead_trim   = aligned - raw_addr;
+                size_t trail_trim  = align_1g - lead_trim;
+                if (lead_trim > 0)  munmap((void *)raw_addr, lead_trim);
+                if (trail_trim > 0) munmap((void *)(aligned + total_sz), trail_trim);
+                base = (uint8_t *)aligned;
+                mapped_sz = total_sz;
+                madvise(base, mapped_sz, MADV_HUGEPAGE);
+
+                for (int gb = cfg_pool_gb; gb >= 1; gb--) {
+                    size_t hsz = (size_t)gb << 30;
+                    void *hp = mmap(base, hsz, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED,
+                                    -1, 0);
+                    if (hp != MAP_FAILED) {
+                        pool_is_1gb = 1;
+                        pool_huge_bytes = hsz;
+                        break;
+                    }
+                    // Restore demand-paged THP backing if MAP_FIXED unmapped the range before failing
+                    void *rp = mmap(base, hsz, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+                    if (rp != MAP_FAILED) madvise(base, hsz, MADV_HUGEPAGE);
                 }
             }
         }
@@ -592,7 +727,9 @@ static void ensure_init(void) {
             cfg_color ? 1088 : 1024, // odd-64B (17*64): 1024B CompactDeque & NoiseProcedureOp
             1216,                // exact fit: 8*152B std::vector<FluidBox>
             1280,                // Sprite (1280 B)
+            cfg_odd64 ? 1472 : 1280, // odd-64B (23*64) bridge between 1344 and 1600
             1536,
+            cfg_odd64 ? 1728 : 1536, // odd-64B (27*64) bridge between 1600 and 1856
             1792,                // Lua (1792 B)
             1920,                // exact fit: 47,016 FluidBoxPrototypeCompound & Sprite (1920 B -> saves 8.6 MiB!)
             cfg_color ? 2112 : 2048, // odd-64B (33*64): 2048B CompactDeque<float> (43.3 MiB)
@@ -605,7 +742,8 @@ static void ensure_init(void) {
             cfg_color ? 4160 : 4096, // odd-64B (65*64): 4096B CompactDeque
             cfg_tight_big ? 4640 : 4672, // Surface::Chunk (4640 B, 885.2 MiB; prime 73*64 = 4672)
             4864,                // exact fit: 32*152B std::vector<FluidBox>
-            cfg_color ? 5184 : 5120, // odd-64B (81*64): FrameStyleSpecification (5072 B, 49.5 MiB) & Sprite (5120 B)
+            cfg_color ? 5184 : 5120, // odd-64B (81*64): FrameStyleSpecification (5072 B) & Sprite (5120 B)
+            5696,                // exact prime-64B (89*64): Factorio 2.0 Surface::Chunk (5688 B, saves ~100 MiB!)
             6208,
             cfg_color ? 8256 : 8192, // odd-64B (129*64): 8192B CompactDeque (11.7 MiB)
             9792,                // 64*152B std::vector<FluidBox> (9728 B)
@@ -624,9 +762,22 @@ static void ensure_init(void) {
             class_slots[num_classes++] = 8;
         }
 
-        // Deduplicate and enforce strictly ascending order
+        // Deduplicate, apply optional 64B alignment / odd-64B anti-aliasing, and enforce strictly ascending order
         for (uint32_t i = 0; i < nraw; i++) {
             uint32_t s = raw_slots[i];
+            if (cfg_align64 >= 2 && s >= 192U && (s & 63U) != 0) {
+                s = (s + 63U) & ~63U;
+            } else if (cfg_align64 >= 1 && s >= 240U && (s & 63U) != 0) {
+                s = (s + 63U) & ~63U;
+            }
+            if (cfg_color && (s == 512U || s == 1024U || s == 2048U || s == 4096U)) {
+                s += 64U;
+            }
+            if (cfg_odd64 >= 2 && s >= 256U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
+                s += 64U;
+            } else if (cfg_odd64 >= 1 && s >= 512U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
+                s += 64U;
+            }
             if (num_classes > 0 && s <= class_slots[num_classes - 1]) continue;
             class_slots[num_classes++] = s;
         }
@@ -664,31 +815,41 @@ static void ensure_init(void) {
 
 __attribute__((constructor))
 static void on_load(void) {
+    tls_is_main = 1;
     ensure_init();
+    if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
+        __atomic_store_n(&wtls_key_ready, 1, __ATOMIC_RELEASE);
+    }
 }
 
 __attribute__((destructor))
 static void on_exit_stats(void) {
+    if (tls_wtls_ptr) wtls_flush_thread(tls_wtls_ptr);
     if (!cfg_stats) return;
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
-        "\n[FAv4] pool: %.1f GiB (%s) | high-water: %u/%u pages (%.1f MiB) | arenas: %u/%u | "
-        "flags: unwrap=%d prom=%d geom=%d frec=%d col=%d slack=%d a48=%d a600=%d 8b=%d\n",
-        (double)pool_size / (1024.0 * 1024.0 * 1024.0),
+        "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | arenas: %u/%u | "
+        "flags: a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d\n",
+        (double)(pool_is_1gb ? pool_huge_bytes : pool_size) / (1024.0 * 1024.0 * 1024.0),
         pool_is_1gb ? "1GiB hugetlb" : "2MiB THP",
-        pool_high_water, pool_total_pages, (double)pool_high_water * 0.0625,
+        (double)pool_size / (1024.0 * 1024.0 * 1024.0),
+        (double)pool_peak_pages * 0.0625,
+        (double)pool_high_water * 0.0625,
         next_arena, MAX_ARENAS,
-        cfg_unwrap, cfg_promote, cfg_geom_slab, cfg_full_recycle,
-        cfg_color, cfg_slack_col, cfg_a48, cfg_a600, cfg_allow_8b);
+        cfg_align64, cfg_odd64, cfg_pc_shift, cfg_color_kb,
+        cfg_even_color, cfg_recycle_hyst, cfg_wtls);
 
     uint16_t top[15];
     int top_n = 0;
     for (uint16_t a = 0; a < next_arena; a++) {
         uint32_t pk_pages = arenas[a].peak_pages;
         if (pk_pages == 0) continue;
-        int ins = (top_n < 15) ? top_n++ : 14;
-        if (top_n == 15 && pk_pages <= arenas[top[14]].peak_pages) {
-            if (ins == 14) continue;
+        int ins;
+        if (top_n == 15) {
+            if (pk_pages <= arenas[top[14]].peak_pages) continue;
+            ins = 14;
+        } else {
+            ins = top_n++;
         }
         while (ins > 0 && pk_pages > arenas[top[ins - 1]].peak_pages) {
             top[ins] = top[ins - 1];
@@ -700,10 +861,14 @@ static void on_exit_stats(void) {
         Arena *a = &arenas[top[i]];
         double pk_mib   = (double)a->peak_pages * 0.0625;
         double live_mib = (double)a->live_pages * 0.0625;
+        uintptr_t rel_pc = a->caller_pc;
+        if (exe_load_bias && rel_pc >= exe_load_bias && rel_pc < exe_load_bias + (256ULL << 20)) {
+            rel_pc -= exe_load_bias;
+        }
         pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
             "  #%2d slot=%5u B | peak=%6.1f MiB (end=%5.1f MiB) | %s pc=0x%lx\n",
             i + 1, a->slot_size, pk_mib, live_mib,
-            a->is_nursery ? "nursery" : "dedic  ", (unsigned long)a->caller_pc);
+            a->is_nursery ? "nursery" : "dedic  ", (unsigned long)rel_pc);
     }
     if (pos > 0) (void)write(2, buf, (size_t)pos);
 }
@@ -714,8 +879,9 @@ static void on_exit_stats(void) {
 static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
     if (cfg_promote <= 0) return nursery_arena[bclass];
 
+    uintptr_t bucket_pc = cfg_pc_shift ? (caller >> cfg_pc_shift) : caller;
     uint64_t key = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
-                   ((uint64_t)caller & 0x0000FFFFFFFFFFFFULL);
+                   ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL);
     uint64_t h64 = hash64(key);
     uint32_t tidx = (uint32_t)(h64 & (TLS_PC_CACHE_SIZE - 1));
     if (__builtin_expect(tls_pc_cache[tidx].key == key, 1)) {
@@ -885,9 +1051,9 @@ static void *large_span_alloc(size_t size, size_t align, int zero) {
     }
 
     PageMeta *pm = &page_metas[start];
-    pm->head_page    = (uint32_t)start;
-    pm->slot_size    = npages;
     pm->usable_bytes = span_bytes - bias;
+    pm->head_page    = (uint32_t)start;
+    pm->free_count   = npages;
     pm->base_bias    = bias;
     pm->kind         = KIND_LARGE_HEAD;
 
@@ -902,6 +1068,18 @@ static void *large_span_alloc(size_t size, size_t align, int zero) {
 }
 
 static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
+    if (__builtin_expect(cfg_wtls && !tls_is_main, 0)) {
+        WtlsCache *wc = tls_wtls_ptr;
+        if (wc) {
+            WtlsBucket *bk = &wc->b[aid & (WTLS_BUCKETS - 1)];
+            if (__builtin_expect(bk->count > 0 && bk->arena_id == aid, 1)) {
+                void *p = bk->ptrs[--bk->count];
+                if (zero) memset(p, 0, req_size);
+                return p;
+            }
+        }
+    }
+
     Arena *a = &arenas[aid];
     spin_lock(&a->lock);
 
@@ -909,7 +1087,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
     if (__builtin_expect(a->avail_len == 0, 0)) {
         uint32_t spages = a->min_slab_pages;
         if (cfg_geom_slab > 0 && !a->is_nursery) {
-            uint32_t max_p = (cfg_geom_slab >= 2) ? 32U : 16U; // 16 = 1 MiB, 32 = 2 MiB
+            uint32_t max_p = (cfg_geom_slab >= 2) ? 32U : 16U;
             uint32_t shift = (a->slabs_minted < 5U) ? a->slabs_minted : 5U;
             spages <<= shift;
             if (spages > max_p) spages = max_p;
@@ -925,12 +1103,26 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
         }
         pidx = (uint32_t)np;
         size_t slab_bytes = (size_t)spages << PAGE_SHIFT;
-        uint32_t nslots = (uint32_t)(slab_bytes / a->slot_size);
+        int want_ckb = (cfg_color_kb > 0 && spages >= 8U);
+        if (want_ckb && cfg_even_color) {
+            // Odd-64B classes (>= 192 B) already sweep all L1d/L2 sets naturally;
+            // only reserve coloring slack for even-64B / small classes (<= 160 B, 256 B, 384 B).
+            uint32_t s = a->slot_size;
+            int is_odd64 = (s >= 192U) && ((s & 63U) == 0) && (((s >> 6) & 1U) == 1U);
+            if (is_odd64) want_ckb = 0;
+        }
+        size_t min_slack = want_ckb ? ((size_t)cfg_color_kb << 10) : 0ULL;
+        size_t max_slack = (slab_bytes >> 4) & ~63ULL;
+        if (min_slack > max_slack) min_slack = max_slack;
+
+        uint32_t nslots = (uint32_t)((slab_bytes - min_slack) / a->slot_size);
+        if (nslots == 0U) nslots = 1U;
         size_t tail_slack = slab_bytes - (size_t)nslots * a->slot_size;
 
         uint16_t bias = 0;
         if (cfg_slack_col && tail_slack >= 64ULL) {
             uint32_t max_lines = (uint32_t)(tail_slack >> 6);
+            if (max_lines > 1023U) max_lines = 1023U;
             uint32_t seq = a->color_seq++;
             bias = (uint16_t)(((seq * 29U) % (max_lines + 1U)) << 6);
         }
@@ -940,22 +1132,26 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
         uint32_t nwords = full_w + (rem_b ? 1U : 0U);
 
         PageMeta *pm = &page_metas[pidx];
-        if (!pm->bm || pm->bm_cap < nwords) {
-            pm->bm = (uint64_t *)meta_alloc((size_t)nwords * sizeof(uint64_t));
-            pm->bm_cap = (uint16_t)nwords;
+        uint64_t bm_cap = pm->bm ? pm->bm[-1] : 0ULL;
+        if (!pm->bm || bm_cap < nwords) {
+            uint64_t *raw = (uint64_t *)meta_alloc((size_t)(nwords + 1U) * sizeof(uint64_t));
+            if (__builtin_expect(!raw, 0)) {
+                spin_unlock(&a->lock);
+                pool_free_pages(pidx, spages, 0);
+                return os_fallback_alloc(req_size, 16, zero);
+            }
+            raw[0] = nwords;
+            pm->bm = raw + 1;
         }
         for (uint32_t i = 0; i < full_w; i++) pm->bm[i] = ~0ULL;
         if (rem_b) pm->bm[full_w] = (1ULL << rem_b) - 1ULL;
 
-        pm->magic_mul  = a->magic_mul;
         pm->head_page  = pidx;
-        pm->slot_size  = a->slot_size;
         pm->num_slots  = nslots;
         pm->free_count = nslots;
         pm->heap_pos   = 0xFFFFFFFFU;
         pm->base_bias  = bias;
         pm->hint_word  = 0;
-        pm->num_words  = (uint16_t)nwords;
         pm->arena_id   = aid;
         pm->slab_pages = (uint8_t)spages;
         pm->kind       = KIND_SLAB_HEAD;
@@ -976,7 +1172,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
     PageMeta *pm = &page_metas[pidx];
     uint64_t *bm = pm->bm;
     uint32_t w = pm->hint_word;
-    uint32_t nw = pm->num_words;
+    uint32_t nw = (pm->num_slots + 63U) >> 6;
     while (w < nw && bm[w] == 0) w++;
     uint64_t bits = bm[w];
     uint32_t b = (uint32_t)__builtin_ctzll(bits);
@@ -986,7 +1182,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
         arena_heap_remove(a, pidx);
     }
 
-    size_t ssz = pm->slot_size;
+    size_t ssz = a->slot_size;
     size_t bias = pm->base_bias;
     spin_unlock(&a->lock);
 
@@ -1043,6 +1239,45 @@ static inline void *dispatch_aligned_alloc(size_t align, size_t size, uintptr_t 
     return large_span_alloc(size, align, 0);
 }
 
+static void arena_free_direct(void *p) {
+    uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    uint32_t head = page_metas[pidx].head_page;
+    PageMeta *pm  = &page_metas[head];
+    Arena *a = &arenas[pm->arena_id];
+    int recycle = 0;
+    uint32_t spages = pm->slab_pages;
+
+    spin_lock(&a->lock);
+    uintptr_t coff = off - ((uintptr_t)head << PAGE_SHIFT) - pm->base_bias;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * a->magic_mul) >> 40);
+    uint32_t w = slot >> 6;
+    uint32_t b = slot & 63U;
+    pm->bm[w] |= (1ULL << b);
+    if (w < pm->hint_word) pm->hint_word = (uint16_t)w;
+    uint32_t fc = ++pm->free_count;
+    if (fc == 1U) {
+        arena_heap_push(a, head);
+    }
+    // Recycle completely empty slabs back to the lowest-address global page pool.
+    // With cfg_recycle_hyst=1, retain a single initial slab of small scratch arenas
+    // (peak_pages <= min_slab_pages) so 0->1->0 scratch arenas never thrash pool_lock + bitmap refills,
+    // while arenas that grew larger still recycle 100% back to the pool.
+    int can_recycle_last = cfg_full_recycle && !a->is_nursery && pm->num_slots >= 32U &&
+                           (!cfg_recycle_hyst || a->peak_pages > a->min_slab_pages);
+    if (fc == pm->num_slots && (a->avail_len > 1U || can_recycle_last)) {
+        arena_heap_remove(a, head);
+        a->live_pages -= spages;
+        if (a->live_pages == 0) a->slabs_minted = 0;
+        recycle = 1;
+    }
+    spin_unlock(&a->lock);
+
+    if (recycle) {
+        pool_free_pages(head, spages, 0);
+    }
+}
+
 static inline void dispatch_free(void *p) {
     if (!p) return;
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -1053,39 +1288,31 @@ static inline void dispatch_free(void *p) {
         PageMeta *pm  = &page_metas[head];
 
         if (__builtin_expect(pm->kind == KIND_SLAB_HEAD, 1)) {
-            Arena *a = &arenas[pm->arena_id];
-            int recycle = 0;
-            uint32_t spages = pm->slab_pages;
-
-            spin_lock(&a->lock);
-            uintptr_t coff = off - ((uintptr_t)head << PAGE_SHIFT) - pm->base_bias;
-            uint32_t slot = (uint32_t)(((uint64_t)coff * pm->magic_mul) >> 40);
-            uint32_t w = slot >> 6;
-            uint32_t b = slot & 63U;
-            pm->bm[w] |= (1ULL << b);
-            if (w < pm->hint_word) pm->hint_word = (uint16_t)w;
-            uint32_t fc = ++pm->free_count;
-            if (fc == 1U) {
-                arena_heap_push(a, head);
+            if (__builtin_expect(cfg_wtls && !tls_is_main, 0)) {
+                uint16_t aid = pm->arena_id;
+                if (arenas[aid].slot_size <= 8256U) {
+                    WtlsCache *wc = wtls_get_or_init();
+                    if (__builtin_expect(wc != NULL, 1)) {
+                        WtlsBucket *bk = &wc->b[aid & (WTLS_BUCKETS - 1)];
+                        if (bk->count == 0) {
+                            bk->arena_id = aid;
+                            bk->ptrs[0] = p;
+                            bk->count = 1;
+                            return;
+                        }
+                        if (bk->arena_id == aid && bk->count < WTLS_DEPTH) {
+                            bk->ptrs[bk->count++] = p;
+                            return;
+                        }
+                    }
+                }
             }
-            // Recycle completely empty slabs back to the lowest-address global page pool
-            if (fc == pm->num_slots &&
-                (a->avail_len > 1U || (cfg_full_recycle && !a->is_nursery && pm->num_slots >= 32U))) {
-                arena_heap_remove(a, head);
-                a->live_pages -= spages;
-                if (a->live_pages == 0) a->slabs_minted = 0;
-                recycle = 1;
-            }
-            spin_unlock(&a->lock);
-
-            if (recycle) {
-                pool_free_pages(head, spages);
-            }
+            arena_free_direct(p);
             return;
         }
 
         if (pm->kind == KIND_LARGE_HEAD) {
-            pool_free_pages(head, pm->slot_size);
+            pool_free_pages(head, pm->free_count, 1);
             return;
         }
         return;
@@ -1100,7 +1327,7 @@ static inline size_t query_usable_size(void *p) {
     if (__builtin_expect(off < psz, 1)) {
         uint32_t head = page_metas[off >> PAGE_SHIFT].head_page;
         PageMeta *pm  = &page_metas[head];
-        if (pm->kind == KIND_SLAB_HEAD)  return pm->slot_size;
+        if (pm->kind == KIND_SLAB_HEAD)  return arenas[pm->arena_id].slot_size;
         if (pm->kind == KIND_LARGE_HEAD) return pm->usable_bytes;
         return 0;
     }
