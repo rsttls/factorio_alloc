@@ -31,6 +31,8 @@ All benchmarks below were run in matched sessions comparing five configurations:
 | **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `9.23 / 9.27 / 9.23` | 9.243 ms | 108.19 UPS | 7.94 ms | +25.4% UPS | baseline (1 GiB) |
 | **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`8.77 / 8.73 / 8.77`** | **8.757 ms** | **114.19 UPS** | **7.59 ms** | **+32.4% UPS** | **+5.6% UPS** |
 
+> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+
 **Long Run (`2 × 10000` ticks, checksum `1638763765`):**
 
 | Allocator | Run 1 / 2 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
@@ -57,6 +59,8 @@ Run with `--benchmark-verbose all`, reporting steady-state ticks omitting the fi
 | **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 20.709 ms (`32 µs`) | 48.29 UPS | 11,081 µs | 2,180 µs | 2,450 µs | 1,639 µs | **1,230 µs** | +19.5% UPS | baseline (1 GiB) |
 | **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **19.747 ms (`18 µs`)** | **50.64 UPS** | **10,427 µs** | **2,149 µs** | **2,404 µs** | **1,604 µs** | 1,257 µs | **+25.3% UPS** | **+4.9% UPS** |
 
+> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+
 **Long Run (`2 × 10000` ticks, steady-state `60..9999`, checksum `1927952883`):**
 
 | Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
@@ -81,11 +85,13 @@ On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions 
 
 | Allocator | Run 1 / 2 / 3 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | `9.07 / 8.52 / 8.75` | 8.779 ms | 113.90 UPS | 7.80 ms | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `7.60 / 7.45 / 7.37` | 7.472 ms | 133.83 UPS | 6.63 ms | +17.5% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | `7.09 / 7.03 / 7.01` | **7.041 ms** | **142.02 UPS** | **6.34 ms** | **+24.7% UPS** | **+6.1% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `7.26 / 7.28 / 7.31` | 7.285 ms | 137.27 UPS | 6.53 ms | +20.5% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`6.85 / 6.84 / 6.85`** | **6.848 ms** | **146.03 UPS** | **6.12 ms** | **+28.2% UPS** | **+6.4% UPS** |
+| **Stock `glibc`** | `9.02 / 8.46 / 8.81` | 8.763 ms | 114.11 UPS | 7.76 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `7.44 / 7.38 / 7.40` | 7.403 ms | 135.08 UPS | 6.64 ms | +18.4% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | `7.08 / 7.04 / 7.01` | **7.040 ms** | **142.05 UPS** | **6.28 ms** | **+24.5% UPS** | **+5.2% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `7.25 / 7.34 / 7.34` | 7.309 ms | 136.81 UPS | 6.52 ms | +19.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`6.89 / 6.85 / 6.92`** | **6.889 ms** | **145.15 UPS** | **6.13 ms** | **+27.2% UPS** | **+6.1% UPS** |
+
+> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
 
 **Long Run (`2 × 10000` ticks, checksum `1638763765`):**
 
@@ -103,11 +109,13 @@ On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions 
 
 | Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | 20.177 ms (`1,506 µs`) | 49.56 UPS | 11,103 µs | 2,047 µs | 2,221 µs | 1,397 µs | 1,077 µs | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 18.872 ms (`147 µs`) | 52.99 UPS | 10,310 µs | 2,112 µs | **1,891 µs** | 1,693 µs | **892 µs** | +6.9% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | **17.538 ms (`66 µs`)** | **57.02 UPS** | **9,572 µs** | **1,975 µs** | 2,009 µs | **1,315 µs** | 961 µs | **+15.0% UPS** | **+7.6% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 18.813 ms (`203 µs`) | 53.15 UPS | 10,295 µs | 2,126 µs | 1,911 µs | 1,593 µs | 895 µs | +7.2% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **17.422 ms (`119 µs`)** | **57.40 UPS** | **9,508 µs** | **1,971 µs** | 2,017 µs | **1,287 µs** | 957 µs | **+15.8% UPS** | **+8.0% UPS** |
+| **Stock `glibc`** | 20.362 ms (`1,622 µs`) | 49.11 UPS | 11,189 µs | 2,060 µs | 2,216 µs | 1,486 µs | 1,059 µs | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 18.839 ms (`235 µs`) | 53.08 UPS | 10,340 µs | 2,119 µs | **1,926 µs** | 1,556 µs | **906 µs** | +8.1% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **17.521 ms (`2 µs`)** | **57.07 UPS** | **9,578 µs** | **1,979 µs** | 2,011 µs | **1,291 µs** | 961 µs | **+16.2% UPS** | **+7.5% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 18.867 ms (`156 µs`) | 53.00 UPS | 10,302 µs | 2,130 µs | **1,894 µs** | 1,657 µs | **889 µs** | +7.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **17.386 ms (`28 µs`)** | **57.52 UPS** | **9,479 µs** | **1,969 µs** | 2,015 µs | **1,286 µs** | 955 µs | **+17.1% UPS** | **+8.5% UPS** |
+
+> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
 
 **Long Run (`2 × 10000` ticks, steady-state `60..9999`, checksum `1927952883`):**
 
@@ -121,10 +129,10 @@ On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions 
 
 ## How It Works
 
-1. **Unified 24 GiB Virtual Window + Auto 1 GiB HugeTLB Fronting (Zero Dependencies):**
-   Reserves a 1 GiB-aligned 24 GiB contiguous virtual address range backed by 2 MiB THP, automatically reads `/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages`, and overlays all available 1 GiB HugeTLB pages (`MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED`) at the front. Lowest-address page allocation keeps working sets up to your reserved 1 GiB huge page count 100% inside 1 GiB TLB entries while spilling seamlessly into 2 MiB THP for even larger saves.
+1. **Unified 24 GiB Virtual Window + Lazy 1 GiB HugeTLB Fronting (Zero Dependencies):**
+   Reserves a 1 GiB-aligned 24 GiB contiguous virtual address range backed by `2 MiB` THP, automatically reads `/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages`, and lazily overlays `1 GiB` HugeTLB slices (`MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED`, `FA_LAZY=1`) at the front on demand. Factorio only claims the `1 GiB` huge pages it actually touches (e.g., `5 GiB` on `fse.zip`, `8 GiB` on `dmb_main_research_prod.zip`), keeping working sets inside `1 GiB` TLB entries while spilling seamlessly into `2 MiB` THP for even larger saves. Hot allocator metadata (`meta_pool`, `page_metas`, and `pc_table`) is also `2 MiB`-aligned and backed by `MADV_HUGEPAGE`.
 2. **Portable C++ `operator new` Epilogue Unwrapper:**
-   Linux Factorio binaries statically link `libstdc++`, funneling almost all C++ allocations through a single `operator new` address. `factorio_alloc` inspects the return-site machine-code epilogue (`test %rax,%rax; je/jne; [add $imm8,%rsp | pop]; ret`) once per unique call site (cached via a single-word atomic table) to unwrap statically linked `operator new` / `operator new[]` / `nothrow new` frames safely—without hardcoded addresses, debug symbols, or frame pointers (works on both non-PIE 1.1 and PIE 2.0/2.1).
+   Linux Factorio binaries statically link `libstdc++`, funneling almost all C++ allocations through a single `operator new` address. `factorio_alloc` inspects the return-site machine-code epilogue (`test %rax,%rax; je/jne; [add $imm8,%rsp | pop]; ret`) once per unique call site—cached in a `16,384`-entry 4-way set-associative `hash64` table (`wrap_cache`) with wrapper-slot pinning to prevent ASLR/PIE collision thrashing—to unwrap statically linked `operator new` / `operator new[]` / `nothrow new` frames safely without hardcoded addresses, debug symbols, or frame pointers (works on both non-PIE 1.1 and PIE 2.0/2.1).
 3. **Call-Site Promotion + 256B PC Locality Bucketing + L1d TLS Cache:**
    Cold singleton sites (`< 32` allocations) pack tightly into per-class nursery arenas, while high-volume entity constructors, Lua GC pools, and temporary load-time churn sites promote into dedicated type-homogeneous arenas (up to `8,192`). Shifting caller PCs by 8 bits (`FA_PC_SHIFT=8`) co-locates paired allocations within the same constructor (such as Left & Right `TransportLine` lanes of a `TransportBelt` or `UndergroundBelt`) while keeping distinct entity loaders isolated. A 2 KiB `initial-exec` TLS lookaside cache prevents mid-tick lookups from polluting L2/L3.
 4. **Compact 32-Byte `PageMeta` + Geometric Slabs + Recycle Hysteresis:**
@@ -184,8 +192,9 @@ All optimal settings are enabled by default. You can override them at runtime fo
 
 | Variable | Default | Description |
 | :--- | :---: | :--- |
-| `FA_POOL_GB` | `0` *(auto)* | Target size (in GiB, `1`–`24`) of 1 GiB HugeTLB backing. `0` automatically claims all free 1 GiB huge pages inside a 24 GiB virtual window with seamless 2 MiB THP overflow; `-1` forces 2 MiB THP fallback even if 1 GiB huge pages are available. |
-| `FA_STATS` | `0` | Set to `1` to print pool peak-live, high-water usage, and top 15 arenas (with ELF-relative PIE offsets) to `stderr` on exit. |
+| `FA_POOL_GB` | `0` *(auto)* | Target size (in GiB, `1`–`24`) of 1 GiB HugeTLB backing. `0` automatically claims free 1 GiB huge pages inside a 24 GiB virtual window with seamless 2 MiB THP overflow; `-1` forces 2 MiB THP fallback even if 1 GiB huge pages are available. |
+| `FA_LAZY` | `1` | Materialize `1 GiB` HugeTLB slices lazily on demand (`1`) vs. locking `FA_POOL_GB` upfront (`0`). |
+| `FA_STATS` | `0` | Set to `1` to print pool peak-live, high-water usage, `meta` usage, `wrap-misses`, and top 15 arenas (with ELF-relative PIE offsets) to `stderr` on exit. |
 | `FA_UNWRAP` | `1` | Unwrap statically linked C++ `operator new` frames (`0` disables unwrapping). |
 | `FA_PROMOTE` | `32` | Allocations before a `(size_class, caller_pc)` site promotes from nursery to a dedicated arena (`0` disables). |
 | `FA_PC_SHIFT` | `8` | Right-shift caller PC by `N` bits (`8` = 256 B bucket) to co-locate paired constructor allocations (e.g., Left/Right `TransportLine` lanes). |
