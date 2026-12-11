@@ -251,6 +251,15 @@ static inline void futex_unlock(int *lk) {
     }
 }
 
+#if defined(__x86_64__)
+#define FA_NOAVX_ATTR __attribute__((target("no-avx")))
+#define FA_ENTRY_ATTR __attribute__((noinline, optimize("no-omit-frame-pointer"), target("no-avx")))
+#else
+#define FA_NOAVX_ATTR
+#define FA_ENTRY_ATTR __attribute__((noinline, optimize("no-omit-frame-pointer")))
+#endif
+
+FA_NOAVX_ATTR
 static inline uint64_t hash64(uint64_t k) {
     k ^= k >> 33;
     k *= 0xff51afd7ed558ccdULL;
@@ -396,6 +405,7 @@ static int32_t decode_wrapper_delta(uintptr_t pc) {
     return 0;
 }
 
+FA_NOAVX_ATTR
 static inline int32_t lookup_wrapper_delta(uintptr_t pc) {
     if (pc < 0x400000ULL) return 0;
     const uint8_t *ins = (const uint8_t *)pc;
@@ -455,6 +465,7 @@ static inline int32_t lookup_wrapper_delta(uintptr_t pc) {
     return d;
 }
 
+FA_NOAVX_ATTR
 static inline uintptr_t resolve_caller(uintptr_t *fp) {
     uintptr_t pc = fp[1];
     if (!cfg_unwrap) return pc;
@@ -1944,13 +1955,13 @@ static inline size_t query_usable_size(void *p) {
 // ============================================================================
 // Exported C & C++ (Itanium ABI) Allocation Entry Points
 // ============================================================================
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *malloc(size_t size) {
     uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
     return dispatch_alloc(size, 0, resolve_caller(fp));
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *calloc(size_t n, size_t size) {
     size_t total;
     if (__builtin_mul_overflow(n, size, &total)) {
@@ -1984,10 +1995,8 @@ int mallopt(int param, int value) {
     return 1;
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
-void *realloc(void *p, size_t size) {
-    uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
-    uintptr_t caller = resolve_caller(fp);
+__attribute__((noinline))
+static void *realloc_impl(void *p, size_t size, uintptr_t caller) {
     if (!p) return dispatch_alloc(size, 0, caller);
     size_t cap = query_usable_size(p);
     if (__builtin_expect(cap == 0, 0)) abort();
@@ -2004,7 +2013,13 @@ void *realloc(void *p, size_t size) {
     return np;
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
+void *realloc(void *p, size_t size) {
+    uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
+    return realloc_impl(p, size, resolve_caller(fp));
+}
+
+FA_ENTRY_ATTR
 void *reallocarray(void *p, size_t n, size_t size) {
     size_t total;
     if (__builtin_mul_overflow(n, size, &total)) {
@@ -2012,24 +2027,10 @@ void *reallocarray(void *p, size_t n, size_t size) {
         return NULL;
     }
     uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
-    uintptr_t caller = resolve_caller(fp);
-    if (!p) return dispatch_alloc(total, 0, caller);
-    size_t cap = query_usable_size(p);
-    if (__builtin_expect(cap == 0, 0)) abort();
-    if (total == 0) {
-        dispatch_free(p);
-        return NULL;
-    }
-    if (total <= cap) return p;
-    void *np = dispatch_alloc(total, 0, caller);
-    if (np) {
-        memcpy(np, p, cap);
-        dispatch_free(p);
-    }
-    return np;
+    return realloc_impl(p, total, resolve_caller(fp));
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 int posix_memalign(void **memptr, size_t align, size_t size) {
     if (align < sizeof(void *) || (align & (align - 1ULL)) != 0 || align > (1ULL << 30)) {
         return EINVAL;
@@ -2043,13 +2044,13 @@ int posix_memalign(void **memptr, size_t align, size_t size) {
     return 0;
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *aligned_alloc(size_t align, size_t size) {
     uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
     return dispatch_aligned_alloc(align, size, resolve_caller(fp));
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *memalign(size_t align, size_t size) {
     if (align < 1ULL) align = 1ULL;
     if ((align & (align - 1ULL)) != 0) {
@@ -2067,13 +2068,13 @@ void *memalign(size_t align, size_t size) {
     return dispatch_aligned_alloc(align, size, resolve_caller(fp));
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *valloc(size_t size) {
     uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
     return dispatch_aligned_alloc(4096ULL, size, resolve_caller(fp));
 }
 
-__attribute__((noinline, optimize("no-omit-frame-pointer")))
+FA_ENTRY_ATTR
 void *pvalloc(size_t size) {
     if (__builtin_expect(size > SIZE_MAX - 4095ULL, 0)) {
         errno = ENOMEM;
