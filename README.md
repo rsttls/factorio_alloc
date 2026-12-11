@@ -18,114 +18,145 @@ All benchmarks below were run in matched sessions comparing five configurations:
 ---
 
 ### Machine 1: AMD Ryzen 7 5800H (Laptop, Zen 3, 16 MiB L3, 38 GiB RAM, Fedora 45)
+>This machine has inconsistent results. For more accurate benchmarks refer to machine 2
 
 #### Factorio 1.1.110 — Space Exploration Megabase (`fse.zip`)
 
-**Short Run (`3 × 1000` ticks, checksum `1055561346`):**
+**Short Run (`10 × 1000` ticks, checksum `1055561346`):**
 
-| Allocator | Run 1 / 2 / 3 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | `12.00 / 11.30 / 11.49` | 11.594 ms | 86.25 UPS | 9.87 ms | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `10.05 / 10.15 / 10.18` | 10.126 ms | 98.76 UPS | 8.53 ms | +14.5% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | `9.58 / 9.53 / 9.68` | **9.600 ms** | **104.17 UPS** | **7.94 ms** | **+20.8% UPS** | **+5.5% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `9.23 / 9.27 / 9.23` | 9.243 ms | 108.19 UPS | 7.94 ms | +25.4% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`8.77 / 8.73 / 8.77`** | **8.757 ms** | **114.19 UPS** | **7.59 ms** | **+32.4% UPS** | **+5.6% UPS** |
+| **Stock `glibc`** | 10.995 ms | `10.789 – 11.486` | 90.95 UPS | 9.55 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 9.289 ms | `9.160 – 9.391` | 107.66 UPS | 8.07 ms | +18.4% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **8.978 ms** | `8.937 – 9.012` | **111.38 UPS** | **7.87 ms** | **+22.5% UPS** | **+3.5% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 8.978 ms | `8.898 – 9.042` | 111.39 UPS | 7.87 ms | +22.5% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **8.462 ms** | `8.398 – 8.519` | **118.17 UPS** | **7.43 ms** | **+29.9% UPS** | **+6.1% UPS** |
 
-> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+**Long Run (`4 × 20000` ticks, checksum `4214568792`):**
 
-**Long Run (`2 × 10000` ticks, checksum `1638763765`):**
-
-| Allocator | Run 1 / 2 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | `12.14 / 11.37` | 11.751 ms | 85.10 UPS | 9.60 ms | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `10.25 / 9.96` | 10.106 ms | 98.95 UPS | 8.22 ms | +16.3% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | `9.63 / 9.72` | **9.672 ms** | **103.39 UPS** | **7.72 ms** | **+21.5% UPS** | **+4.5% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `9.35 / 9.35` | 9.348 ms | 106.97 UPS | 7.88 ms | +25.7% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`8.83 / 8.83`** | **8.829 ms** | **113.27 UPS** | **7.37 ms** | **+33.1% UPS** | **+5.9% UPS** |
-
-*(Peak-live memory on `fse.zip` was `4,550 MiB` across `3,365` dedicated arenas with `0.0 MiB` leaked on exit and a `3 µs` spread between the two 10,000-tick runs.)*
+| **Stock `glibc`** | 10.641 ms | `10.496 – 10.777` | 93.98 UPS | 8.85 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 9.049 ms | `8.879 – 9.165` | 110.50 UPS | 7.55 ms | +17.6% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **8.707 ms** | `8.370 – 8.894` | **114.85 UPS** | **7.31 ms** | **+22.2% UPS** | **+3.9% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 8.771 ms | `8.722 – 8.822` | 114.01 UPS | 7.36 ms | +21.3% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **8.321 ms** | `8.256 – 8.350` | **120.18 UPS** | **7.00 ms** | **+27.9% UPS** | **+5.4% UPS** |
 
 #### Factorio 2.0.73 — Space Age 2M ESPM Megabase (`dmb_main_research_prod.zip`)
 
-Run with `--benchmark-verbose all`, reporting steady-state ticks omitting the first 60 warmup ticks (matching `abucnasty/factorio-benchmarks`):
+**Short Run (`10 × 1000` ticks, checksum `1343956340`):**
 
-**Short Run (`3 × 1060` ticks, steady-state `60..1059`, checksum `2782012725`):**
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 22.657 ms | `22.366 – 22.794` | 44.14 UPS | 19.78 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 20.653 ms | `20.513 – 20.911` | 48.42 UPS | 17.95 ms | +9.7% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **19.654 ms** | `19.610 – 19.700` | **50.88 UPS** | **17.17 ms** | **+15.3% UPS** | **+5.1% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 20.615 ms | `20.474 – 20.721` | 48.51 UPS | 17.98 ms | +9.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **19.648 ms** | `19.604 – 19.694` | **50.90 UPS** | **17.21 ms** | **+15.3% UPS** | **+4.9% UPS** |
 
-| Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | 24.749 ms (`2,027 µs`) | 40.41 UPS | 12,839 µs | 2,327 µs | 3,179 µs | 2,131 µs | 1,477 µs | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 22.595 ms (`68 µs`) | 44.26 UPS | 11,702 µs | 2,270 µs | 2,970 µs | 1,969 µs | 1,385 µs | +9.5% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | **21.516 ms (`55 µs`)** | **46.48 UPS** | **11,031 µs** | **2,253 µs** | **2,842 µs** | **1,923 µs** | 1,404 µs | **+15.0% UPS** | **+5.0% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 20.709 ms (`32 µs`) | 48.29 UPS | 11,081 µs | 2,180 µs | 2,450 µs | 1,639 µs | **1,230 µs** | +19.5% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **19.747 ms (`18 µs`)** | **50.64 UPS** | **10,427 µs** | **2,149 µs** | **2,404 µs** | **1,604 µs** | 1,257 µs | **+25.3% UPS** | **+4.9% UPS** |
+**Long Run (`4 × 20000` ticks, checksum `3549093368`):**
 
-> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 28.308 ms | `27.759 – 28.620` | 35.33 UPS | 20.61 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 24.351 ms | `23.911 – 24.588` | 41.07 UPS | 17.74 ms | +16.3% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **23.386 ms** | `23.367 – 23.405` | **42.76 UPS** | **17.22 ms** | **+21.0% UPS** | **+4.1% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 25.537 ms | `25.015 – 25.775` | 39.16 UPS | 18.68 ms | +10.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **23.809 ms** | `23.409 – 24.514` | **42.00 UPS** | **17.52 ms** | **+18.9% UPS** | **+7.3% UPS** |
 
-**Long Run (`2 × 10000` ticks, steady-state `60..9999`, checksum `1927952883`):**
+#### Factorio 2.1.27 — Space Age Megabase (`Megabase 600 - after shipspeed.zip`)
 
-| Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | 30.048 ms (`1,121 µs`) | 33.28 UPS | 17,131 µs | 2,552 µs | 3,366 µs | 2,251 µs | 1,701 µs | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 26.599 ms (`40 µs`) | 37.59 UPS | 15,069 µs | 2,439 µs | 3,105 µs | 2,016 µs | 1,554 µs | +13.0% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | **25.591 ms (`54 µs`)** | **39.08 UPS** | **14,342 µs** | **2,424 µs** | **3,042 µs** | **2,014 µs** | 1,576 µs | **+17.4% UPS** | **+3.9% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 24.660 ms (`83 µs`) | 40.55 UPS | 14,416 µs | 2,351 µs | 2,550 µs | 1,707 µs | **1,387 µs** | +21.9% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **23.550 ms (`116 µs`)** | **42.46 UPS** | **13,639 µs** | **2,324 µs** | **2,506 µs** | **1,646 µs** | 1,411 µs | **+27.6% UPS** | **+4.7% UPS** |
+**Short Run (`10 × 1000` ticks, checksum `3124648086`):**
 
-*(High-water usage on `dmb_main_research_prod.zip` over `2 × 10000` ticks was `7,339 MiB` vs `7,335 MiB` peak-live across `3,826` dedicated arenas—fitting 100% inside 8 of the 10 × 1 GiB HugeTLB pages with `0.0 MiB` leaked on exit. On `perf stat` hardware counters, `factorio_alloc` reduced DRAM cache fills by `-7.9%` vs. 1 GiB `mimalloc` on Factorio 2.0 and `-18.0%` on Factorio 1.1.)*
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 16.470 ms | `16.205 – 16.595` | 60.72 UPS | 13.81 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 14.889 ms | `14.659 – 15.086` | 67.16 UPS | 12.14 ms | +10.6% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **14.516 ms** | `14.477 – 14.551` | **68.89 UPS** | **12.05 ms** | **+13.5% UPS** | **+2.6% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 15.366 ms | `15.317 – 15.417` | 65.08 UPS | 12.50 ms | +7.2% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **14.512 ms** | `14.483 – 14.540` | **68.91 UPS** | **12.08 ms** | **+13.5% UPS** | **+5.9% UPS** |
+
+**Long Run (`4 × 20000` ticks, checksum `2384382880`):**
+
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 18.419 ms | `17.999 – 18.643` | 54.29 UPS | 13.23 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 16.448 ms | `16.224 – 16.595` | 60.80 UPS | 11.73 ms | +12.0% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **16.054 ms** | `16.046 – 16.065` | **62.29 UPS** | **11.60 ms** | **+14.7% UPS** | **+2.5% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 16.919 ms | `16.883 – 16.976` | 59.11 UPS | 12.02 ms | +8.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **16.064 ms** | `16.049 – 16.073` | **62.25 UPS** | **11.59 ms** | **+14.7% UPS** | **+5.3% UPS** |
 
 ---
 
 ### Machine 2: AMD Ryzen 5 5500 @ 4.27 GHz (Desktop Server, Zen 3, 16 MiB L3, 16 GiB RAM, Fedora 45)
 
-On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions finish sooner and L3/DRAM latency dominates even more—widening `factorio_alloc`'s lead over `mimalloc` to **`+7.0–8.0%` UPS** on Factorio 2.0 (even on automatic `2 MiB THP` fallback with zero 1 GiB huge pages configured):
+On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions finish sooner and L3/DRAM latency dominates even more—widening `factorio_alloc`'s lead over same-page `mimalloc` to **`+6.9–9.3%` UPS** on Factorio 2.0 and **`+5.8–7.4%` UPS** on Factorio 2.1 (even on automatic `2 MiB THP` fallback with zero 1 GiB huge pages configured):
 
 #### Factorio 1.1.110 — Space Exploration Megabase (`fse.zip`)
 
-**Short Run (`3 × 1000` ticks, checksum `1055561346`):**
+**Short Run (`10 × 1000` ticks, checksum `1055561346`):**
 
-| Allocator | Run 1 / 2 / 3 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | `9.02 / 8.46 / 8.81` | 8.763 ms | 114.11 UPS | 7.76 ms | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `7.44 / 7.38 / 7.40` | 7.403 ms | 135.08 UPS | 6.64 ms | +18.4% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | `7.08 / 7.04 / 7.01` | **7.040 ms** | **142.05 UPS** | **6.28 ms** | **+24.5% UPS** | **+5.2% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `7.25 / 7.34 / 7.34` | 7.309 ms | 136.81 UPS | 6.52 ms | +19.9% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`6.89 / 6.85 / 6.92`** | **6.889 ms** | **145.15 UPS** | **6.13 ms** | **+27.2% UPS** | **+6.1% UPS** |
+| **Stock `glibc`** | 8.401 ms | `8.122 – 8.669` | 119.03 UPS | 7.46 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 7.475 ms | `7.316 – 7.562` | 133.78 UPS | 6.70 ms | +12.4% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **6.858 ms** | `6.817 – 6.909` | **145.81 UPS** | **6.12 ms** | **+22.5% UPS** | **+9.0% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 7.301 ms | `7.240 – 7.343` | 136.98 UPS | 6.55 ms | +15.1% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **6.891 ms** | `6.860 – 6.975` | **145.12 UPS** | **6.15 ms** | **+21.9% UPS** | **+5.9% UPS** |
 
-> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+**Long Run (`4 × 20000` ticks, checksum `4214568792`):**
 
-**Long Run (`2 × 10000` ticks, checksum `1638763765`):**
-
-| Allocator | Run 1 / 2 (ms) | Mean / Tick | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | `8.96 / 8.45` | 8.704 ms | 114.89 UPS | 7.51 ms | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | `7.23 / 7.30` | 7.268 ms | 137.58 UPS | 6.38 ms | +19.7% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | `6.94 / 6.95` | **6.944 ms** | **144.00 UPS** | **6.08 ms** | **+25.3% UPS** | **+4.7% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | `7.25 / 7.27` | 7.261 ms | 137.72 UPS | 6.38 ms | +19.9% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **`6.80 / 6.95`** | **6.874 ms** | **145.47 UPS** | **6.08 ms** | **+26.6% UPS** | **+5.6% UPS** |
+| **Stock `glibc`** | 8.245 ms | `8.005 – 8.513` | 121.28 UPS | 7.00 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 7.250 ms | `7.169 – 7.291` | 137.94 UPS | 6.25 ms | +13.7% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **6.695 ms** | `6.663 – 6.710` | **149.36 UPS** | **5.79 ms** | **+23.1% UPS** | **+8.3% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 7.090 ms | `7.073 – 7.107` | 141.04 UPS | 6.09 ms | +16.3% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **6.640 ms** | `6.635 – 6.644` | **150.61 UPS** | **5.74 ms** | **+24.2% UPS** | **+6.8% UPS** |
 
 #### Factorio 2.0.73 — Space Age 2M ESPM Megabase (`dmb_main_research_prod.zip`)
 
-**Short Run (`3 × 1060` ticks, steady-state `60..1059`, checksum `2782012725`):**
+**Short Run (`10 × 1000` ticks, checksum `1343956340`):**
 
-| Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | 20.362 ms (`1,622 µs`) | 49.11 UPS | 11,189 µs | 2,060 µs | 2,216 µs | 1,486 µs | 1,059 µs | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 18.839 ms (`235 µs`) | 53.08 UPS | 10,340 µs | 2,119 µs | **1,926 µs** | 1,556 µs | **906 µs** | +8.1% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | **17.521 ms (`2 µs`)** | **57.07 UPS** | **9,578 µs** | **1,979 µs** | 2,011 µs | **1,291 µs** | 961 µs | **+16.2% UPS** | **+7.5% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 18.867 ms (`156 µs`) | 53.00 UPS | 10,302 µs | 2,130 µs | **1,894 µs** | 1,657 µs | **889 µs** | +7.9% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **17.386 ms (`28 µs`)** | **57.52 UPS** | **9,479 µs** | **1,969 µs** | 2,015 µs | **1,286 µs** | 955 µs | **+17.1% UPS** | **+8.5% UPS** |
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 19.936 ms | `19.659 – 21.293` | 50.16 UPS | 17.54 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 19.412 ms | `19.122 – 19.592` | 51.52 UPS | 16.87 ms | +2.7% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **17.817 ms** | `17.758 – 17.874` | **56.13 UPS** | **15.64 ms** | **+11.9% UPS** | **+9.0% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 18.830 ms | `18.533 – 19.078` | 53.11 UPS | 16.40 ms | +5.9% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **17.594 ms** | `17.539 – 17.628` | **56.84 UPS** | **15.43 ms** | **+13.3% UPS** | **+7.0% UPS** |
 
-> **Note:** The Long Run (`2 × 10000` ticks) results below were measured prior to the 4-way set-associative `wrap_cache` + `2 MiB`-aligned THP metadata + `FA_LAZY` update and need to be rerun.
+**Long Run (`4 × 20000` ticks, checksum `3549093368`):**
 
-**Long Run (`2 × 10000` ticks, steady-state `60..9999`, checksum `1927952883`):**
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 24.191 ms | `23.367 – 25.441` | 41.34 UPS | 17.75 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 23.406 ms | `22.790 – 23.811` | 42.72 UPS | 16.90 ms | +3.4% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **21.413 ms** | `21.177 – 21.548` | **46.70 UPS** | **15.56 ms** | **+13.0% UPS** | **+9.3% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 22.610 ms | `22.270 – 22.813` | 44.23 UPS | 16.55 ms | +7.0% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **21.154 ms** | `21.116 – 21.251` | **47.27 UPS** | **15.40 ms** | **+14.4% UPS** | **+6.9% UPS** |
 
-| Allocator | Steady Mean (Spread) | Effective UPS | Entity Update | Space Platforms | Control Behavior | Elec/Heat/Fluid/Circuit | Transport Lines | vs. `glibc` | vs. same-page `mimalloc` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stock `glibc`** | 24.863 ms (`722 µs`) | 40.22 UPS | 14,841 µs | 2,276 µs | 2,275 µs | 1,780 µs | 1,138 µs | baseline | — |
-| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 22.324 ms (`39 µs`) | 44.80 UPS | 13,419 µs | 2,249 µs | **2,000 µs** | 1,582 µs | **997 µs** | +11.4% UPS | baseline (THP) |
-| **`factorio_alloc` — Large Pages (2 MiB THP)** | **20.737 ms (`36 µs`)** | **48.22 UPS** | **12,355 µs** | **2,119 µs** | 2,110 µs | **1,306 µs** | 1,062 µs | **+19.9% UPS** | **+7.7% UPS** |
-| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 22.259 ms (`172 µs`) | 44.93 UPS | 13,431 µs | 2,257 µs | 2,030 µs | 1,449 µs | 1,009 µs | +11.7% UPS | baseline (1 GiB) |
-| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **20.802 ms (`86 µs`)** | **48.07 UPS** | **12,441 µs** | **2,126 µs** | 2,124 µs | **1,307 µs** | 1,053 µs | **+19.5% UPS** | **+7.0% UPS** |
+#### Factorio 2.1.27 — Space Age Megabase (`Megabase 600 - after shipspeed.zip`)
+
+**Short Run (`10 × 1000` ticks, checksum `3124648086`):**
+
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 14.454 ms | `14.081 – 15.312` | 69.18 UPS | 11.96 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 13.960 ms | `13.733 – 14.057` | 71.64 UPS | 11.64 ms | +3.5% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **12.999 ms** | `12.864 – 13.270` | **76.93 UPS** | **10.73 ms** | **+11.2% UPS** | **+7.4% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 13.609 ms | `13.501 – 13.695` | 73.48 UPS | 11.31 ms | +6.2% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **12.866 ms** | `12.815 – 12.916` | **77.73 UPS** | **10.63 ms** | **+12.3% UPS** | **+5.8% UPS** |
+
+**Long Run (`4 × 20000` ticks, checksum `2384382880`):**
+
+| Allocator | Mean / Tick | Run Range (ms) | Mean UPS | Min Tick Avg | vs. `glibc` | vs. same-page `mimalloc` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stock `glibc`** | 16.384 ms | `15.815 – 17.397` | 61.04 UPS | 11.63 ms | baseline | — |
+| **`mimalloc` 3.7 — Large Pages (2 MiB THP)** | 15.316 ms | `15.192 – 15.489` | 65.29 UPS | 11.02 ms | +7.0% UPS | baseline (THP) |
+| **`factorio_alloc` — Large Pages (2 MiB THP)** | **14.364 ms** | `14.311 – 14.384` | **69.62 UPS** | **10.25 ms** | **+14.1% UPS** | **+6.6% UPS** |
+| **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 15.073 ms | `15.032 – 15.100` | 66.34 UPS | 10.83 ms | +8.7% UPS | baseline (1 GiB) |
+| **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **14.222 ms** | `14.189 – 14.247` | **70.32 UPS** | **10.16 ms** | **+15.2% UPS** | **+6.0% UPS** |
 
 ## How It Works
 
@@ -151,70 +182,3 @@ On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions 
 * **Temporary (until reboot):**
   ```bash
   echo 8 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
-  ```
-  *(If `nr_hugepages` stays at `0` due to RAM fragmentation on a running system, configure them at boot instead.)*
-
-* **Persistent (kernel boot parameter via GRUB / systemd-boot):**
-  Add `hugepagesz=1G hugepages=8` to your kernel command line (increase `8` if your save exceeds ~7 GiB RAM).
-
-> **Important for gameplay:** Disable Linux non-blocking autosaves (`non-blocking-saving=false` in `config/config.ini`) when using 1 GiB HugeTLB pages. Factorio's non-blocking save uses `fork()`, which can fail or stall if there aren't enough free 1 GiB huge pages to duplicate the `MAP_PRIVATE | MAP_HUGETLB` mapping.
-
-## Building
-
-Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers):
-
-```bash
-gcc -O3 -march=native -fno-plt -Wall -Wextra -shared -fPIC factorio_alloc.c -o libfactorio_alloc.so
-```
-
-## Usage
-
-### Standalone Linux Factorio
-```bash
-LD_PRELOAD=/path/to/libfactorio_alloc.so ./bin/x64/factorio
-```
-
-### Benchmark Mode
-```bash
-LD_PRELOAD=/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1000 --benchmark-runs 3
-```
-
-### Steam Launch Options
-```bash
-LD_PRELOAD=/path/to/libfactorio_alloc.so %command%
-```
-*(For Factorio 2.0/2.1 under Steam Linux Runtime, place `libfactorio_alloc.so` in a path accessible inside the container such as `$HOME`, and compile against an equal-or-older `glibc` if needed.)*
-
-## Environment Variables
-
-All optimal settings are enabled by default. You can override them at runtime for tuning or profiling:
-
-| Variable | Default | Description |
-| :--- | :---: | :--- |
-| `FA_POOL_GB` | `0` *(auto)* | Target size (in GiB, `1`–`24`) of 1 GiB HugeTLB backing. `0` automatically claims free 1 GiB huge pages inside a 24 GiB virtual window with seamless 2 MiB THP overflow; `-1` forces 2 MiB THP fallback even if 1 GiB huge pages are available. |
-| `FA_LAZY` | `1` | Materialize `1 GiB` HugeTLB slices lazily on demand (`1`) vs. locking `FA_POOL_GB` upfront (`0`). |
-| `FA_STATS` | `0` | Set to `1` to print pool peak-live, high-water usage, `meta` usage, `wrap-misses`, and top 15 arenas (with ELF-relative PIE offsets) to `stderr` on exit. |
-| `FA_UNWRAP` | `1` | Unwrap statically linked C++ `operator new` frames (`0` disables unwrapping). |
-| `FA_PROMOTE` | `32` | Allocations before a `(size_class, caller_pc)` site promotes from nursery to a dedicated arena (`0` disables). |
-| `FA_PC_SHIFT` | `8` | Right-shift caller PC by `N` bits (`8` = 256 B bucket) to co-locate paired constructor allocations (e.g., Left/Right `TransportLine` lanes). |
-| `FA_GEOM_SLAB` | `2` | Geometric slab growth for dedicated arenas: `0` = fixed `64K`/`256K`, `1` = up to `1 MiB`, `2` = up to `2 MiB`. |
-| `FA_FULL_RECYCLE` | `1` | Reclaim 100%-emptied dedicated slabs down to 0 (`1`) vs. keeping 1 cached slab (`0`). |
-| `FA_RECYCLE_HYST` | `1` | Retain the single initial slab of tiny scratch arenas (`peak_pages <= min_slab_pages`) so `0→1→0` scratch sites never thrash `pool_lock`. |
-| `FA_WTLS` | `1` | Lock-free `64 × 16` per-arena TLS magazine on worker threads only (`!tls_is_main`, up to `8256 B`). |
-| `FA_ALIGN64` | `1` | 64-byte cache-line align all size classes `>= 240 B` (`2` aligns `>= 192 B`, `0` disables). |
-| `FA_ODD64` | `1` | Odd-64B stride anti-aliasing for all classes `>= 512 B` (`2` extends to `>= 256 B`, `0` power-of-2 only). |
-| `FA_COLOR` | `1` | Odd-64B stride coloring on power-of-2 size classes (`512 B` – `32 KiB`). |
-| `FA_SLACK_COLOR` | `1` | Zero-cost 64-byte base offset staggering inside natural slab/span tail slack. |
-| `FA_COLOR_KB` | `4` | Reserved L1d coloring slack in KiB (`0`–`60`) on `>= 512 KiB` slabs. |
-| `FA_EVEN_COLOR` | `1` | Apply `FA_COLOR_KB` only to even-64B and `<= 160 B` classes so odd-64B classes stay tightly packed. |
-| `FA_A48` | `0` | Up-align `33..48 B` allocations to `64 B` (`0` = dense `48 B` slots, `1` = `64 B`). |
-| `FA_A600` | `1` | Up-align `577..608 B` allocations (`640 B` when `FA_ODD64=0`, `704 B` when `FA_ODD64=1`). |
-| `FA_ALLOW_8B` | `1` | Pack `1..8 B` allocations into `8 B` slots (`0` uses `16 B`). |
-| `FA_TIGHT` | `0` | Use uncolored tight slots for `2120 B` (`2128 B`) and `4640 B` (`4640 B`). |
-| `FA_FORCE_INIT` | `0` | Set to `1` to force 1 GiB HugeTLB initialization even for non-Factorio process names. |
-
-## Factorio 2.0 / 2.1 Space Age Notes
-
-* The core engine—unified 1 GiB HugeTLB pool, portable `operator new` epilogue unwrapper, nursery-to-dedicated promotion, geometric slabs, and tail-slack coloring—is version-independent and works directly on Factorio 2.0/2.1 Space Age.
-* On large multi-planet Space Age saves, run once with `FA_STATS=1` to check `high-water` memory usage; if it approaches `FA_POOL_GB`, reserve additional 1 GiB huge pages and raise `FA_POOL_GB` accordingly.
