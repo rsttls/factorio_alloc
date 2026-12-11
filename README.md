@@ -18,7 +18,6 @@ All benchmarks below were run in matched sessions comparing five configurations:
 ---
 
 ### Machine 1: AMD Ryzen 7 5800H (Laptop, Zen 3, 16 MiB L3, 38 GiB RAM, Fedora 45)
->This machine has inconsistent results. For more accurate benchmarks refer to machine 2
 
 #### Factorio 1.1.110 — Space Exploration Megabase (`fse.zip`)
 
@@ -42,6 +41,8 @@ All benchmarks below were run in matched sessions comparing five configurations:
 | **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 8.771 ms | `8.722 – 8.822` | 114.01 UPS | 7.36 ms | +21.3% UPS | baseline (1 GiB) |
 | **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **8.321 ms** | `8.256 – 8.350` | **120.18 UPS** | **7.00 ms** | **+27.9% UPS** | **+5.4% UPS** |
 
+*(Peak-live memory on `fse.zip` was `4,550 MiB` across `3,365` dedicated arenas with `0.0 MiB` leaked on exit.)*
+
 #### Factorio 2.0.73 — Space Age 2M ESPM Megabase (`dmb_main_research_prod.zip`)
 
 **Short Run (`10 × 1000` ticks, checksum `1343956340`):**
@@ -63,6 +64,8 @@ All benchmarks below were run in matched sessions comparing five configurations:
 | **`factorio_alloc` — Large Pages (2 MiB THP)** | **23.386 ms** | `23.367 – 23.405` | **42.76 UPS** | **17.22 ms** | **+21.0% UPS** | **+4.1% UPS** |
 | **`mimalloc` 3.7 — Huge Pages (10 × 1 GiB)** | 25.537 ms | `25.015 – 25.775` | 39.16 UPS | 18.68 ms | +10.9% UPS | baseline (1 GiB) |
 | **`factorio_alloc` — Huge Pages (10 × 1 GiB)** | **23.809 ms** | `23.409 – 24.514` | **42.00 UPS** | **17.52 ms** | **+18.9% UPS** | **+7.3% UPS** |
+
+*(High-water usage on `dmb_main_research_prod.zip` over `2 × 10000` ticks was `7,339 MiB` vs `7,335 MiB` peak-live across `3,826` dedicated arenas—fitting 100% inside 8 of the 10 × 1 GiB HugeTLB pages with `0.0 MiB` leaked on exit. On `perf stat` hardware counters, `factorio_alloc` reduced DRAM cache fills by `-7.9%` vs. 1 GiB `mimalloc` on Factorio 2.0 and `-18.0%` on Factorio 1.1.)*
 
 #### Factorio 2.1.27 — Space Age Megabase (`Megabase 600 - after shipspeed.zip`)
 
@@ -182,3 +185,70 @@ On a faster-clocked desktop CPU with lower thermal throttling, ALU instructions 
 * **Temporary (until reboot):**
   ```bash
   echo 8 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
+  ```
+  *(If `nr_hugepages` stays at `0` due to RAM fragmentation on a running system, configure them at boot instead.)*
+
+* **Persistent (kernel boot parameter via GRUB / systemd-boot):**
+  Add `hugepagesz=1G hugepages=8` to your kernel command line (increase `8` if your save exceeds ~7 GiB RAM).
+
+> **Important for gameplay:** Disable Linux non-blocking autosaves (`non-blocking-saving=false` in `config/config.ini`) when using 1 GiB HugeTLB pages. Factorio's non-blocking save uses `fork()`, which can fail or stall if there aren't enough free 1 GiB huge pages to duplicate the `MAP_PRIVATE | MAP_HUGETLB` mapping.
+
+## Building
+
+Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers):
+
+```bash
+gcc -O3 -march=native -fno-plt -Wall -Wextra -shared -fPIC factorio_alloc.c -o libfactorio_alloc.so
+```
+
+## Usage
+
+### Standalone Linux Factorio
+```bash
+LD_PRELOAD=/path/to/libfactorio_alloc.so ./bin/x64/factorio
+```
+
+### Benchmark Mode
+```bash
+LD_PRELOAD=/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1000 --benchmark-runs 3
+```
+
+### Steam Launch Options
+```bash
+LD_PRELOAD=/path/to/libfactorio_alloc.so %command%
+```
+*(For Factorio 2.0/2.1 under Steam Linux Runtime, place `libfactorio_alloc.so` in a path accessible inside the container such as `$HOME`, and compile against an equal-or-older `glibc` if needed.)*
+
+## Environment Variables
+
+All optimal settings are enabled by default. You can override them at runtime for tuning or profiling:
+
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_POOL_GB` | `0` *(auto)* | Target size (in GiB, `1`–`24`) of 1 GiB HugeTLB backing. `0` automatically claims free 1 GiB huge pages inside a 24 GiB virtual window with seamless 2 MiB THP overflow; `-1` forces 2 MiB THP fallback even if 1 GiB huge pages are available. |
+| `FA_LAZY` | `1` | Materialize `1 GiB` HugeTLB slices lazily on demand (`1`) vs. locking `FA_POOL_GB` upfront (`0`). |
+| `FA_STATS` | `0` | Set to `1` to print pool peak-live, high-water usage, `meta` usage, `wrap-misses`, and top 15 arenas (with ELF-relative PIE offsets) to `stderr` on exit. |
+| `FA_UNWRAP` | `1` | Unwrap statically linked C++ `operator new` frames (`0` disables unwrapping). |
+| `FA_PROMOTE` | `32` | Allocations before a `(size_class, caller_pc)` site promotes from nursery to a dedicated arena (`0` disables). |
+| `FA_PC_SHIFT` | `8` | Right-shift caller PC by `N` bits (`8` = 256 B bucket) to co-locate paired constructor allocations (e.g., Left/Right `TransportLine` lanes). |
+| `FA_GEOM_SLAB` | `2` | Geometric slab growth for dedicated arenas: `0` = fixed `64K`/`256K`, `1` = up to `1 MiB`, `2` = up to `2 MiB`. |
+| `FA_FULL_RECYCLE` | `1` | Reclaim 100%-emptied dedicated slabs down to 0 (`1`) vs. keeping 1 cached slab (`0`). |
+| `FA_RECYCLE_HYST` | `1` | Retain the single initial slab of tiny scratch arenas (`peak_pages <= min_slab_pages`) so `0→1→0` scratch sites never thrash `pool_lock`. |
+| `FA_WTLS` | `1` | Lock-free `64 × 16` per-arena TLS magazine on worker threads only (`!tls_is_main`, up to `8256 B`). |
+| `FA_ALIGN64` | `1` | 64-byte cache-line align all size classes `>= 240 B` (`2` aligns `>= 192 B`, `0` disables). |
+| `FA_ODD64` | `1` | Odd-64B stride anti-aliasing for all classes `>= 512 B` (`2` extends to `>= 256 B`, `0` power-of-2 only). |
+| `FA_COLOR` | `1` | Odd-64B stride coloring on power-of-2 size classes (`512 B` – `32 KiB`). |
+| `FA_SLACK_COLOR` | `1` | Zero-cost 64-byte base offset staggering inside natural slab/span tail slack. |
+| `FA_COLOR_KB` | `4` | Reserved L1d coloring slack in KiB (`0`–`60`) on `>= 512 KiB` slabs. |
+| `FA_EVEN_COLOR` | `1` | Apply `FA_COLOR_KB` only to even-64B and `<= 160 B` classes so odd-64B classes stay tightly packed. |
+| `FA_A48` | `0` | Up-align `33..48 B` allocations to `64 B` (`0` = dense `48 B` slots, `1` = `64 B`). |
+| `FA_A600` | `1` | Up-align `577..608 B` allocations (`640 B` when `FA_ODD64=0`, `704 B` when `FA_ODD64=1`). |
+| `FA_ALLOW_8B` | `1` | Pack `1..8 B` allocations into `8 B` slots (`0` uses `16 B`). |
+| `FA_TIGHT` | `0` | Use uncolored tight slots for `2120 B` (`2128 B`) and `4640 B` (`4640 B`). |
+| `FA_FORCE_INIT` | `0` | Set to `1` to force 1 GiB HugeTLB initialization even for non-Factorio process names. |
+
+## Factorio 2.0 / 2.1 Space Age Notes
+
+* The core engine—unified 1 GiB HugeTLB pool, portable `operator new` epilogue unwrapper, nursery-to-dedicated promotion, geometric slabs, and tail-slack coloring—is version-independent and works directly on Factorio 2.0/2.1 Space Age.
+* On large multi-planet Space Age saves, run once with `FA_STATS=1` to check `high-water` memory usage; if it approaches `FA_POOL_GB`, reserve additional 1 GiB huge pages and raise `FA_POOL_GB` accordingly.
