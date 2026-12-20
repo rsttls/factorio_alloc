@@ -1,3 +1,9 @@
+// ============================================================================
+// ControlBehaviorManager::update Batched AMAC Prefetch Detour (FA_CB_OPT)
+// Kept alongside FA_SCOUT. Auto-discovered via .symtab & machine-code decode.
+// Works across Factorio 2.0.x, 2.1.x, and future versions with matching shape.
+// ============================================================================
+
 typedef struct {
     uintptr_t vt;
     int32_t   delta;
@@ -64,9 +70,9 @@ static inline void cb_lookup_vt(CbVtEntry *vt_cache, uintptr_t vt,
         *out_goocb = vt_cache[slot].is_goocb;
         return;
     }
-    const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[1];
+    const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[fa_cbm.vt_idx];
     int32_t delta = cb_decode_thunk_delta(fn);
-    uint32_t is_goocb = (delta == -512) ? 1U : 0U;
+    uint32_t is_goocb = (fa_cbm.goocb_valid && delta == fa_cbm.goocb_delta) ? 1U : 0U;
     vt_cache[slot].vt       = vt;
     vt_cache[slot].delta    = delta;
     vt_cache[slot].is_goocb = is_goocb;
@@ -92,6 +98,7 @@ static inline void cb_stage1(CbVtEntry *vt_cache, void *const *begin, size_t sta
             __builtin_prefetch(b + 0x140, 0, 0);
             __builtin_prefetch(b + 0x180, 0, 0);
             __builtin_prefetch(b + 0x1c0, 0, 0);
+            if (-delta >= 528) __builtin_prefetch(b + 0x200, 0, 0);
         } else if (delta < 0) {
             __builtin_prefetch(b + 0x00, 0, 0);
             if (b + 0x80 < p1) __builtin_prefetch(b + 0x80, 0, 0);
@@ -108,6 +115,7 @@ static inline void cb_stage1(CbVtEntry *vt_cache, void *const *begin, size_t sta
             __builtin_prefetch(b + 0x140, 0, 3);
             __builtin_prefetch(b + 0x180, 0, 3);
             __builtin_prefetch(b + 0x1c0, 0, 3);
+            if (-delta >= 528) __builtin_prefetch(b + 0x200, 0, 3);
         } else if (delta < 0) {
             __builtin_prefetch(b + 0x00, 0, 3);
             if (b + 0x80 < p1) __builtin_prefetch(b + 0x80, 0, 3);
@@ -122,20 +130,21 @@ static inline void cb_stage1(CbVtEntry *vt_cache, void *const *begin, size_t sta
 static inline void cb_stage2(size_t idx, uint8_t *const *bases, const uint8_t *flags) {
     if (__builtin_expect(flags[idx], 1)) {
         const uint8_t *b = bases[idx];
-        __builtin_prefetch(*(const void *const *)(b + 0xb8), 0, 3);
-        __builtin_prefetch(*(const void *const *)(b + 0x140), 0, 3);
+        __builtin_prefetch(*(const void *const *)(b + fa_cbm.goocb_red_off), 0, 3);
+        __builtin_prefetch(*(const void *const *)(b + fa_cbm.goocb_grn_off), 0, 3);
     }
 }
 
 static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     uint8_t *cbm = (uint8_t *)cbm_ptr;
-    void **begin = *(void ***)(cbm + 0x10);
-    void **end   = *(void ***)(cbm + 0x18);
+    void **begin = *(void ***)(cbm + fa_cbm.begin_off);
+    void **end   = *(void ***)(cbm + fa_cbm.end_off);
     size_t count = (size_t)(end - begin);
-    uint64_t map_tick = *(uint64_t *)(cbm + 0x28);
-    uint8_t *mt_out = *(uint8_t **)(cbm + 0x30) + (size_t)worker_idx * 0x38ULL;
-    size_t *atomic_idx = (size_t *)(cbm + 0x80);
-    cb_finish_fn finish_fn = (cb_finish_fn)(exe_load_bias + 0x26a6440ULL);
+    uint64_t map_tick = *(uint64_t *)(cbm + fa_cbm.tick_off);
+    uint8_t *mt_out = *(uint8_t **)(cbm + fa_cbm.mt_out_off) + (size_t)worker_idx * (size_t)fa_cbm.mt_stride;
+    size_t *atomic_idx = (size_t *)(cbm + fa_cbm.atomic_off);
+    cb_finish_fn finish_fn = (cb_finish_fn)fa_cbm.finish_addr;
+    const uint32_t vt_idx = fa_cbm.vt_idx;
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
@@ -162,10 +171,9 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
             for (size_t k = 0; k < len; k++) {
                 void *p = begin[start + k];
                 const uintptr_t *vt = *(const uintptr_t *const *)p;
-                ((cb_update_fn)vt[1])(p, map_tick, mt_out);
+                ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
             }
         } else {
-            // Prologue: prime Stages 0, 1, 2 with exact pipeline spacing
             size_t p0 = d1 - d2;
             for (size_t j = 0; j < p0; j++) {
                 __builtin_prefetch(begin[start + j], 0, 3);
@@ -181,7 +189,6 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
                 cb_stage2(j, bases, flags);
             }
 
-            // Steady-state: zero bounds checks
             size_t steady_end = len - d1;
             if (is_nta) {
                 for (size_t k = 0; k < steady_end; k++) {
@@ -190,7 +197,7 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
                     cb_stage2(k + d3, bases, flags);
                     void *p = begin[start + k];
                     const uintptr_t *vt = *(const uintptr_t *const *)p;
-                    ((cb_update_fn)vt[1])(p, map_tick, mt_out);
+                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
                 }
             } else {
                 for (size_t k = 0; k < steady_end; k++) {
@@ -199,17 +206,16 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
                     cb_stage2(k + d3, bases, flags);
                     void *p = begin[start + k];
                     const uintptr_t *vt = *(const uintptr_t *const *)p;
-                    ((cb_update_fn)vt[1])(p, map_tick, mt_out);
+                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
                 }
             }
 
-            // Epilogue: drain remaining items
             for (size_t k = steady_end; k < len; k++) {
                 if (k + d2 < len) cb_stage1(vt_cache, begin, start, k + d2, bases, flags, is_nta);
                 if (k + d3 < len) cb_stage2(k + d3, bases, flags);
                 void *p = begin[start + k];
                 const uintptr_t *vt = *(const uintptr_t *const *)p;
-                ((cb_update_fn)vt[1])(p, map_tick, mt_out);
+                ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
             }
         }
         finish_fn(mt_out, start);
@@ -218,26 +224,11 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
 static void install_cbm_detour(void) {
     if (!cfg_target_proc || cfg_cb_opt <= 0) return;
-    if (strcmp(exe_build_id, "8e96f86fca72e243949cba5b637b309aee0c84dd") != 0) return;
-
-    uint8_t *target = (uint8_t *)(exe_load_bias + 0x26a5aa0ULL);
-    static const uint8_t expected[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
-    if (memcmp(target, expected, sizeof(expected)) != 0) {
-        if (cfg_stats) {
-            static const char msg[] = "[FA] warn: cbm_update prologue mismatch, detour skipped\n";
-            fa_write_stderr(msg, sizeof(msg) - 1);
-        }
-        return;
+    if (!fa_cbm.valid || !fa_cbm.finish_addr) return;
+    if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)&fa_cbm_update)) {
+        cb_detour_active = 1;
+    } else if (cfg_stats) {
+        static const char msg[] = "[FA] warn: cbm_update prologue rejected, detour skipped\n";
+        fa_write_stderr(msg, sizeof(msg) - 1);
     }
-    uintptr_t pg = (uintptr_t)target & ~4095ULL;
-    size_t mlen = (((uintptr_t)target + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
-    uint8_t stub[14] = {0xff, 0x25, 0, 0, 0, 0};
-    uintptr_t dst = (uintptr_t)&fa_cbm_update;
-    memcpy(stub + 6, &dst, 8);
-    memcpy(target, stub, 14);
-    __builtin___clear_cache((char *)target, (char *)(target + 14));
-    mprotect((void *)pg, mlen, PROT_READ | PROT_EXEC);
-    cb_detour_active = 1;
 }
-

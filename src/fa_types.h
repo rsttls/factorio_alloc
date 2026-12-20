@@ -27,6 +27,51 @@
 #define KIND_LARGE_HEAD   3
 #define KIND_LARGE_TAIL   4
 
+#define FA_MAX_EOL_LISTS  256
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uint32_t  list_count;
+    uint32_t  entry_stride;
+    uint32_t  count_off;
+    int       has_flag;
+    int       valid;
+} FaEolInfo;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uintptr_t finish_addr;
+    uint32_t  begin_off;
+    uint32_t  end_off;
+    uint32_t  tick_off;
+    uint32_t  mt_out_off;
+    uint32_t  mt_stride;
+    uint32_t  atomic_off;
+    uint32_t  vt_idx;
+    int32_t   goocb_delta;
+    uint32_t  goocb_red_off;
+    uint32_t  goocb_grn_off;
+    int       valid;
+    int       goocb_valid;
+} FaCbmInfo;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uint32_t  state_ptr_off;
+    uint32_t  groups_begin_off;
+    uint32_t  groups_end_off;
+    uint32_t  grp_sent_off;
+    int       is_v11;
+    int       valid;
+} FaTlmInfo;
+
+static FaEolInfo fa_eol;
+static FaCbmInfo fa_cbm;
+static FaTlmInfo fa_tlm;
+
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
     uint32_t  head_page;      // head page index for SLAB_TAIL / LARGE_TAIL
@@ -505,6 +550,35 @@ static void meta_free(void *p, size_t bytes) {
     futex_unlock(&meta_lock);
 }
 
+typedef struct BmRetireHdr {
+    struct BmRetireHdr *next;
+    size_t              bytes;
+    uint64_t            cap;
+} BmRetireHdr;
+
+static BmRetireHdr *bm_retired_head;
+
+static inline uint64_t *bm_alloc_words(uint32_t nwords) {
+    size_t got = 0;
+    size_t need = sizeof(BmRetireHdr) + (size_t)nwords * sizeof(uint64_t);
+    BmRetireHdr *hdr = (BmRetireHdr *)meta_alloc(need, &got);
+    if (!hdr) return NULL;
+    hdr->next = NULL;
+    hdr->bytes = got;
+    hdr->cap = (got - sizeof(BmRetireHdr)) / sizeof(uint64_t);
+    return (uint64_t *)(hdr + 1);
+}
+
+static inline void bm_retire(uint64_t *old_bm) {
+    if (!old_bm) return;
+    BmRetireHdr *hdr = ((BmRetireHdr *)old_bm) - 1;
+    BmRetireHdr *cur = __atomic_load_n(&bm_retired_head, __ATOMIC_RELAXED);
+    do {
+        hdr->next = cur;
+    } while (!__atomic_compare_exchange_n(&bm_retired_head, &cur, hdr, 0,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+}
+
 static void *mmap_2m_aligned(size_t size, int use_thp) {
     const size_t align_2m = 2ULL << 20;
     size_t rsz = (size + align_2m - 1ULL) & ~(align_2m - 1ULL);
@@ -522,6 +596,11 @@ static void *mmap_2m_aligned(size_t size, int use_thp) {
 }
 
 // Forward declarations for cross-module static functions
+static size_t  fa_decode_prologue_len(const uint8_t *code, size_t max_len);
+static int     install_detour_replace(uintptr_t target_addr, size_t func_len,
+                                      void *hook_fn);
+static void    fa_factorio_discover(void);
+static void    fa_discover_format_stats(char *buf, size_t cap);
 static void    arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageMeta *pm);
 static int32_t pool_alloc_pages_from(uint32_t min_page, uint32_t npages, int *is_fresh);
 static void    pool_free_pages(uint32_t start_page, uint32_t npages);

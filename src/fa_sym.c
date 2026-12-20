@@ -219,6 +219,14 @@ static inline const char *sym_name_at(uint32_t off) {
     return sym_strtab + off;
 }
 
+static inline int sym_ends_with(const char *s, const char *suf) {
+    if (!s || !suf) return 0;
+    size_t sl = strlen(s);
+    size_t fl = strlen(suf);
+    if (sl < fl) return 0;
+    return memcmp(s + sl - fl, suf, fl) == 0;
+}
+
 static uint8_t sym_classify(const char *mangled, uint32_t slot_size) {
     if (!mangled) return CAT_NONE;
     if (strstr(mangled, "25TransportLineDeserialiser")) {

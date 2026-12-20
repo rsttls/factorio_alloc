@@ -419,6 +419,9 @@ __attribute__((constructor))
 static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
+    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0)) {
+        fa_factorio_discover();
+    }
     if (pgsp_rec_active) {
         install_pgsp_hooks();
     } else {
@@ -454,6 +457,10 @@ static void on_exit_stats(void) {
             __atomic_load_n(&pgsp_replay_done, __ATOMIC_RELAXED));
         fa_write_stderr_sn(pbuf, sizeof(pbuf), pn);
     }
+    char dbuf[320];
+    fa_discover_format_stats(dbuf, sizeof(dbuf));
+    if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     size_t psize = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -814,24 +821,23 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
         uint32_t nwords = full_w + (rem_b ? 1U : 0U);
 
         PageMeta *pm = &page_metas[pidx];
-        uint64_t bm_cap = pm->bm ? pm->bm[-1] : 0ULL;
-        if (!pm->bm || bm_cap < nwords) {
-            uint64_t *old_raw = pm->bm ? (pm->bm - 1) : NULL;
-            size_t got_bytes = 0;
-            uint64_t *raw = (uint64_t *)meta_alloc((size_t)(nwords + 1U) * sizeof(uint64_t), &got_bytes);
-            if (__builtin_expect(!raw, 0)) {
+        uint64_t *cur_bm = pm->bm;
+        uint64_t bm_cap = cur_bm ? cur_bm[-1] : 0ULL;
+        if (!cur_bm || bm_cap < nwords) {
+            uint64_t *new_bm = bm_alloc_words(nwords);
+            if (__builtin_expect(!new_bm, 0)) {
                 futex_unlock(&a->lock);
                 pool_free_pages(pidx, spages);
                 return os_fallback_alloc(req_size, 16, zero);
             }
-            raw[0] = (got_bytes / sizeof(uint64_t)) - 1ULL;
-            pm->bm = raw + 1;
-            if (old_raw) {
-                meta_free(old_raw, (size_t)(bm_cap + 1ULL) * sizeof(uint64_t));
-            }
+            for (uint32_t i = 0; i < full_w; i++) new_bm[i] = ~0ULL;
+            if (rem_b) new_bm[full_w] = (1ULL << rem_b) - 1ULL;
+            __atomic_store_n(&pm->bm, new_bm, __ATOMIC_RELEASE);
+            if (cur_bm) bm_retire(cur_bm);
+        } else {
+            for (uint32_t i = 0; i < full_w; i++) cur_bm[i] = ~0ULL;
+            if (rem_b) cur_bm[full_w] = (1ULL << rem_b) - 1ULL;
         }
-        for (uint32_t i = 0; i < full_w; i++) pm->bm[i] = ~0ULL;
-        if (rem_b) pm->bm[full_w] = (1ULL << rem_b) - 1ULL;
 
         pm->head_page  = pidx;
         pm->num_slots  = nslots;
