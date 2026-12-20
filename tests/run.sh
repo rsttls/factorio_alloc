@@ -78,6 +78,8 @@ suite_quick() {
     run "hugepage simulated quarantine"       300 libfa_test.so $T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_TEST_FAIL_HUGE=2 -- $B/hugepage quarantine
     run "cxx_dyn"                             300 libfa_test.so $T -- $B/cxx_dyn
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
+    run "universal"                           300 libfa_test.so $T -- $B/universal
+    run "features"                            300 libfa_test.so $T -- $B/features
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
@@ -115,6 +117,8 @@ suite_full() {
         run "$lib stack_realign"                  300 $lib $T -- $B/stack_realign
         run "$lib pool_exhaustion"                900 $lib $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
+        run "$lib universal"                      300 $lib $T -- $B/universal
+        run "$lib features"                       300 $lib $T -- $B/features
     done
 }
 
@@ -133,8 +137,12 @@ MATRIX=(
     "FA_COLOR_KB=0 FA_EVEN_COLOR=0"
     "FA_COLOR_KB=60 FA_EVEN_COLOR=0"
     "FA_SLACK_COLOR=0"
-    "FA_PC_SHIFT=0"
-    "FA_PC_SHIFT=16"
+    "FA_SYM=0 FA_PC_SHIFT=0"
+    "FA_SYM=0 FA_PC_SHIFT=16"
+    "FA_SYM=0"
+    "FA_SYM_CAT=1"
+    "FA_TIER=2"
+    "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"
     "FA_STATS=1"
     "FA_NEXT_FIT=0"

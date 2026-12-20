@@ -3,6 +3,7 @@
 #ifndef FA_TEST_API_H
 #define FA_TEST_API_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef FA_TEST_HOOK
@@ -34,6 +35,30 @@ FA_TEST_HOOK int  fa_test_arena_of(const void *p);
 FA_TEST_HOOK int  fa_test_arena_dedicated(int aid);
 FA_TEST_HOOK int  fa_test_class_slots(uint32_t *out, int max);
 FA_TEST_HOOK void fa_test_info(FaTestInfo *out);
+FA_TEST_HOOK size_t fa_test_prologue_len(const uint8_t *code, size_t max_len);
+FA_TEST_HOOK size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len);
+FA_TEST_HOOK int    fa_test_parse_eol_sym(const char *mangled, uint32_t *out_count, int *out_has_flag);
+FA_TEST_HOOK int    fa_test_decode_cbm(const uint8_t *code, size_t len, uint32_t *out_fields7);
+FA_TEST_HOOK int    fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7);
+FA_TEST_HOOK int    fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_rg2);
+FA_TEST_HOOK int    fa_test_decode_tlm2x(const uint8_t *code, size_t len, uint32_t *out_beg_end_sent3);
+FA_TEST_HOOK int    fa_test_calibrate_list(const void *head, const void *sent,
+                                           int allow_same_arena_zero_off,
+                                           uint16_t *out_node_off, uint16_t *out_body,
+                                           uint8_t *out_nch, uint16_t *out_ch_offs,
+                                           uint8_t *out_ch_sub);
+FA_TEST_HOOK int    fa_test_calibrate_list_ext(const void *head, const void *sent,
+                                               int allow_same_arena_zero_off,
+                                               uint16_t *out_node_off, uint16_t *out_body,
+                                               uint8_t *out_nch, uint16_t *out_ch_offs,
+                                               uint8_t *out_ch_sub, uint16_t *out_ch_sub_off);
+FA_TEST_HOOK int    fa_test_install_trampoline(uintptr_t target, size_t func_len, void *hook, void **out_orig);
+FA_TEST_HOOK int    fa_test_install_detour(uintptr_t target, size_t func_len, void *hook);
+FA_TEST_HOOK int32_t fa_test_cb_decode_thunk(const uint8_t *fn);
+FA_TEST_HOOK int    fa_test_cb_vt_stress(void);
+FA_TEST_HOOK int    fa_test_scout_lifecycle(void);
+FA_TEST_HOOK size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot);
+FA_TEST_HOOK int    fa_test_pgsp_e2e(const char *path);
 
 #ifdef __cplusplus
 }
