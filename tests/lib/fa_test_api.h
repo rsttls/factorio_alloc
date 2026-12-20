@@ -76,6 +76,9 @@ FA_TEST_HOOK int    fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void 
 FA_TEST_HOOK int    fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
                                                uint32_t seg_off, unsigned long long *out_objs);
 FA_TEST_HOOK int    fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishes);
+FA_TEST_HOOK int    fa_test_scout_pick_second_cpu(int *out_cpu0, int *out_cpu2, int *out_reject_all);
+FA_TEST_HOOK int    fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents,
+                                            unsigned long long *out_skips);
 
 #ifdef __cplusplus
 }

@@ -10,6 +10,22 @@ enum {
     SCOUT_JOB_FFM = 3
 };
 
+enum {
+    SCOUT2_JOB_RING = 1,
+    SCOUT2_JOB_FFM  = 2
+};
+
+#define SCOUT_RING_SIZE 4096U
+#define SCOUT_RING_MASK (SCOUT_RING_SIZE - 1U)
+#define SCOUT_RING_ESG  0xFFFEU
+
+typedef struct {
+    uintptr_t node;
+    uint16_t  plan_idx;
+    uint16_t  epoch16;
+    uint32_t  pad;
+} ScoutRingItem;
+
 typedef struct __attribute__((aligned(64))) {
     void     *arr;
     void    **iter_ptr;
@@ -21,7 +37,19 @@ typedef struct __attribute__((aligned(64))) {
     int       futex_word;
     int       shutdown;
     int       repin_cpu;
+    uint16_t  ring_ep16;
 } ScoutShared;
+
+typedef struct __attribute__((aligned(64))) {
+    void     *mgr_ptr;
+    uint64_t  mgr_start_tsc;
+    uint64_t  epoch;
+    int       job_kind;
+    int       state;      // 0=IDLE, 1=PREPARING, 2=ACTIVE
+    int       futex_word;
+    int       shutdown;
+    int       repin_cpu;
+} Scout2Shared;
 
 typedef struct {
     uintptr_t node;
@@ -42,13 +70,44 @@ typedef void (*eol_update_2arg_fn)(void *, void *);
 typedef void (*scout_mgr_update_fn)(void *, uint32_t);
 
 static ScoutShared          scout_shared;
+static ScoutShared          scout2_shared;
+static ScoutRingItem       *scout_ring;
+static uint64_t             scout_ring_wr __attribute__((aligned(64)));
+static uint64_t             scout_ring_rd __attribute__((aligned(64)));
 static ScoutHtEntry        *scout_ht;
 static uint32_t             scout_ht_sets;
 static uint32_t             scout_ht_mask;
 static ScoutSurfaceHint     scout_surfaces[SCOUT_MAX_SURFACES];
 static uint32_t             scout_surface_evict;
-static FaListPlan           scout_plans[FA_MAX_EOL_LISTS];
-static FaListPlan           scout_esg_plan;
+static FaListPlan           scout_plans_buf[2][FA_MAX_EOL_LISTS];
+static uint8_t              scout_plans_idx[FA_MAX_EOL_LISTS];
+static uint32_t             scout_plans_runs[FA_MAX_EOL_LISTS];
+static FaListPlan           scout_esg_plans[2];
+static uint8_t              scout_esg_plan_idx;
+static uint32_t             scout_esg_runs;
+
+static inline const FaListPlan *scout_eol_plan_get(size_t k) {
+    uint8_t idx = __atomic_load_n(&scout_plans_idx[k], __ATOMIC_ACQUIRE) & 1U;
+    return &scout_plans_buf[idx][k];
+}
+
+static inline void scout_eol_plan_put(size_t k, const FaListPlan *pl) {
+    uint8_t next = (__atomic_load_n(&scout_plans_idx[k], __ATOMIC_RELAXED) ^ 1U) & 1U;
+    scout_plans_buf[next][k] = *pl;
+    __atomic_store_n(&scout_plans_idx[k], next, __ATOMIC_RELEASE);
+}
+
+static inline const FaListPlan *scout_esg_plan_get(void) {
+    uint8_t idx = __atomic_load_n(&scout_esg_plan_idx, __ATOMIC_ACQUIRE) & 1U;
+    return &scout_esg_plans[idx];
+}
+
+static inline void scout_esg_plan_put(const FaListPlan *pl) {
+    uint8_t next = (__atomic_load_n(&scout_esg_plan_idx, __ATOMIC_RELAXED) ^ 1U) & 1U;
+    scout_esg_plans[next] = *pl;
+    __atomic_store_n(&scout_esg_plan_idx, next, __ATOMIC_RELEASE);
+}
+
 static FaListPlan           scout_ffm_plans[2];
 static uint8_t              scout_ffm_plan_idx;
 static uint32_t             scout_ffm_runs;
@@ -64,14 +123,30 @@ static inline void scout_ffm_plan_put(const FaListPlan *pl) {
     scout_ffm_plans[next] = *pl;
     __atomic_store_n(&scout_ffm_plan_idx, next, __ATOMIC_RELEASE);
 }
+
+static inline uint16_t scout_ep16(uint64_t ep) {
+    uint16_t v = (uint16_t)(ep & 0xFFFFU);
+    return v ? v : 1U;
+}
+
 static pthread_t            scout_thread;
+static pthread_t            scout2_thread;
+static int                  scout_init_lock;
 static int                  scout_started;
 static int                  scout_shutting_down;
 static int                  scout_start_failed;
 static int                  scout_topology_ok;
 static int                  scout_pinned_cpu = -1;
+static int                  scout2_started;
+static int                  scout2_topology_ok;
+static int                  scout2_pinned_cpu = -1;
+static int                  scout_eol_owns_s2;
+static int                  scout_enm_owns_s0;
+static int                  scout_ffm_owns_s0;
+static int                  scout_ffm_owns_s2;
 static cpu_set_t            scout_main_l3_mask;
 static cpu_set_t            scout_core_siblings;
+static cpu_set_t            scout2_core_siblings;
 static uint32_t             scout_mig_check_cnt;
 static size_t               scout_l2_bytes;
 static size_t               scout_l3_bytes;
@@ -98,6 +173,8 @@ static unsigned long long   scout_stat_resyncs;
 static unsigned long long   scout_stat_repins;
 static unsigned long long   scout_stat_mgr_runs;
 static unsigned long long   scout_stat_mgr_objs;
+static unsigned long long   scout2_stat_ents;
+static unsigned long long   scout2_stat_skips;
 
 static int scout_read_file(const char *path, char *buf, size_t cap) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -259,6 +336,57 @@ static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_s
     return best;
 }
 
+static int scout_pick_second_cpu(int main_cpu, const cpu_set_t *shared_l3,
+                                 const cpu_set_t *scout0_sibs,
+                                 cpu_set_t *out_scout2_sibs) {
+    if (cfg_scout_cpu2 >= 0 && cfg_scout_cpu2 < CPU_SETSIZE) {
+        if (out_scout2_sibs) scout_read_siblings(cfg_scout_cpu2, out_scout2_sibs);
+        return cfg_scout_cpu2;
+    }
+    if (main_cpu < 0) main_cpu = 0;
+
+    cpu_set_t allowed, main_sibs;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        if (out_scout2_sibs) CPU_ZERO(out_scout2_sibs);
+        return -1;
+    }
+    scout_read_siblings(main_cpu, &main_sibs);
+
+    int best = -1;
+    int best_freq = -1;
+    int best_primary = -1;
+    for (int c = CPU_SETSIZE - 1; c >= 0; c--) {
+        if (!CPU_ISSET(c, &allowed)) continue;
+        if (!CPU_ISSET(c, shared_l3)) continue;
+        if (CPU_ISSET(c, &main_sibs)) continue;
+        if (CPU_ISSET(c, scout0_sibs)) continue;
+
+        cpu_set_t csib;
+        scout_read_siblings(c, &csib);
+        int first = c;
+        for (int j = 0; j < c; j++) {
+            if (CPU_ISSET(j, &csib)) { first = j; break; }
+        }
+        int is_primary = (first == c) ? 1 : 0;
+        int freq = scout_read_max_freq(c);
+        if (best < 0 ||
+            freq > best_freq ||
+            (freq == best_freq && is_primary > best_primary)) {
+            best = c;
+            best_freq = freq;
+            best_primary = is_primary;
+        }
+    }
+
+    if (best >= 0 && out_scout2_sibs) {
+        scout_read_siblings(best, out_scout2_sibs);
+    } else if (out_scout2_sibs) {
+        CPU_ZERO(out_scout2_sibs);
+    }
+    return best;
+}
+
 static uint64_t scout_calibrate_grace_tsc(void) {
     struct timespec t0, t1;
     uint64_t c0 = __builtin_ia32_rdtsc();
@@ -331,6 +459,81 @@ static inline void scout_touch_child(const void *ptr, size_t lines, int mode,
     *out_lines += (uint32_t)lines;
 }
 
+static inline uint32_t scout_plan_ch_lines(const FaListPlan *plan) {
+    if (!plan || !plan->uniform || plan->n_children == 0U) return 0U;
+    uint32_t tot = 0U;
+    for (uint8_t c = 0; c < plan->n_children; c++) {
+        const FaChildSpec *cs = &plan->ch[c];
+        tot += cs->lines;
+        if (cs->tail_line) tot += 1U;
+        if (cs->has_sub) tot += cs->sub_lines;
+        if (cs->has_sub2) tot += cs->sub2_lines;
+    }
+    return tot;
+}
+
+static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *obj,
+                                        int mode, uintptr_t pbase, size_t hw_bytes,
+                                        uint32_t *out_lines, uint64_t *sink) {
+    if (!plan || !fa_safe_mem(obj, plan->body_bytes, pbase, hw_bytes)) return;
+    for (uint8_t c = 0; c < plan->n_children; c++) {
+        const FaChildSpec *cs = &plan->ch[c];
+        const void *cp = *(const void *const *)(obj + cs->off);
+        if (!cp) continue;
+        if (cs->has_sub) {
+            size_t need = (size_t)cs->lines << 6;
+            if (scout_safe_ptr(cp, need, pbase, hw_bytes)) {
+                const uint8_t *cb = (const uint8_t *)cp;
+                for (size_t i = 0; i < cs->lines; i++) {
+                    scout_touch(cb + (i << 6), mode, pbase, hw_bytes, sink);
+                }
+                *out_lines += cs->lines;
+                if (cs->tail_line) {
+                    const void *tp = cb + ((size_t)cs->tail_line << 6);
+                    if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
+                        scout_touch(tp, mode, pbase, hw_bytes, sink);
+                        (*out_lines)++;
+                    }
+                }
+                if ((size_t)cs->sub_off + 8ULL <= need) {
+                    const uint8_t *sub = *(const uint8_t *const *)(cb + cs->sub_off);
+                    if (sub && scout_safe_ptr(sub, (size_t)cs->sub_lines << 6, pbase, hw_bytes)) {
+                        for (size_t i = 0; i < cs->sub_lines; i++) {
+                            scout_touch(sub + (i << 6), mode, pbase, hw_bytes, sink);
+                        }
+                        *out_lines += cs->sub_lines;
+                        if (cs->has_sub2 &&
+                            scout_safe_ptr(sub, (size_t)cs->sub2_off + 8ULL, pbase, hw_bytes)) {
+                            const void *sub2 = *(const void *const *)(sub + cs->sub2_off);
+                            if (sub2) {
+                                scout_touch_child(sub2, cs->sub2_lines, mode, pbase, hw_bytes, out_lines, sink);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, out_lines, sink);
+            if (cs->tail_line) {
+                const void *tp = (const uint8_t *)cp + ((size_t)cs->tail_line << 6);
+                if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
+                    scout_touch(tp, mode, pbase, hw_bytes, sink);
+                    (*out_lines)++;
+                }
+            }
+        }
+    }
+}
+
+static inline void scout_ring_push(uintptr_t node, uint16_t plan_idx, uint16_t ep16) {
+    uint64_t wr = scout_ring_wr;
+    ScoutRingItem *slot = &scout_ring[wr & SCOUT_RING_MASK];
+    slot->node     = node;
+    slot->plan_idx = plan_idx;
+    slot->epoch16  = ep16;
+    __atomic_store_n(&scout_ring_wr, wr + 1ULL, __ATOMIC_RELEASE);
+}
+
 static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *node,
                                            int mode, int do_ch,
                                            uintptr_t pbase, size_t hw_bytes, uint64_t *sink) {
@@ -346,41 +549,7 @@ static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *n
                 lines++;
             }
             if (do_ch) {
-                for (uint8_t c = 0; c < plan->n_children; c++) {
-                    const FaChildSpec *cs = &plan->ch[c];
-                    const void *cp = *(const void *const *)(e + cs->off);
-                    if (!cp) continue;
-                    if (cs->has_sub) {
-                        size_t need = (size_t)cs->lines << 6;
-                        if (scout_safe_ptr(cp, need, pbase, hw_bytes)) {
-                            const uint8_t *cb = (const uint8_t *)cp;
-                            for (size_t i = 0; i < cs->lines; i++) {
-                                scout_touch(cb + (i << 6), mode, pbase, hw_bytes, sink);
-                            }
-                            lines += cs->lines;
-                            if (cs->tail_line) {
-                                const void *tp = cb + ((size_t)cs->tail_line << 6);
-                                if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
-                                    scout_touch(tp, mode, pbase, hw_bytes, sink);
-                                    lines++;
-                                }
-                            }
-                            if ((size_t)cs->sub_off + 8ULL <= need) {
-                                const void *sub = *(const void *const *)(cb + cs->sub_off);
-                                scout_touch_child(sub, cs->sub_lines, mode, pbase, hw_bytes, &lines, sink);
-                            }
-                        }
-                    } else {
-                        scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, &lines, sink);
-                        if (cs->tail_line) {
-                            const void *tp = (const uint8_t *)cp + ((size_t)cs->tail_line << 6);
-                            if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
-                                scout_touch(tp, mode, pbase, hw_bytes, sink);
-                                lines++;
-                            }
-                        }
-                    }
-                }
+                scout_chase_children(plan, e, mode, pbase, hw_bytes, &lines, sink);
             }
             return lines;
         }
@@ -440,6 +609,12 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
     const uintptr_t pbase = (uintptr_t)pool_base;
     const int mode  = cfg_scout;
     const int do_ch = cfg_scout_children;
+    const uint32_t ring_ep16 = __atomic_load_n(&scout_shared.ring_ep16, __ATOMIC_ACQUIRE);
+    const int offload_ch = (do_ch &&
+                            ring_ep16 != 0U &&
+                            __atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
+                            __atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE) &&
+                            scout_ring != NULL);
     const uint32_t lead_hi = __atomic_load_n(&scout_lead_lines, __ATOMIC_ACQUIRE);
     const uint32_t lead_lo = __atomic_load_n(&scout_lead_low, __ATOMIC_ACQUIRE);
 
@@ -461,25 +636,34 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
         if (!node || node == sent) continue;
         if (!fa_safe_mem(node, 8ULL, pbase, hw_bytes)) continue;
 
-        FaListPlan *plan = &scout_plans[k];
-        if (plan->state == 0U || (plan->state == 1U && plan->runs_seen >= 16U)) {
+        const FaListPlan *plan = scout_eol_plan_get(k);
+        if (plan->state == 0U || (plan->state == 1U && scout_plans_runs[k] >= 16U)) {
             uint8_t next_st = (plan->state == 0U) ? 1U : 2U;
             FaListPlan tmp;
             if (fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &tmp)) {
                 tmp.state = next_st;
-                *plan = tmp;
+                scout_eol_plan_put(k, &tmp);
+                plan = scout_eol_plan_get(k);
             }
         } else if (plan->state == 1U) {
-            plan->runs_seen++;
+            scout_plans_runs[k]++;
         }
 
+        const int list_offload = (offload_ch && plan->uniform && plan->n_children > 0U);
+        const uint32_t list_ch_lines = list_offload ? scout_plan_ch_lines(plan) : 0U;
         uint16_t cur_list_aid = scout_arena_of(node, pbase, hw_bytes);
         size_t steps = 0;
         while (node && node != sent && steps < 4000000ULL) {
             if (!fa_safe_mem(node, 8ULL, pbase, hw_bytes)) break;
             if (!scout_ht_insert((uintptr_t)node, scout_lines, epoch)) break;
 
-            scout_lines += scout_prefetch_plan(plan, node, mode, do_ch, pbase, hw_bytes, &sink);
+            scout_lines += scout_prefetch_plan(plan, node, mode,
+                                               list_offload ? 0 : do_ch,
+                                               pbase, hw_bytes, &sink);
+            if (list_offload) {
+                scout_ring_push((uintptr_t)node, (uint16_t)k, ring_ep16);
+                scout_lines += list_ch_lines;
+            }
             void *next = *(void *const *)node;
             ents++;
             steps++;
@@ -597,6 +781,7 @@ done_walk:;
 static inline void scout_pace_time(uint64_t start_tsc, uint64_t last_dur,
                                    uint32_t last_lines, uint32_t cur_lines,
                                    uint32_t lead_hi, uint32_t lead_lo,
+                                   const ScoutShared *sh,
                                    uint64_t my_epoch,
                                    unsigned long long *waits) {
     if (last_dur == 0ULL || last_lines == 0U || cur_lines <= lead_hi) return;
@@ -605,8 +790,8 @@ static inline void scout_pace_time(uint64_t start_tsc, uint64_t last_dur,
     uint32_t est_main = (uint32_t)(((unsigned __int128)elapsed * (unsigned __int128)last_lines) / last_dur);
     if (cur_lines <= est_main + lead_hi) return;
     for (;;) {
-        if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
-            __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
+        if (__atomic_load_n(&sh->state, __ATOMIC_ACQUIRE) != 2 ||
+            __atomic_load_n(&sh->epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
         now = __builtin_ia32_rdtsc();
         elapsed = (now > start_tsc) ? (now - start_tsc) : 0ULL;
         est_main = (uint32_t)(((unsigned __int128)elapsed * (unsigned __int128)last_lines) / last_dur);
@@ -616,6 +801,8 @@ static inline void scout_pace_time(uint64_t start_tsc, uint64_t last_dur,
         if (elapsed >= last_dur) return;
     }
 }
+
+static uint64_t scout2_wake(int job_kind, void *mgr_ptr, uint64_t start_tsc, int *out_won);
 
 static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch) {
     if (!enm_ptr || !fa_enm.valid) return;
@@ -631,6 +818,17 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
     const uint64_t last_dur = __atomic_load_n(&scout_enm_last_tsc, __ATOMIC_RELAXED);
     const uint32_t last_lines = __atomic_load_n(&scout_enm_last_lines, __ATOMIC_RELAXED);
 
+    int esg_s2_won = 0;
+    uint64_t esg_s2_ep = 0;
+    uint16_t esg_ep16 = 0;
+    if (fa_enm.mode == 1 && do_ch &&
+        __atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE) &&
+        !scout_ffm_detour_active && scout_ring != NULL) {
+        esg_s2_ep = scout2_wake(SCOUT2_JOB_RING, NULL, 0, &esg_s2_won);
+        esg_ep16 = esg_s2_won ? scout_ep16(esg_s2_ep) : 0U;
+    }
+
     uint32_t lines = 0, objs = 0;
     uint64_t sink = 0;
     unsigned long long waits = 0;
@@ -639,7 +837,7 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
     const uint8_t *enm = (const uint8_t *)enm_ptr;
     const uint8_t *net_hdr = enm + fa_enm.net_list_off;
     if (!fa_safe_mem(net_hdr, 8ULL, pbase, hw_bytes)) {
-        return;
+        goto done_enm;
     }
     const uint8_t *net = *(const uint8_t *const *)net_hdr;
     size_t net_steps = 0;
@@ -661,45 +859,43 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                 if (gb && ge && ge > gb && fa_safe_mem(gb, 8ULL, pbase, hw_bytes)) {
                     size_t cnt = (size_t)(ge - gb);
                     if (cnt > 1000000ULL) cnt = 1000000ULL;
-                    if (do_ch && (scout_esg_plan.state == 0U ||
-                                  (scout_esg_plan.state == 1U && scout_esg_plan.runs_seen >= 16U)) &&
+                    const FaListPlan *esg_pl = scout_esg_plan_get();
+                    if (do_ch && (esg_pl->state == 0U ||
+                                  (esg_pl->state == 1U && scout_esg_runs >= 16U)) &&
                         cnt >= 16U) {
-                        uint8_t next_st = (scout_esg_plan.state == 0U) ? 1U : 2U;
+                        uint8_t next_st = (esg_pl->state == 0U) ? 1U : 2U;
                         FaListPlan tmp;
                         if (fa_calibrate_ptr_array_plan(gb, cnt, 0, pbase, hw_bytes, &tmp)) {
                             tmp.state = next_st;
-                            scout_esg_plan = tmp;
+                            scout_esg_plan_put(&tmp);
+                            esg_pl = scout_esg_plan_get();
                         }
-                    } else if (scout_esg_plan.state == 1U) {
-                        scout_esg_plan.runs_seen++;
+                    } else if (esg_pl->state == 1U) {
+                        scout_esg_runs++;
                     }
+                    const int esg_offload = (esg_s2_won && esg_pl->uniform && esg_pl->n_children > 0U);
+                    const uint32_t esg_ch_lines = esg_offload ? scout_plan_ch_lines(esg_pl) : 0U;
                     for (size_t i = 0; i < cnt; i++) {
                         if ((i & 63U) == 0U) {
                             if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
                                 __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
-                            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+                            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, &scout_shared, my_epoch, &waits);
                         }
                         if (!fa_safe_mem(&gb[i], 8ULL, pbase, hw_bytes)) break;
                         const uint8_t *esg = (const uint8_t *)gb[i];
                         size_t need = 192ULL;
-                        if (scout_esg_plan.body_bytes > need) need = scout_esg_plan.body_bytes;
+                        if (esg_pl->body_bytes > need) need = esg_pl->body_bytes;
                         if (!fa_safe_mem(esg, need, pbase, hw_bytes)) continue;
                         scout_touch(esg + 0x00, mode, pbase, hw_bytes, &sink);
                         scout_touch(esg + 0x40, mode, pbase, hw_bytes, &sink);
                         scout_touch(esg + 0x80, mode, pbase, hw_bytes, &sink);
                         lines += 3U;
                         objs++;
-                        if (do_ch && scout_esg_plan.uniform && scout_esg_plan.n_children > 0U) {
-                            for (uint8_t c = 0; c < scout_esg_plan.n_children; c++) {
-                                const FaChildSpec *cs = &scout_esg_plan.ch[c];
-                                const void *cp = *(const void *const *)(esg + cs->off);
-                                if (!cp) continue;
-                                scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, &lines, &sink);
-                                if (cs->has_sub && fa_safe_mem(cp, (size_t)cs->sub_off + 8ULL, pbase, hw_bytes)) {
-                                    const void *subp = *(const void *const *)((const uint8_t *)cp + cs->sub_off);
-                                    scout_touch_child(subp, cs->sub_lines, mode, pbase, hw_bytes, &lines, &sink);
-                                }
-                            }
+                        if (esg_offload) {
+                            scout_ring_push((uintptr_t)esg, SCOUT_RING_ESG, esg_ep16);
+                            lines += esg_ch_lines;
+                        } else if (do_ch && esg_pl->uniform && esg_pl->n_children > 0U) {
+                            scout_chase_children(esg_pl, esg, mode, pbase, hw_bytes, &lines, &sink);
                         }
                     }
                 }
@@ -721,7 +917,7 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                             if ((i & 63U) == 0U) {
                                 if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
                                     __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
-                                scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+                                scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, &scout_shared, my_epoch, &waits);
                             }
                             if (!fa_safe_mem(&vb[i], 8ULL, pbase, hw_bytes)) break;
                             const uint8_t *ees = (const uint8_t *)vb[i];
@@ -745,13 +941,16 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
 
 done_enm:;
     (void)sink;
+    if (esg_s2_won && __atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) == esg_s2_ep) {
+        __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+    }
     if (completed && lines > 0U) __atomic_store_n(&scout_enm_last_lines, lines, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_mgr_runs, 1ULL, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_mgr_objs, objs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_waits, waits, __ATOMIC_RELAXED);
 }
 
-static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, uint64_t my_epoch) {
+static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, const ScoutShared *sh, uint64_t my_epoch) {
     if (!ffm_ptr || !fa_ffm.valid) return;
     const uintptr_t pbase = (uintptr_t)pool_base;
     size_t hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
@@ -771,8 +970,8 @@ static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, uint64_t my_epoch)
     unsigned long long waits = 0;
     int completed = 1;
 
-    if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
-        __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
+    if (__atomic_load_n(&sh->state, __ATOMIC_ACQUIRE) != 2 ||
+        __atomic_load_n(&sh->epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
     const uint8_t *ffm = (const uint8_t *)ffm_ptr;
     size_t ffm_need = (size_t)((fa_ffm.end_off > fa_ffm.begin_off ? fa_ffm.end_off : fa_ffm.begin_off) + 8U);
     if (!fa_safe_mem(ffm, ffm_need, pbase, hw_bytes)) return;
@@ -806,9 +1005,9 @@ static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, uint64_t my_epoch)
 
     for (size_t i = 0; i < cnt; i++) {
         if ((i & 63U) == 0U) {
-            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
-                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_ffm; }
-            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+            if (__atomic_load_n(&sh->state, __ATOMIC_ACQUIRE) != 2 ||
+                __atomic_load_n(&sh->epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_ffm; }
+            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, sh, my_epoch, &waits);
         }
         if (!fa_safe_mem(&fb[i], 8ULL, pbase, hw_bytes)) break;
         const uint8_t *box = (const uint8_t *)fb[i];
@@ -827,11 +1026,7 @@ static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                 if (seg) scout_touch_child(seg, 1U, mode, pbase, hw_bytes, &lines, &sink);
             }
             if (ffm_pl->uniform && ffm_pl->n_children > 0U) {
-                for (uint8_t c = 0; c < ffm_pl->n_children; c++) {
-                    const FaChildSpec *cs = &ffm_pl->ch[c];
-                    const void *cp = *(const void *const *)(box + cs->off);
-                    if (cp) scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, &lines, &sink);
-                }
+                scout_chase_children(ffm_pl, box, mode, pbase, hw_bytes, &lines, &sink);
             }
         }
     }
@@ -842,6 +1037,82 @@ done_ffm:;
     __atomic_fetch_add(&scout_stat_mgr_runs, 1ULL, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_mgr_objs, objs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_waits, waits, __ATOMIC_RELAXED);
+}
+
+static void scout2_process_ring_item(const ScoutRingItem *it, uint16_t cur_ep16,
+                                     int mode, uintptr_t pbase, size_t hw_bytes,
+                                     uint32_t *out_lines, uint64_t *sink,
+                                     unsigned long long *out_ents) {
+    if (it->epoch16 != cur_ep16) return;
+    const FaListPlan *pl = NULL;
+    const uint8_t *obj = NULL;
+    if (it->plan_idx == SCOUT_RING_ESG) {
+        pl = scout_esg_plan_get();
+        obj = (const uint8_t *)it->node;
+    } else if (it->plan_idx < FA_MAX_EOL_LISTS) {
+        pl = scout_eol_plan_get(it->plan_idx);
+        obj = (const uint8_t *)it->node - (size_t)pl->node_off;
+    }
+    if (!pl || !pl->uniform || pl->n_children == 0U) return;
+    if (!scout_safe_ptr(obj, pl->body_bytes, pbase, hw_bytes)) return;
+    scout_chase_children(pl, obj, mode, pbase, hw_bytes, out_lines, sink);
+    (*out_ents)++;
+}
+
+static void scout2_walk_ring(uint64_t my_epoch) {
+    if (!scout_ring) return;
+    const uint16_t cur_ep16 = scout_ep16(my_epoch);
+    const uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    if (hw_bytes > psz) hw_bytes = psz;
+    const int mode = cfg_scout;
+
+    uint64_t rd = __atomic_load_n(&scout_ring_rd, __ATOMIC_RELAXED);
+    uint64_t wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+    if (rd > wr || (wr - rd) > 512ULL) {
+        rd = (wr > 64ULL) ? (wr - 64ULL) : 0ULL;
+    }
+
+    uint32_t lines = 0;
+    uint64_t sink = 0;
+    unsigned long long ents = 0, skips = 0;
+
+    while (__atomic_load_n(&scout2_shared.state, __ATOMIC_ACQUIRE) == 2 &&
+           __atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) == my_epoch &&
+           !__atomic_load_n(&scout2_shared.shutdown, __ATOMIC_ACQUIRE)) {
+        wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+        if (wr <= rd) {
+            for (int p = 0; p < 16; p++) __builtin_ia32_pause();
+            continue;
+        }
+        if ((wr - rd) > 512ULL) {
+            uint64_t target = wr - 64ULL;
+            skips += (target - rd);
+            rd = target;
+        } else if ((wr - rd) < 16ULL) {
+            for (int p = 0; p < 8; p++) __builtin_ia32_pause();
+            uint64_t wr2 = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+            if (wr2 > wr) continue;
+        }
+
+        ScoutRingItem it = scout_ring[rd & SCOUT_RING_MASK];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint64_t wr_chk = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+        if ((wr_chk - rd) >= (SCOUT_RING_SIZE - 256U)) {
+            uint64_t target = wr_chk - 64ULL;
+            skips += (target - rd);
+            rd = target;
+            continue;
+        }
+        rd++;
+        scout2_process_ring_item(&it, cur_ep16, mode, pbase, hw_bytes, &lines, &sink, &ents);
+    }
+    (void)sink;
+    (void)lines;
+    __atomic_store_n(&scout_ring_rd, rd, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout2_stat_ents, ents, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout2_stat_skips, skips, __ATOMIC_RELAXED);
 }
 static void scout_apply_affinity(int cpu) {
     if (cpu >= 0 && cpu < CPU_SETSIZE) {
@@ -888,7 +1159,7 @@ static void *scout_thread_fn(void *arg) {
                     if (job == SCOUT_JOB_ENM) {
                         if (mgr) scout_walk_enm(mgr, mtsc, ep);
                     } else if (job == SCOUT_JOB_FFM) {
-                        if (mgr) scout_walk_ffm(mgr, mtsc, ep);
+                        if (mgr) scout_walk_ffm(mgr, mtsc, &scout_shared, ep);
                     } else {
                         if (arr && iter) {
                             scout_walk_eol(arr, iter, ep);
@@ -920,6 +1191,70 @@ static void *scout_thread_fn(void *arg) {
             continue;
         }
         syscall(SYS_futex, &scout_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
+    }
+    return NULL;
+}
+
+static void *scout2_thread_fn(void *arg) {
+    (void)arg;
+    scout_apply_affinity(scout2_pinned_cpu);
+
+    uint64_t seen_epoch = 0;
+    for (;;) {
+        if (__atomic_load_n(&scout2_shared.shutdown, __ATOMIC_SEQ_CST)) break;
+
+        int repin = __atomic_exchange_n(&scout2_shared.repin_cpu, -1, __ATOMIC_ACQ_REL);
+        if (repin >= 0 && repin < CPU_SETSIZE) {
+            scout_apply_affinity(repin);
+            __atomic_store_n(&scout2_pinned_cpu, repin, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&scout_stat_repins, 1ULL, __ATOMIC_RELAXED);
+        }
+
+        uint64_t ep = __atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE);
+        if (ep != seen_epoch) {
+            int st = __atomic_load_n(&scout2_shared.state, __ATOMIC_ACQUIRE);
+            if (st == 1) {
+                __builtin_ia32_pause();
+                continue;
+            }
+            seen_epoch = ep;
+            if (st == 2) {
+                int job = __atomic_load_n(&scout2_shared.job_kind, __ATOMIC_RELAXED);
+                void *mgr = __atomic_load_n(&scout2_shared.mgr_ptr, __ATOMIC_RELAXED);
+                uint64_t mtsc = __atomic_load_n(&scout2_shared.mgr_start_tsc, __ATOMIC_RELAXED);
+                __atomic_thread_fence(__ATOMIC_ACQUIRE);
+                if (__atomic_load_n(&scout2_shared.state, __ATOMIC_ACQUIRE) == 2 &&
+                    __atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) == ep) {
+                    if (job == SCOUT2_JOB_FFM) {
+                        if (mgr) scout_walk_ffm(mgr, mtsc, &scout2_shared, ep);
+                    } else {
+                        scout2_walk_ring(ep);
+                    }
+                }
+            }
+            continue;
+        }
+
+        uint64_t t0 = __builtin_ia32_rdtsc();
+        int woke = 0;
+        for (int i = 0; i < 4096; i++) {
+            __builtin_ia32_pause();
+            if (__atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) != seen_epoch ||
+                __atomic_load_n(&scout2_shared.shutdown, __ATOMIC_ACQUIRE)) {
+                woke = 1;
+                break;
+            }
+            if ((__builtin_ia32_rdtsc() - t0) > scout_grace_tsc) break;
+        }
+        if (woke) continue;
+
+        (void)__atomic_exchange_n(&scout2_shared.futex_word, 0, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&scout2_shared.epoch, __ATOMIC_SEQ_CST) != seen_epoch ||
+            __atomic_load_n(&scout2_shared.shutdown, __ATOMIC_SEQ_CST)) {
+            __atomic_store_n(&scout2_shared.futex_word, 1, __ATOMIC_SEQ_CST);
+            continue;
+        }
+        syscall(SYS_futex, &scout2_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
     }
     return NULL;
 }
@@ -1003,6 +1338,43 @@ static void scout_ensure_started(void) {
         futex_unlock(&scout_init_lock);
         return;
     }
+    // Optional second scout thread for dual-scout split pipeline (FA_SCOUT_THREADS=2)
+    if (cfg_scout_threads >= 2) {
+        int c2 = scout_pick_second_cpu(main_cpu, &scout_main_l3_mask,
+                                       &scout_core_siblings, &scout2_core_siblings);
+        if (c2 >= 0) {
+            size_t rbytes = (size_t)SCOUT_RING_SIZE * sizeof(ScoutRingItem);
+            void *rm = mmap(NULL, rbytes, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (rm != MAP_FAILED) {
+                scout_ring = (ScoutRingItem *)rm;
+                __atomic_store_n(&scout2_pinned_cpu, c2, __ATOMIC_RELEASE);
+                __atomic_store_n(&scout2_topology_ok, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&scout_ring_wr, 0ULL, __ATOMIC_RELEASE);
+                __atomic_store_n(&scout_ring_rd, 0ULL, __ATOMIC_RELEASE);
+                __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&scout2_shared.futex_word, 1, __ATOMIC_SEQ_CST);
+                __atomic_store_n(&scout2_shared.shutdown, 0, __ATOMIC_SEQ_CST);
+                __atomic_store_n(&scout2_shared.repin_cpu, -1, __ATOMIC_RELEASE);
+
+                pthread_attr_t attr2;
+                pthread_attr_init(&attr2);
+                pthread_attr_setstacksize(&attr2, 256ULL << 10);
+                (void)pthread_sigmask(SIG_SETMASK, &all_sigs, &old_sigs);
+                int rc2 = pthread_create(&scout2_thread, &attr2, scout2_thread_fn, NULL);
+                (void)pthread_sigmask(SIG_SETMASK, &old_sigs, NULL);
+                pthread_attr_destroy(&attr2);
+                if (rc2 == 0) {
+                    __atomic_store_n(&scout2_started, 1, __ATOMIC_RELEASE);
+                } else {
+                    munmap(scout_ring, rbytes);
+                    scout_ring = NULL;
+                    __atomic_store_n(&scout2_pinned_cpu, -1, __ATOMIC_RELEASE);
+                    __atomic_store_n(&scout2_topology_ok, 0, __ATOMIC_RELEASE);
+                }
+            }
+        }
+    }
     __atomic_store_n(&scout_started, 1, __ATOMIC_RELEASE);
     futex_unlock(&scout_init_lock);
 }
@@ -1023,23 +1395,67 @@ static ScoutSurfaceHint *scout_surface_hint(void *arr) {
 }
 
 static inline void scout_check_migration(void) {
-    if (cfg_scout_cpu >= 0) return;
+    if (cfg_scout_cpu >= 0 && cfg_scout_cpu2 >= 0) return;
     if ((++scout_mig_check_cnt & 63U) != 0U) return;
     int cur_cpu = sched_getcpu();
     if (cur_cpu < 0 || cur_cpu >= CPU_SETSIZE) return;
-    if (!CPU_ISSET(cur_cpu, &scout_main_l3_mask) ||
-        CPU_ISSET(cur_cpu, &scout_core_siblings)) {
+    int bad0 = (cfg_scout_cpu < 0) &&
+               (!CPU_ISSET(cur_cpu, &scout_main_l3_mask) ||
+                CPU_ISSET(cur_cpu, &scout_core_siblings));
+    int bad2 = (__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
+                cfg_scout_cpu2 < 0 &&
+                (!CPU_ISSET(cur_cpu, &scout_main_l3_mask) ||
+                 CPU_ISSET(cur_cpu, &scout2_core_siblings)));
+    if (bad0 || bad2) {
         cpu_set_t new_l3, new_sibs;
         int ncpu = scout_pick_cpu(cur_cpu, &new_l3, &new_sibs);
         if (ncpu >= 0) {
             scout_main_l3_mask = new_l3;
             scout_core_siblings = new_sibs;
             __atomic_store_n(&scout_topology_ok, 1, __ATOMIC_RELEASE);
-            __atomic_store_n(&scout_shared.repin_cpu, ncpu, __ATOMIC_RELEASE);
+            if (cfg_scout_cpu < 0 && ncpu != __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&scout_shared.repin_cpu, ncpu, __ATOMIC_RELEASE);
+            }
+            if (__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE)) {
+                cpu_set_t new_sibs2;
+                int ncpu2 = scout_pick_second_cpu(cur_cpu, &new_l3, &new_sibs, &new_sibs2);
+                if (ncpu2 >= 0) {
+                    scout2_core_siblings = new_sibs2;
+                    __atomic_store_n(&scout2_topology_ok, 1, __ATOMIC_RELEASE);
+                    if (cfg_scout_cpu2 < 0 && ncpu2 != __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_RELAXED)) {
+                        __atomic_store_n(&scout2_shared.repin_cpu, ncpu2, __ATOMIC_RELEASE);
+                    }
+                } else {
+                    __atomic_store_n(&scout2_topology_ok, 0, __ATOMIC_RELEASE);
+                }
+            }
         } else {
             __atomic_store_n(&scout_topology_ok, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&scout2_topology_ok, 0, __ATOMIC_RELEASE);
         }
     }
+}
+
+static uint64_t scout2_wake(int job_kind, void *mgr_ptr, uint64_t start_tsc, int *out_won) {
+    if (out_won) *out_won = 0;
+    if (!__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE)) return 0ULL;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&scout2_shared.state, &expected, 1, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return 0ULL;
+    }
+    scout2_shared.mgr_ptr       = mgr_ptr;
+    scout2_shared.mgr_start_tsc = start_tsc;
+    __atomic_store_n(&scout2_shared.job_kind, job_kind, __ATOMIC_RELAXED);
+    uint64_t ep = __atomic_add_fetch(&scout2_shared.epoch, 1ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.state, 2, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&scout2_shared.futex_word, __ATOMIC_SEQ_CST) == 0) {
+        __atomic_store_n(&scout2_shared.futex_word, 1, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &scout2_shared.futex_word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    }
+    if (out_won) *out_won = 1;
+    return ep;
 }
 
 static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **out_sh, int *out_skip,
@@ -1070,6 +1486,15 @@ static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **ou
         int expected = 0;
         if (__atomic_compare_exchange_n(&scout_shared.state, &expected, 1, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            int s2_won = 0;
+            uint16_t ep16 = 0;
+            if (cfg_scout_children && __atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE) && scout_ring != NULL) {
+                uint64_t s2_ep = scout2_wake(SCOUT2_JOB_RING, NULL, 0, &s2_won);
+                ep16 = s2_won ? scout_ep16(s2_ep) : 0U;
+            }
+            scout_eol_owns_s2 = s2_won;
+            __atomic_store_n(&scout_shared.ring_ep16, ep16, __ATOMIC_RELEASE);
             scout_shared.arr      = arr;
             scout_shared.iter_ptr = (void **)iter;
             __atomic_store_n(&scout_shared.job_kind, SCOUT_JOB_EOL, __ATOMIC_RELAXED);
@@ -1092,6 +1517,10 @@ static inline void scout_call_exit(void *arr, ScoutSurfaceHint *sh, int skip, ui
     if (!skip) {
         if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_epoch) {
             __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+        }
+        if (scout_eol_owns_s2) {
+            __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+            scout_eol_owns_s2 = 0;
         }
         if (sh) {
             uint32_t tot = 0;
@@ -1157,7 +1586,6 @@ static inline void scout_mgr_update_ema(uint64_t *last_tsc, uint64_t dur) {
 
 static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
     int entered = 0;
-    uint64_t my_ep = 0;
     if (!__atomic_load_n((const uint8_t *)enm_ptr + fa_enm.flag_off, __ATOMIC_ACQUIRE)) {
         int prev_in = __atomic_fetch_add(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL);
         if (!__atomic_load_n((const uint8_t *)enm_ptr + fa_enm.flag_off, __ATOMIC_ACQUIRE)) {
@@ -1165,7 +1593,8 @@ static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
             if (prev_in == 0) {
                 uint64_t t0 = __builtin_ia32_rdtsc();
                 __atomic_store_n(&scout_enm_enter_tsc, t0, __ATOMIC_RELAXED);
-                my_ep = scout_mgr_wake(SCOUT_JOB_ENM, enm_ptr, t0);
+                uint64_t ep = scout_mgr_wake(SCOUT_JOB_ENM, enm_ptr, t0);
+                __atomic_store_n(&scout_enm_owns_s0, ep ? 1 : 0, __ATOMIC_RELEASE);
             }
         } else {
             __atomic_sub_fetch(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL);
@@ -1174,7 +1603,7 @@ static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
     ((scout_mgr_update_fn)orig_scout_enm_raw)(enm_ptr, worker_idx);
     if (entered) {
         if (__atomic_sub_fetch(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL) == 0) {
-            if (my_ep != 0ULL && __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+            if (__atomic_exchange_n(&scout_enm_owns_s0, 0, __ATOMIC_ACQ_REL)) {
                 __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
             }
             uint64_t t0 = __atomic_load_n(&scout_enm_enter_tsc, __ATOMIC_RELAXED);
@@ -1196,13 +1625,31 @@ static void hook_enm_scout_11(void *enm_ptr, uint32_t map_tick) {
 }
 
 static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
+    if (__builtin_expect(!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE), 0)) {
+        scout_ensure_started();
+    }
+    const int use_s2 = (__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
+                        __atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE));
     if (fa_ffm.pre_claimed) {
         uint64_t t0 = __builtin_ia32_rdtsc();
-        uint64_t my_ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+        int won = 0;
+        uint64_t my_ep = 0;
+        if (use_s2) {
+            my_ep = scout2_wake(SCOUT2_JOB_FFM, ffm_ptr, t0, &won);
+        } else {
+            my_ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+            won = (my_ep != 0ULL);
+        }
         ((scout_mgr_update_fn)orig_scout_ffm_raw)(ffm_ptr, worker_idx);
-        if (my_ep != 0ULL) {
-            if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
-                __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+        if (won) {
+            if (use_s2) {
+                if (__atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+                    __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+                }
+            } else {
+                if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+                    __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+                }
             }
             uint64_t now = __builtin_ia32_rdtsc();
             if (now > t0) scout_mgr_update_ema(&scout_ffm_last_tsc, now - t0);
@@ -1210,7 +1657,6 @@ static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
         return;
     }
     int entered = 0;
-    uint64_t my_ep = 0;
     if (!__atomic_load_n((const uint8_t *)ffm_ptr + fa_ffm.flag_off, __ATOMIC_ACQUIRE)) {
         int prev_in = __atomic_fetch_add(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL);
         if (!__atomic_load_n((const uint8_t *)ffm_ptr + fa_ffm.flag_off, __ATOMIC_ACQUIRE)) {
@@ -1218,7 +1664,14 @@ static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
             if (prev_in == 0) {
                 uint64_t t0 = __builtin_ia32_rdtsc();
                 __atomic_store_n(&scout_ffm_enter_tsc, t0, __ATOMIC_RELAXED);
-                my_ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+                if (use_s2) {
+                    int w2 = 0;
+                    (void)scout2_wake(SCOUT2_JOB_FFM, ffm_ptr, t0, &w2);
+                    __atomic_store_n(&scout_ffm_owns_s2, w2, __ATOMIC_RELEASE);
+                } else {
+                    uint64_t ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+                    __atomic_store_n(&scout_ffm_owns_s0, ep ? 1 : 0, __ATOMIC_RELEASE);
+                }
             }
         } else {
             __atomic_sub_fetch(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL);
@@ -1227,7 +1680,10 @@ static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
     ((scout_mgr_update_fn)orig_scout_ffm_raw)(ffm_ptr, worker_idx);
     if (entered) {
         if (__atomic_sub_fetch(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL) == 0) {
-            if (my_ep != 0ULL && __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+            if (__atomic_exchange_n(&scout_ffm_owns_s2, 0, __ATOMIC_ACQ_REL)) {
+                __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+            }
+            if (__atomic_exchange_n(&scout_ffm_owns_s0, 0, __ATOMIC_ACQ_REL)) {
                 __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
             }
             uint64_t t0 = __atomic_load_n(&scout_ffm_enter_tsc, __ATOMIC_RELAXED);
@@ -1267,27 +1723,47 @@ static void scout_atfork_child(void) {
     scout_ht = NULL;
     scout_ht_sets = 0;
     scout_ht_mask = 0;
+    if (scout_ring) {
+        munmap(scout_ring, (size_t)SCOUT_RING_SIZE * sizeof(ScoutRingItem));
+        scout_ring = NULL;
+    }
+    __atomic_store_n(&scout_ring_wr, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ring_rd, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_init_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_started, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shutting_down, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_started, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_ffm_cal_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_ffm_plan_idx, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_ffm_runs, 0U, __ATOMIC_RELEASE);
     memset(scout_ffm_plans, 0, sizeof(scout_ffm_plans));
     __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_topology_ok, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_topology_ok, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_pinned_cpu, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_pinned_cpu, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.epoch, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.futex_word, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.shutdown, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.repin_cpu, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.epoch, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.futex_word, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.shutdown, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.repin_cpu, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_enm_inflight, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_ffm_inflight, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_enm_owns_s0, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_owns_s0, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_owns_s2, 0, __ATOMIC_RELEASE);
+    scout_eol_owns_s2 = 0;
 }
 
 static void scout_shutdown(void) {
     __atomic_store_n(&scout_shutting_down, 1, __ATOMIC_RELEASE);
     futex_lock(&scout_init_lock);
+    // Stop and join scout0 FIRST so it cannot wake scout2 during teardown (M5)
     if (__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&scout_shared.shutdown, 1, __ATOMIC_SEQ_CST);
         __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
@@ -1295,6 +1771,14 @@ static void scout_shutdown(void) {
         syscall(SYS_futex, &scout_shared.futex_word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
         (void)pthread_join(scout_thread, NULL);
         __atomic_store_n(&scout_started, 0, __ATOMIC_RELEASE);
+    }
+    if (__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&scout2_shared.shutdown, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+        (void)__atomic_exchange_n(&scout2_shared.futex_word, 1, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &scout2_shared.futex_word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+        (void)pthread_join(scout2_thread, NULL);
+        __atomic_store_n(&scout2_started, 0, __ATOMIC_RELEASE);
     }
     futex_unlock(&scout_init_lock);
 }
@@ -1306,17 +1790,21 @@ static void scout_format_stats(char *buf, size_t cap) {
     }
     uint32_t cal_cnt = 0;
     for (uint32_t k = 0; k < fa_eol.list_count && k < FA_MAX_EOL_LISTS; k++) {
-        if (scout_plans[k].state > 0) cal_cnt++;
+        if (scout_eol_plan_get(k)->state > 0) cal_cnt++;
     }
     int pos = snprintf(buf, cap,
-             "[FA SCOUT] mode=%d cpu=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK ch=%d cal=%u runs=%llu ents=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
-             cfg_scout, __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED),
+             "[FA SCOUT] mode=%d thr=%d cpu=%d cpu2=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK ch=%d cal=%u runs=%llu ents=%llu ch2=%llu sk2=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
+             cfg_scout, cfg_scout_threads,
+             __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED),
+             __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_RELAXED),
              (double)scout_l2_bytes / 1024.0,
              (double)scout_l3_bytes / (1024.0 * 1024.0),
              (uint32_t)((scout_ht_sets * 2U * sizeof(ScoutHtEntry)) >> 10),
              (__atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED) << 6) >> 10, cfg_scout_children, cal_cnt,
              __atomic_load_n(&scout_stat_runs, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_ents, __ATOMIC_RELAXED),
+             __atomic_load_n(&scout2_stat_ents, __ATOMIC_RELAXED),
+             __atomic_load_n(&scout2_stat_skips, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_waits, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_resyncs, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_repins, __ATOMIC_RELAXED),
@@ -1326,7 +1814,7 @@ static void scout_format_stats(char *buf, size_t cap) {
     if (cfg_stats >= 2 && pos > 0 && (size_t)pos < cap) {
         char line[192];
         for (uint32_t k = 0; k < fa_eol.list_count && k < FA_MAX_EOL_LISTS; k++) {
-            const FaListPlan *pl = &scout_plans[k];
+            const FaListPlan *pl = scout_eol_plan_get(k);
             if (pl->state == 0U) continue;
             int ln = snprintf(line, sizeof(line),
                               "  [scout k=%2u] u=%u node=+0x%x body=%u ch=%u:",

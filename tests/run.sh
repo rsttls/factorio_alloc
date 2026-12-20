@@ -68,6 +68,7 @@ suite_quick() {
     run "random_threads seed 1"               600 libfa_test.so $T -- $B/random_threads 1 12 8 40000
     run "random_threads seed 2 16 threads"    600 libfa_test.so $T -- $B/random_threads 2 6 16 20000
     run "fork"                                600 libfa_test.so $T -- $B/fork 300
+    run "fork FA_SCOUT=1 FA_SCOUT_THREADS=2"  600 libfa_test.so $T FA_SCOUT=1 FA_SCOUT_THREADS=2 -- $B/fork 100
     run "thread_churn"                        600 libfa_test.so $T -- $B/thread_churn 20000
     run "callsite_promotion"                  600 libfa_test.so $T -- $B/callsite_promotion
     run "next_fit"                            300 libfa_test.so $T -- $B/next_fit

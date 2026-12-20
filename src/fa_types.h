@@ -444,6 +444,8 @@ static int             cfg_scout_lead_kb  = 0;     // 0=auto (L3/16 clamped [256
 static int             cfg_scout_children = 1;     // 1=entity-aware children + generic fallback, 0=body only
 static int             cfg_scout_cpu      = -1;    // -1=auto physical core sharing L3 with main thread
 static int             cfg_scout_mgr      = 0;     // bit 0=ElectricNetworkManager, bit 1=FluidFlowManager
+static int             cfg_scout_threads  = 1;     // 1=single scout, 2=dual-scout split pipeline
+static int             cfg_scout_cpu2     = -1;    // -1=auto 2nd non-sibling physical core sharing L3
 static int             scout_detour_active = 0;
 static int             scout_enm_detour_active = 0;
 static int             scout_ffm_detour_active = 0;

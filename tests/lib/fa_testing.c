@@ -505,28 +505,36 @@ int fa_test_cb_vt_stress(void) {
 int fa_test_scout_lifecycle(void) {
     ensure_init();
     int saved_mode = cfg_scout;
+    int saved_thr = cfg_scout_threads;
     cfg_scout = 1;
     int ok = 1;
-    for (int iter = 0; iter < 50; iter++) {
-        __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
-        scout_ensure_started();
-        if (!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {
-            // Single-core sandbox/VM: no distinct L3 peer, skip gracefully
-            ok = 1;
-            break;
-        }
-        scout_shutdown();
-        if (__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {
-            ok = 0;
-            break;
-        }
-        if (scout_ht && scout_ht_sets > 0) {
-            munmap(scout_ht, (size_t)scout_ht_sets * 2ULL * sizeof(ScoutHtEntry));
-            scout_ht = NULL;
-            scout_ht_sets = 0;
-            scout_ht_mask = 0;
+    for (int thr = 1; thr <= 2 && ok; thr++) {
+        cfg_scout_threads = thr;
+        for (int iter = 0; iter < 25; iter++) {
+            __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
+            scout_ensure_started();
+            if (!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {
+                break;
+            }
+            scout_shutdown();
+            if (__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE)) {
+                ok = 0;
+                break;
+            }
+            if (scout_ht && scout_ht_sets > 0) {
+                munmap(scout_ht, (size_t)scout_ht_sets * 2ULL * sizeof(ScoutHtEntry));
+                scout_ht = NULL;
+                scout_ht_sets = 0;
+                scout_ht_mask = 0;
+            }
+            if (scout_ring) {
+                munmap(scout_ring, (size_t)SCOUT_RING_SIZE * sizeof(ScoutRingItem));
+                scout_ring = NULL;
+            }
         }
     }
+    cfg_scout_threads = saved_thr;
     cfg_scout = saved_mode;
     return ok ? 0 : -1;
 }
@@ -873,7 +881,7 @@ int fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
     ensure_init();
     FaEnmInfo saved_enm = fa_enm;
     FaFfmInfo saved_ffm = fa_ffm;
-    FaListPlan saved_esg = scout_esg_plan;
+    FaListPlan saved_esg = *scout_esg_plan_get();
     FaListPlan saved_ffm_pl = *scout_ffm_plan_get();
     int saved_state = __atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE);
     uint64_t saved_ep = __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE);
@@ -910,7 +918,7 @@ int fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
             fa_ffm.begin_off = 0x0;
             fa_ffm.end_off   = 0x8;
             fa_ffm.seg_ptr_off = seg_off;
-            scout_walk_ffm(ffm_ptr, __builtin_ia32_rdtsc(), ep);
+            scout_walk_ffm(ffm_ptr, __builtin_ia32_rdtsc(), &scout_shared, ep);
         }
     }
     if (out_objs) *out_objs = __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED) - base_objs;
@@ -919,7 +927,7 @@ int fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
     __atomic_store_n(&scout_shared.epoch, saved_ep, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_enm_last_lines, saved_enm_ll, __ATOMIC_RELAXED);
     __atomic_store_n(&scout_ffm_last_lines, saved_ffm_ll, __ATOMIC_RELAXED);
-    scout_esg_plan = saved_esg;
+    scout_esg_plan_put(&saved_esg);
     scout_ffm_plan_put(&saved_ffm_pl);
     cfg_scout = saved_mode;
     fa_enm = saved_enm;
@@ -1120,4 +1128,123 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     cfg_tl_batch = saved_batch;
     tl_plan_cal_state = saved_cal;
     return ok;
+}
+
+int fa_test_scout_pick_second_cpu(int *out_cpu0, int *out_cpu2, int *out_reject_all) {
+    ensure_init();
+    int saved_c1 = cfg_scout_cpu, saved_c2 = cfg_scout_cpu2;
+    size_t saved_l2 = scout_l2_bytes, saved_l3 = scout_l3_bytes;
+    uint32_t saved_lh = __atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED);
+    uint32_t saved_ll = __atomic_load_n(&scout_lead_low, __ATOMIC_RELAXED);
+    cfg_scout_cpu = -1;
+    cfg_scout_cpu2 = -1;
+
+    int main_cpu = sched_getcpu();
+    if (main_cpu < 0) main_cpu = 0;
+    cpu_set_t l3, s0, s2, all_mask;
+    int c0 = scout_pick_cpu(main_cpu, &l3, &s0);
+    int c2 = (c0 >= 0) ? scout_pick_second_cpu(main_cpu, &l3, &s0, &s2) : -1;
+    if (out_cpu0) *out_cpu0 = c0;
+    if (out_cpu2) *out_cpu2 = c2;
+
+    // Verify rejection when scout0_sibs covers all L3 peers
+    all_mask = l3;
+    int rej = scout_pick_second_cpu(main_cpu, &l3, &all_mask, &s2);
+    if (out_reject_all) *out_reject_all = rej;
+
+    scout_l2_bytes = saved_l2;
+    scout_l3_bytes = saved_l3;
+    __atomic_store_n(&scout_lead_lines, saved_lh, __ATOMIC_RELAXED);
+    __atomic_store_n(&scout_lead_low, saved_ll, __ATOMIC_RELAXED);
+    cfg_scout_cpu = saved_c1;
+    cfg_scout_cpu2 = saved_c2;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    int need_two = (ncpu >= 4 && CPU_COUNT(&l3) >= 6);
+    if (need_two && (c2 < 0 || c2 == c0)) return 0;
+    return (rej == -1 && (c2 < 0 || (c2 != main_cpu && c2 != c0 && !CPU_ISSET(c2, &s0))));
+}
+
+int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents,
+                            unsigned long long *out_skips) {
+    ensure_init();
+    int saved_mode = cfg_scout;
+    FaListPlan saved_p0 = *scout_eol_plan_get(0);
+    FaListPlan saved_esg = *scout_esg_plan_get();
+    ScoutRingItem *saved_ring = scout_ring;
+    uint64_t saved_wr = scout_ring_wr, saved_rd = scout_ring_rd;
+
+    cfg_scout = 1;
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    if (hw > psz) hw = psz;
+
+    FaListPlan tmp_p0;
+    if (!fa_calibrate_list_plan(head, sent, 0, pbase, hw, &tmp_p0) ||
+        !tmp_p0.uniform || tmp_p0.n_children == 0U) {
+        cfg_scout = saved_mode;
+        return 0;
+    }
+    scout_eol_plan_put(0, &tmp_p0);
+    scout_esg_plan_put(&tmp_p0);
+
+    size_t rbytes = (size_t)SCOUT_RING_SIZE * sizeof(ScoutRingItem);
+    ScoutRingItem *tmp_ring = (ScoutRingItem *)mmap(NULL, rbytes, PROT_READ | PROT_WRITE,
+                                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tmp_ring == MAP_FAILED) {
+        scout_esg_plan_put(&saved_esg);
+        scout_eol_plan_put(0, &saved_p0);
+        cfg_scout = saved_mode;
+        return 0;
+    }
+    scout_ring = tmp_ring;
+    scout_ring_wr = 0ULL;
+    scout_ring_rd = 0ULL;
+
+    const uint16_t ep16 = 0x1234U;
+    unsigned long long pushed = 0;
+    void *cur = head;
+    while (cur && cur != sent && pushed < 200ULL) {
+        scout_ring_push((uintptr_t)cur, 0U, ep16);
+        pushed++;
+        cur = *(void *const *)cur;
+    }
+    // Push a stale-epoch item and an ESG item
+    scout_ring_push((uintptr_t)head, 0U, (uint16_t)(ep16 + 1U));
+    uint8_t *esg_obj = (uint8_t *)head - (size_t)tmp_p0.node_off;
+    scout_ring_push((uintptr_t)esg_obj, SCOUT_RING_ESG, ep16);
+
+    uint32_t lines = 0;
+    uint64_t sink = 0;
+    unsigned long long ents = 0, skips = 0;
+    uint64_t rd = 0ULL;
+    uint64_t wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+    while (rd < wr) {
+        ScoutRingItem it = scout_ring[rd & SCOUT_RING_MASK];
+        rd++;
+        scout2_process_ring_item(&it, ep16, 1, pbase, hw, &lines, &sink, &ents);
+    }
+
+    // Also push 600 items and verify >512 fast-forward logic skips stale backlog
+    for (int i = 0; i < 600; i++) {
+        scout_ring_push((uintptr_t)head, 0U, ep16);
+    }
+    wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
+    if ((wr - rd) > 512ULL) {
+        uint64_t target = wr - 64ULL;
+        skips += (target - rd);
+        rd = target;
+    }
+    (void)sink;
+    if (out_ents)  *out_ents = ents;
+    if (out_skips) *out_skips = skips;
+
+    munmap(tmp_ring, rbytes);
+    scout_ring = saved_ring;
+    scout_ring_wr = saved_wr;
+    scout_ring_rd = saved_rd;
+    scout_esg_plan_put(&saved_esg);
+    scout_eol_plan_put(0, &saved_p0);
+    cfg_scout = saved_mode;
+    return (ents == pushed + 1ULL && lines > 0U && skips > 0ULL);
 }

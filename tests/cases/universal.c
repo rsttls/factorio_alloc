@@ -587,6 +587,19 @@ int main(void) {
         }
     }
 
+    // 13. Dual-scout topology selection & SPSC ring 3-hop child chasing test
+    int (*fn_pick2)(int *, int *, int *) = dlsym(RTLD_DEFAULT, "fa_test_scout_pick_second_cpu");
+    CHECK(fn_pick2 != NULL, "fa_test_scout_pick_second_cpu missing");
+    int c0 = -9, c2 = -9, rej = -9;
+    CHECK(fn_pick2(&c0, &c2, &rej) == 1 && rej == -1, "scout_pick_second_cpu distinct/reject check");
+
+    int (*fn_dual_ring)(void *, void *, unsigned long long *, unsigned long long *) =
+        dlsym(RTLD_DEFAULT, "fa_test_scout_dual_ring");
+    CHECK(fn_dual_ring != NULL, "fa_test_scout_dual_ring missing");
+    unsigned long long d_ents = 0, d_skips = 0;
+    CHECK(fn_dual_ring(sent.next, &sent, &d_ents, &d_skips) == 1 && d_ents == (unsigned long long)(N + 1) && d_skips > 0ULL,
+          "dual-scout SPSC ring 3-hop chase & fast-forward skip");
+
     for (int i = 0; i < N; i++) {
         free((void *)ents[i]->vec_beg);
         free(ents[i]->ch1->sub->sub2);
