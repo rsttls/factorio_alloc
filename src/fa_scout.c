@@ -4,10 +4,19 @@
 // Universal across Factorio 1.1, 2.0, 2.1+ and arbitrary Linux x86-64 CPUs.
 // ============================================================================
 
+enum {
+    SCOUT_JOB_EOL = 1,
+    SCOUT_JOB_ENM = 2,
+    SCOUT_JOB_FFM = 3
+};
+
 typedef struct __attribute__((aligned(64))) {
     void     *arr;
     void    **iter_ptr;
+    void     *mgr_ptr;
+    uint64_t  mgr_start_tsc;
     uint64_t  epoch;
+    int       job_kind;
     int       state;      // 0=IDLE, 1=PREPARING, 2=ACTIVE
     int       futex_word;
     int       shutdown;
@@ -30,6 +39,7 @@ typedef struct {
 
 typedef void (*eol_update_3arg_fn)(void *, int, void *);
 typedef void (*eol_update_2arg_fn)(void *, void *);
+typedef void (*scout_mgr_update_fn)(void *, uint32_t);
 
 static ScoutShared          scout_shared;
 static ScoutHtEntry        *scout_ht;
@@ -38,6 +48,22 @@ static uint32_t             scout_ht_mask;
 static ScoutSurfaceHint     scout_surfaces[SCOUT_MAX_SURFACES];
 static uint32_t             scout_surface_evict;
 static FaListPlan           scout_plans[FA_MAX_EOL_LISTS];
+static FaListPlan           scout_esg_plan;
+static FaListPlan           scout_ffm_plans[2];
+static uint8_t              scout_ffm_plan_idx;
+static uint32_t             scout_ffm_runs;
+static int                  scout_ffm_cal_lock;
+
+static inline const FaListPlan *scout_ffm_plan_get(void) {
+    uint8_t idx = __atomic_load_n(&scout_ffm_plan_idx, __ATOMIC_ACQUIRE) & 1U;
+    return &scout_ffm_plans[idx];
+}
+
+static inline void scout_ffm_plan_put(const FaListPlan *pl) {
+    uint8_t next = (__atomic_load_n(&scout_ffm_plan_idx, __ATOMIC_RELAXED) ^ 1U) & 1U;
+    scout_ffm_plans[next] = *pl;
+    __atomic_store_n(&scout_ffm_plan_idx, next, __ATOMIC_RELEASE);
+}
 static pthread_t            scout_thread;
 static int                  scout_started;
 static int                  scout_shutting_down;
@@ -53,6 +79,18 @@ static uint32_t             scout_lead_lines;
 static uint32_t             scout_lead_low;
 static uint64_t             scout_grace_tsc = 100000ULL;
 static void                *orig_scout_eol_raw;
+static void                *orig_scout_enm_raw;
+static void                *orig_scout_ffm_raw;
+static int                  scout_enm_detour_active;
+static int                  scout_ffm_detour_active;
+static int                  scout_enm_inflight;
+static int                  scout_ffm_inflight;
+static uint64_t             scout_enm_enter_tsc;
+static uint64_t             scout_ffm_enter_tsc;
+static uint64_t             scout_enm_last_tsc;
+static uint32_t             scout_enm_last_lines;
+static uint64_t             scout_ffm_last_tsc;
+static uint32_t             scout_ffm_last_lines;
 
 // Telemetry counters (printed in FA_STATS=1/2)
 static unsigned long long   scout_stat_runs;
@@ -60,6 +98,8 @@ static unsigned long long   scout_stat_ents;
 static unsigned long long   scout_stat_waits;
 static unsigned long long   scout_stat_resyncs;
 static unsigned long long   scout_stat_repins;
+static unsigned long long   scout_stat_mgr_runs;
+static unsigned long long   scout_stat_mgr_objs;
 
 static int scout_read_file(const char *path, char *buf, size_t cap) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -556,6 +596,255 @@ done_walk:;
     __atomic_fetch_add(&scout_stat_resyncs, resyncs, __ATOMIC_RELAXED);
 }
 
+static inline void scout_pace_time(uint64_t start_tsc, uint64_t last_dur,
+                                   uint32_t last_lines, uint32_t cur_lines,
+                                   uint32_t lead_hi, uint32_t lead_lo,
+                                   uint64_t my_epoch,
+                                   unsigned long long *waits) {
+    if (last_dur == 0ULL || last_lines == 0U || cur_lines <= lead_hi) return;
+    uint64_t now = __builtin_ia32_rdtsc();
+    uint64_t elapsed = (now > start_tsc) ? (now - start_tsc) : 0ULL;
+    uint32_t est_main = (uint32_t)(((unsigned __int128)elapsed * (unsigned __int128)last_lines) / last_dur);
+    if (cur_lines <= est_main + lead_hi) return;
+    for (;;) {
+        if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+            __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
+        now = __builtin_ia32_rdtsc();
+        elapsed = (now > start_tsc) ? (now - start_tsc) : 0ULL;
+        est_main = (uint32_t)(((unsigned __int128)elapsed * (unsigned __int128)last_lines) / last_dur);
+        if (cur_lines <= est_main + lead_lo) return;
+        if (waits) (*waits)++;
+        for (int p = 0; p < 64; p++) __builtin_ia32_pause();
+        if (elapsed >= last_dur) return;
+    }
+}
+
+static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch) {
+    if (!enm_ptr || !fa_enm.valid) return;
+    const uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    if (hw_bytes > psz) hw_bytes = psz;
+
+    const int mode = cfg_scout;
+    const int do_ch = cfg_scout_children;
+    const uint32_t lead_hi = __atomic_load_n(&scout_lead_lines, __ATOMIC_ACQUIRE);
+    const uint32_t lead_lo = __atomic_load_n(&scout_lead_low, __ATOMIC_ACQUIRE);
+    const uint64_t last_dur = __atomic_load_n(&scout_enm_last_tsc, __ATOMIC_RELAXED);
+    const uint32_t last_lines = __atomic_load_n(&scout_enm_last_lines, __ATOMIC_RELAXED);
+
+    uint32_t lines = 0, objs = 0;
+    uint64_t sink = 0;
+    unsigned long long waits = 0;
+    int completed = 1;
+
+    const uint8_t *enm = (const uint8_t *)enm_ptr;
+    const uint8_t *net_hdr = enm + fa_enm.net_list_off;
+    if (!fa_safe_mem(net_hdr, 8ULL, pbase, hw_bytes)) {
+        return;
+    }
+    const uint8_t *net = *(const uint8_t *const *)net_hdr;
+    size_t net_steps = 0;
+    while (net && net != net_hdr && net_steps < 65536ULL) {
+        if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+            __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+        if (!fa_safe_mem(net, fa_enm.sub_list_off + 8ULL, pbase, hw_bytes)) break;
+
+        const uint8_t *sub_hdr = net + fa_enm.sub_list_off;
+        const uint8_t *sub = *(const uint8_t *const *)sub_hdr;
+        size_t sub_steps = 0;
+        while (sub && sub != sub_hdr && sub_steps < 65536ULL) {
+            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+            if (fa_enm.mode == 1) {
+                if (!fa_safe_mem(sub, fa_enm.esg_end_off + 8ULL, pbase, hw_bytes)) break;
+                void *const *gb = *(void *const *const *)(sub + fa_enm.esg_begin_off);
+                void *const *ge = *(void *const *const *)(sub + fa_enm.esg_end_off);
+                if (gb && ge && ge > gb && fa_safe_mem(gb, 8ULL, pbase, hw_bytes)) {
+                    size_t cnt = (size_t)(ge - gb);
+                    if (cnt > 1000000ULL) cnt = 1000000ULL;
+                    if (do_ch && (scout_esg_plan.state == 0U ||
+                                  (scout_esg_plan.state == 1U && scout_esg_plan.runs_seen >= 16U)) &&
+                        cnt >= 16U) {
+                        uint8_t next_st = (scout_esg_plan.state == 0U) ? 1U : 2U;
+                        FaListPlan tmp;
+                        if (fa_calibrate_ptr_array_plan(gb, cnt, 0, pbase, hw_bytes, &tmp)) {
+                            tmp.state = next_st;
+                            scout_esg_plan = tmp;
+                        }
+                    } else if (scout_esg_plan.state == 1U) {
+                        scout_esg_plan.runs_seen++;
+                    }
+                    for (size_t i = 0; i < cnt; i++) {
+                        if ((i & 63U) == 0U) {
+                            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+                            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+                        }
+                        if (!fa_safe_mem(&gb[i], 8ULL, pbase, hw_bytes)) break;
+                        const uint8_t *esg = (const uint8_t *)gb[i];
+                        size_t need = 192ULL;
+                        if (scout_esg_plan.body_bytes > need) need = scout_esg_plan.body_bytes;
+                        if (!fa_safe_mem(esg, need, pbase, hw_bytes)) continue;
+                        scout_touch(esg + 0x00, mode, pbase, hw_bytes, &sink);
+                        scout_touch(esg + 0x40, mode, pbase, hw_bytes, &sink);
+                        scout_touch(esg + 0x80, mode, pbase, hw_bytes, &sink);
+                        lines += 3U;
+                        objs++;
+                        if (do_ch && scout_esg_plan.uniform && scout_esg_plan.n_children > 0U) {
+                            for (uint8_t c = 0; c < scout_esg_plan.n_children; c++) {
+                                const FaChildSpec *cs = &scout_esg_plan.ch[c];
+                                const void *cp = *(const void *const *)(esg + cs->off);
+                                if (!cp) continue;
+                                scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, &lines, &sink);
+                                if (cs->has_sub && fa_safe_mem(cp, (size_t)cs->sub_off + 8ULL, pbase, hw_bytes)) {
+                                    const void *subp = *(const void *const *)((const uint8_t *)cp + cs->sub_off);
+                                    scout_touch_child(subp, cs->sub_lines, mode, pbase, hw_bytes, &lines, &sink);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (fa_enm.mode == 2) {
+                if (!fa_safe_mem(sub, fa_enm.tree_left_off + 8ULL, pbase, hw_bytes)) break;
+                const uint8_t *tr_hdr = sub + fa_enm.tree_hdr_off;
+                const uint8_t *tn = *(const uint8_t *const *)(sub + fa_enm.tree_left_off);
+                size_t tr_steps = 0;
+                while (tn && tn != tr_hdr && tr_steps < 131072ULL) {
+                    if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                        __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+                    if (!fa_safe_mem(tn, fa_enm.vec_end_off + 8ULL, pbase, hw_bytes)) break;
+                    void *const *vb = *(void *const *const *)(tn + fa_enm.vec_begin_off);
+                    void *const *ve = *(void *const *const *)(tn + fa_enm.vec_end_off);
+                    if (vb && ve && ve > vb && fa_safe_mem(vb, 8ULL, pbase, hw_bytes)) {
+                        size_t cnt = (size_t)(ve - vb);
+                        if (cnt > 1000000ULL) cnt = 1000000ULL;
+                        for (size_t i = 0; i < cnt; i++) {
+                            if ((i & 63U) == 0U) {
+                                if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                                    __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+                                scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+                            }
+                            if (!fa_safe_mem(&vb[i], 8ULL, pbase, hw_bytes)) break;
+                            const uint8_t *ees = (const uint8_t *)vb[i];
+                            if (!fa_safe_mem(ees, 128ULL, pbase, hw_bytes)) continue;
+                            scout_touch(ees + 0x00, mode, pbase, hw_bytes, &sink);
+                            scout_touch(ees + 0x40, mode, pbase, hw_bytes, &sink);
+                            lines += 2U;
+                            objs++;
+                        }
+                    }
+                    tn = (const uint8_t *)fa_rb_tree_next(tn, tr_hdr, pbase, hw_bytes, 64);
+                    tr_steps++;
+                }
+            }
+            sub = *(const uint8_t *const *)sub;
+            sub_steps++;
+        }
+        net = *(const uint8_t *const *)net;
+        net_steps++;
+    }
+
+done_enm:;
+    (void)sink;
+    if (completed && lines > 0U) __atomic_store_n(&scout_enm_last_lines, lines, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_mgr_runs, 1ULL, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_mgr_objs, objs, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_waits, waits, __ATOMIC_RELAXED);
+}
+
+static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, uint64_t my_epoch) {
+    if (!ffm_ptr || !fa_ffm.valid) return;
+    const uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    if (hw_bytes > psz) hw_bytes = psz;
+
+    const int mode = cfg_scout;
+    const int do_ch = cfg_scout_children;
+    const uint32_t seg_off = fa_ffm.seg_ptr_off;
+    const uint32_t lead_hi = __atomic_load_n(&scout_lead_lines, __ATOMIC_ACQUIRE);
+    const uint32_t lead_lo = __atomic_load_n(&scout_lead_low, __ATOMIC_ACQUIRE);
+    const uint64_t last_dur = __atomic_load_n(&scout_ffm_last_tsc, __ATOMIC_RELAXED);
+    const uint32_t last_lines = __atomic_load_n(&scout_ffm_last_lines, __ATOMIC_RELAXED);
+
+    uint32_t lines = 0, objs = 0;
+    uint64_t sink = 0;
+    unsigned long long waits = 0;
+    int completed = 1;
+
+    if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+        __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) return;
+    const uint8_t *ffm = (const uint8_t *)ffm_ptr;
+    size_t ffm_need = (size_t)((fa_ffm.end_off > fa_ffm.begin_off ? fa_ffm.end_off : fa_ffm.begin_off) + 8U);
+    if (!fa_safe_mem(ffm, ffm_need, pbase, hw_bytes)) return;
+    void *const *fb = *(void *const *const *)(ffm + fa_ffm.begin_off);
+    void *const *fe = *(void *const *const *)(ffm + fa_ffm.end_off);
+    if (!fb || !fe || fe <= fb || !fa_safe_mem(fb, 8ULL, pbase, hw_bytes)) return;
+    size_t cnt = (size_t)(fe - fb);
+    if (cnt > 2000000ULL) cnt = 2000000ULL;
+
+    const FaListPlan *ffm_pl = scout_ffm_plan_get();
+    if (do_ch && (ffm_pl->state == 0U ||
+                  (ffm_pl->state == 1U && __atomic_load_n(&scout_ffm_runs, __ATOMIC_RELAXED) >= 16U)) &&
+        cnt >= 16U) {
+        if (__atomic_exchange_n(&scout_ffm_cal_lock, 1, __ATOMIC_ACQ_REL) == 0) {
+            ffm_pl = scout_ffm_plan_get();
+            if (ffm_pl->state == 0U ||
+                (ffm_pl->state == 1U && __atomic_load_n(&scout_ffm_runs, __ATOMIC_RELAXED) >= 16U)) {
+                uint8_t next_st = (ffm_pl->state == 0U) ? 1U : 2U;
+                FaListPlan tmp;
+                if (fa_calibrate_ptr_array_plan(fb, cnt, 0, pbase, hw_bytes, &tmp)) {
+                    tmp.state = next_st;
+                    scout_ffm_plan_put(&tmp);
+                }
+            }
+            __atomic_store_n(&scout_ffm_cal_lock, 0, __ATOMIC_RELEASE);
+            ffm_pl = scout_ffm_plan_get();
+        }
+    } else if (ffm_pl->state == 1U) {
+        __atomic_fetch_add(&scout_ffm_runs, 1U, __ATOMIC_RELAXED);
+    }
+
+    for (size_t i = 0; i < cnt; i++) {
+        if ((i & 63U) == 0U) {
+            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_ffm; }
+            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, my_epoch, &waits);
+        }
+        if (!fa_safe_mem(&fb[i], 8ULL, pbase, hw_bytes)) break;
+        const uint8_t *box = (const uint8_t *)fb[i];
+        size_t need = 192ULL;
+        if (seg_off > 0U && (size_t)seg_off + 8ULL > need) need = (size_t)seg_off + 8ULL;
+        if (ffm_pl->body_bytes > need) need = ffm_pl->body_bytes;
+        if (!fa_safe_mem(box, need, pbase, hw_bytes)) continue;
+        scout_touch(box + 0x00, mode, pbase, hw_bytes, &sink);
+        scout_touch(box + 0x40, mode, pbase, hw_bytes, &sink);
+        scout_touch(box + 0x80, mode, pbase, hw_bytes, &sink);
+        lines += 3U;
+        objs++;
+        if (do_ch) {
+            if (seg_off > 0U) {
+                const void *seg = *(const void *const *)(box + seg_off);
+                if (seg) scout_touch_child(seg, 1U, mode, pbase, hw_bytes, &lines, &sink);
+            }
+            if (ffm_pl->uniform && ffm_pl->n_children > 0U) {
+                for (uint8_t c = 0; c < ffm_pl->n_children; c++) {
+                    const FaChildSpec *cs = &ffm_pl->ch[c];
+                    const void *cp = *(const void *const *)(box + cs->off);
+                    if (cp) scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, &lines, &sink);
+                }
+            }
+        }
+    }
+
+done_ffm:;
+    (void)sink;
+    if (completed && lines > 0U) __atomic_store_n(&scout_ffm_last_lines, lines, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_mgr_runs, 1ULL, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_mgr_objs, objs, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&scout_stat_waits, waits, __ATOMIC_RELAXED);
+}
 static void scout_apply_affinity(int cpu) {
     if (cpu >= 0 && cpu < CPU_SETSIZE) {
         cpu_set_t set;
@@ -590,13 +879,23 @@ static void *scout_thread_fn(void *arg) {
             }
             seen_epoch = ep;
             if (st == 2) {
+                int job = __atomic_load_n(&scout_shared.job_kind, __ATOMIC_RELAXED);
+                void *mgr = __atomic_load_n(&scout_shared.mgr_ptr, __ATOMIC_RELAXED);
+                uint64_t mtsc = __atomic_load_n(&scout_shared.mgr_start_tsc, __ATOMIC_RELAXED);
                 void *arr = __atomic_load_n(&scout_shared.arr, __ATOMIC_RELAXED);
                 void **iter = __atomic_load_n(&scout_shared.iter_ptr, __ATOMIC_RELAXED);
                 __atomic_thread_fence(__ATOMIC_ACQUIRE);
                 if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) == 2 &&
-                    __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == ep &&
-                    arr && iter) {
-                    scout_walk_eol(arr, iter, ep);
+                    __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == ep) {
+                    if (job == SCOUT_JOB_ENM) {
+                        if (mgr) scout_walk_enm(mgr, mtsc, ep);
+                    } else if (job == SCOUT_JOB_FFM) {
+                        if (mgr) scout_walk_ffm(mgr, mtsc, ep);
+                    } else {
+                        if (arr && iter) {
+                            scout_walk_eol(arr, iter, ep);
+                        }
+                    }
                 }
             }
             continue;
@@ -775,6 +1074,7 @@ static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **ou
                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             scout_shared.arr      = arr;
             scout_shared.iter_ptr = (void **)iter;
+            __atomic_store_n(&scout_shared.job_kind, SCOUT_JOB_EOL, __ATOMIC_RELAXED);
             ep = __atomic_add_fetch(&scout_shared.epoch, 1ULL, __ATOMIC_RELEASE);
             __atomic_store_n(&scout_shared.state, 2, __ATOMIC_RELEASE);
             if (__atomic_load_n(&scout_shared.futex_word, __ATOMIC_SEQ_CST) == 0) {
@@ -827,12 +1127,137 @@ static void hook_eol_scout_2arg(void *arr, void *iter) {
     scout_call_exit(arr, sh, skip, ep);
 }
 
+static inline uint64_t scout_mgr_wake(int job_kind, void *mgr_ptr, uint64_t start_tsc) {
+    if (__builtin_expect(!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE), 0)) {
+        scout_ensure_started();
+    }
+    if (!__atomic_load_n(&scout_topology_ok, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) return 0ULL;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&scout_shared.state, &expected, 1, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return 0ULL;
+    }
+    scout_shared.mgr_ptr       = mgr_ptr;
+    scout_shared.mgr_start_tsc = start_tsc;
+    __atomic_store_n(&scout_shared.job_kind, job_kind, __ATOMIC_RELAXED);
+    uint64_t ep = __atomic_add_fetch(&scout_shared.epoch, 1ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_shared.state, 2, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&scout_shared.futex_word, __ATOMIC_SEQ_CST) == 0) {
+        __atomic_store_n(&scout_shared.futex_word, 1, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &scout_shared.futex_word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    }
+    return ep;
+}
+
+static inline void scout_mgr_update_ema(uint64_t *last_tsc, uint64_t dur) {
+    if (dur < 5000ULL || dur > 500000000ULL) return;
+    uint64_t prev = __atomic_load_n(last_tsc, __ATOMIC_RELAXED);
+    uint64_t next = (prev == 0ULL) ? dur : ((prev * 3ULL + dur) >> 2);
+    __atomic_store_n(last_tsc, next, __ATOMIC_RELAXED);
+}
+
+static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
+    int entered = 0;
+    uint64_t my_ep = 0;
+    if (!__atomic_load_n((const uint8_t *)enm_ptr + fa_enm.flag_off, __ATOMIC_ACQUIRE)) {
+        int prev_in = __atomic_fetch_add(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL);
+        if (!__atomic_load_n((const uint8_t *)enm_ptr + fa_enm.flag_off, __ATOMIC_ACQUIRE)) {
+            entered = 1;
+            if (prev_in == 0) {
+                uint64_t t0 = __builtin_ia32_rdtsc();
+                __atomic_store_n(&scout_enm_enter_tsc, t0, __ATOMIC_RELAXED);
+                my_ep = scout_mgr_wake(SCOUT_JOB_ENM, enm_ptr, t0);
+            }
+        } else {
+            __atomic_sub_fetch(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL);
+        }
+    }
+    ((scout_mgr_update_fn)orig_scout_enm_raw)(enm_ptr, worker_idx);
+    if (entered) {
+        if (__atomic_sub_fetch(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL) == 0) {
+            if (my_ep != 0ULL && __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+                __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+            }
+            uint64_t t0 = __atomic_load_n(&scout_enm_enter_tsc, __ATOMIC_RELAXED);
+            uint64_t now = __builtin_ia32_rdtsc();
+            if (now > t0) scout_mgr_update_ema(&scout_enm_last_tsc, now - t0);
+        }
+    }
+}
+
+static void hook_enm_scout_11(void *enm_ptr, uint32_t map_tick) {
+    uint64_t t0 = __builtin_ia32_rdtsc();
+    uint64_t my_ep = scout_mgr_wake(SCOUT_JOB_ENM, enm_ptr, t0);
+    ((scout_mgr_update_fn)orig_scout_enm_raw)(enm_ptr, map_tick);
+    if (my_ep != 0ULL && __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+        __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+    }
+    uint64_t now = __builtin_ia32_rdtsc();
+    if (now > t0) scout_mgr_update_ema(&scout_enm_last_tsc, now - t0);
+}
+
+static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
+    if (fa_ffm.pre_claimed) {
+        uint64_t t0 = __builtin_ia32_rdtsc();
+        uint64_t my_ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+        ((scout_mgr_update_fn)orig_scout_ffm_raw)(ffm_ptr, worker_idx);
+        if (my_ep != 0ULL) {
+            if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+                __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+            }
+            uint64_t now = __builtin_ia32_rdtsc();
+            if (now > t0) scout_mgr_update_ema(&scout_ffm_last_tsc, now - t0);
+        }
+        return;
+    }
+    int entered = 0;
+    uint64_t my_ep = 0;
+    if (!__atomic_load_n((const uint8_t *)ffm_ptr + fa_ffm.flag_off, __ATOMIC_ACQUIRE)) {
+        int prev_in = __atomic_fetch_add(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL);
+        if (!__atomic_load_n((const uint8_t *)ffm_ptr + fa_ffm.flag_off, __ATOMIC_ACQUIRE)) {
+            entered = 1;
+            if (prev_in == 0) {
+                uint64_t t0 = __builtin_ia32_rdtsc();
+                __atomic_store_n(&scout_ffm_enter_tsc, t0, __ATOMIC_RELAXED);
+                my_ep = scout_mgr_wake(SCOUT_JOB_FFM, ffm_ptr, t0);
+            }
+        } else {
+            __atomic_sub_fetch(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL);
+        }
+    }
+    ((scout_mgr_update_fn)orig_scout_ffm_raw)(ffm_ptr, worker_idx);
+    if (entered) {
+        if (__atomic_sub_fetch(&scout_ffm_inflight, 1, __ATOMIC_ACQ_REL) == 0) {
+            if (my_ep != 0ULL && __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_ep) {
+                __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
+            }
+            uint64_t t0 = __atomic_load_n(&scout_ffm_enter_tsc, __ATOMIC_RELAXED);
+            uint64_t now = __builtin_ia32_rdtsc();
+            if (now > t0) scout_mgr_update_ema(&scout_ffm_last_tsc, now - t0);
+        }
+    }
+}
+
 static void install_scout_hook(void) {
     if (pgsp_rec_active || !cfg_target_proc || cfg_scout <= 0) return;
-    if (!fa_eol.valid) return;
-    void *hook = fa_eol.has_flag ? (void *)&hook_eol_scout_3arg : (void *)&hook_eol_scout_2arg;
-    if (install_trampoline_auto(fa_eol.addr, fa_eol.func_len, hook, &orig_scout_eol_raw)) {
-        scout_detour_active = 1;
+    if (fa_eol.valid) {
+        void *hook = fa_eol.has_flag ? (void *)&hook_eol_scout_3arg : (void *)&hook_eol_scout_2arg;
+        if (install_trampoline_auto(fa_eol.addr, fa_eol.func_len, hook, &orig_scout_eol_raw)) {
+            scout_detour_active = 1;
+        }
+    }
+    if ((cfg_scout_mgr & 1) && fa_enm.valid) {
+        void *eh = fa_enm.is_v11 ? (void *)&hook_enm_scout_11 : (void *)&hook_enm_scout_2x;
+        if (install_trampoline_auto(fa_enm.addr, fa_enm.func_len, eh, &orig_scout_enm_raw)) {
+            scout_enm_detour_active = 1;
+        }
+    }
+    if ((cfg_scout_mgr & 2) && fa_ffm.valid) {
+        size_t flen = fa_ffm.func_len - (fa_ffm.hook_addr - fa_ffm.addr);
+        if (install_trampoline_auto(fa_ffm.hook_addr, flen, (void *)&hook_ffm_scout, &orig_scout_ffm_raw)) {
+            scout_ffm_detour_active = 1;
+        }
     }
 }
 
@@ -846,6 +1271,10 @@ static void scout_atfork_child(void) {
     scout_ht_mask = 0;
     __atomic_store_n(&scout_started, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shutting_down, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_cal_lock, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_plan_idx, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_runs, 0U, __ATOMIC_RELEASE);
+    memset(scout_ffm_plans, 0, sizeof(scout_ffm_plans));
     __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_topology_ok, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_pinned_cpu, -1, __ATOMIC_RELEASE);
@@ -854,6 +1283,8 @@ static void scout_atfork_child(void) {
     __atomic_store_n(&scout_shared.futex_word, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.shutdown, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_shared.repin_cpu, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_enm_inflight, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ffm_inflight, 0, __ATOMIC_RELEASE);
 }
 
 static void scout_shutdown(void) {
@@ -871,7 +1302,7 @@ static void scout_shutdown(void) {
 }
 
 static void scout_format_stats(char *buf, size_t cap) {
-    if (!scout_detour_active) {
+    if (!scout_detour_active && !scout_enm_detour_active && !scout_ffm_detour_active) {
         if (cap > 0) buf[0] = '\0';
         return;
     }
@@ -880,7 +1311,7 @@ static void scout_format_stats(char *buf, size_t cap) {
         if (scout_plans[k].state > 0) cal_cnt++;
     }
     int pos = snprintf(buf, cap,
-             "[FA SCOUT] mode=%d cpu=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK ch=%d cal=%u runs=%llu ents=%llu waits=%llu resyncs=%llu repins=%llu\n",
+             "[FA SCOUT] mode=%d cpu=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK ch=%d cal=%u runs=%llu ents=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
              cfg_scout, __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED),
              (double)scout_l2_bytes / 1024.0,
              (double)scout_l3_bytes / (1024.0 * 1024.0),
@@ -890,7 +1321,10 @@ static void scout_format_stats(char *buf, size_t cap) {
              __atomic_load_n(&scout_stat_ents, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_waits, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_resyncs, __ATOMIC_RELAXED),
-             __atomic_load_n(&scout_stat_repins, __ATOMIC_RELAXED));
+             __atomic_load_n(&scout_stat_repins, __ATOMIC_RELAXED),
+             scout_enm_detour_active, scout_ffm_detour_active,
+             __atomic_load_n(&scout_stat_mgr_runs, __ATOMIC_RELAXED),
+             __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED));
     if (cfg_stats >= 2 && pos > 0 && (size_t)pos < cap) {
         char line[192];
         for (uint32_t k = 0; k < fa_eol.list_count && k < FA_MAX_EOL_LISTS; k++) {

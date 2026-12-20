@@ -867,3 +867,62 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     pgsp_ffm_last_tick = saved_ffm_lt;
     return ok;
 }
+
+int fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
+                               uint32_t seg_off, unsigned long long *out_objs) {
+    ensure_init();
+    FaEnmInfo saved_enm = fa_enm;
+    FaFfmInfo saved_ffm = fa_ffm;
+    FaListPlan saved_esg = scout_esg_plan;
+    FaListPlan saved_ffm_pl = *scout_ffm_plan_get();
+    int saved_state = __atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE);
+    uint64_t saved_ep = __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE);
+    int saved_mode = cfg_scout;
+    uint32_t saved_enm_ll = __atomic_load_n(&scout_enm_last_lines, __ATOMIC_RELAXED);
+    uint32_t saved_ffm_ll = __atomic_load_n(&scout_ffm_last_lines, __ATOMIC_RELAXED);
+    unsigned long long base_objs = __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED);
+
+    uint64_t ep = saved_ep + 1ULL;
+    __atomic_store_n(&scout_shared.epoch, ep, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_shared.state, 2, __ATOMIC_RELEASE);
+    for (int m = 1; m <= 3; m++) {
+        cfg_scout = m;
+        if (enm_ptr) {
+            memset(&fa_enm, 0, sizeof(fa_enm));
+            fa_enm.valid = 1;
+            fa_enm.mode = enm_mode;
+            fa_enm.net_list_off = 0x0;
+            fa_enm.sub_list_off = 0x10;
+            if (enm_mode == 1) {
+                fa_enm.esg_begin_off = 0x20;
+                fa_enm.esg_end_off   = 0x28;
+            } else {
+                fa_enm.tree_hdr_off  = 0x20;
+                fa_enm.tree_left_off = 0x30;
+                fa_enm.vec_begin_off = 0x28;
+                fa_enm.vec_end_off   = 0x30;
+            }
+            scout_walk_enm(enm_ptr, __builtin_ia32_rdtsc(), ep);
+        }
+        if (ffm_ptr) {
+            memset(&fa_ffm, 0, sizeof(fa_ffm));
+            fa_ffm.valid = 1;
+            fa_ffm.begin_off = 0x0;
+            fa_ffm.end_off   = 0x8;
+            fa_ffm.seg_ptr_off = seg_off;
+            scout_walk_ffm(ffm_ptr, __builtin_ia32_rdtsc(), ep);
+        }
+    }
+    if (out_objs) *out_objs = __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED) - base_objs;
+
+    __atomic_store_n(&scout_shared.state, saved_state, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_shared.epoch, saved_ep, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_enm_last_lines, saved_enm_ll, __ATOMIC_RELAXED);
+    __atomic_store_n(&scout_ffm_last_lines, saved_ffm_ll, __ATOMIC_RELAXED);
+    scout_esg_plan = saved_esg;
+    scout_ffm_plan_put(&saved_ffm_pl);
+    cfg_scout = saved_mode;
+    fa_enm = saved_enm;
+    fa_ffm = saved_ffm;
+    return 1;
+}

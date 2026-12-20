@@ -443,6 +443,7 @@ static int             cfg_scout          = 0;     // 0=off, 1=prefetcht0, 2=pre
 static int             cfg_scout_lead_kb  = 0;     // 0=auto (L3/16 clamped [256, 4096] KiB)
 static int             cfg_scout_children = 1;     // 1=entity-aware children + generic fallback, 0=body only
 static int             cfg_scout_cpu      = -1;    // -1=auto physical core sharing L3 with main thread
+static int             cfg_scout_mgr      = 0;     // bit 0=ElectricNetworkManager, bit 1=FluidFlowManager
 static int             scout_detour_active = 0;
 
 static OsAllocEntry  *os_table;
