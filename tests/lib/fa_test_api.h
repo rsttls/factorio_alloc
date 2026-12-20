@@ -146,13 +146,14 @@ FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
 FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
 FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
 FA_TEST_HOOK int    fa_test_pgsp_hardening(void);
-FA_TEST_HOOK int    fa_test_pgsp_loaded_entries(void);
-FA_TEST_HOOK int    fa_test_pgsp_header_sizes(size_t *out_hdr_sz, size_t *out_ent_sz,
-                                              uint32_t *out_magic, uint32_t *out_ver);
-FA_TEST_HOOK int    fa_test_pgsp_setup_bad_entries(void);
-FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
-FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
-FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
+FA_TEST_HOOK int    fa_test_scout_walk_eol_full(void);
+FA_TEST_HOOK int    fa_test_scout_pacing_and_ema(void);
+FA_TEST_HOOK int    fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started);
+FA_TEST_HOOK int    fa_test_scout_start_for_fork(int *out_s1, int *out_s2);
+FA_TEST_HOOK int    fa_test_scout_check_after_fork(void);
+FA_TEST_HOOK int    fa_test_scout_stop_after_fork(void);
+FA_TEST_HOOK int    fa_test_scout2_epoch_exit(void);
+FA_TEST_HOOK int    fa_test_scout_hardening(void);
 
 #ifdef __cplusplus
 }
