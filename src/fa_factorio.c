@@ -1184,7 +1184,7 @@ static void fa_factorio_discover(void) {
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || (!cb_detour_active && !pgsp_rec_active)) {
+    if (!cfg_target_proc || (!cb_detour_active && !scout_detour_active && !pgsp_rec_active)) {
         buf[0] = '\0';
         return;
     }

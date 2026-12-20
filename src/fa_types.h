@@ -346,11 +346,6 @@ static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 
 static int             cfg_pgsp_hub_cap   = 32;    // max per-sample fan-in before skipping BFS expansion
 static int             cfg_pgsp_inner_max = 0;     // max inner-object offset accepted by BFS slot resolver
 static int             cfg_pgsp_scan_max  = 4096;  // max slot body size (bytes) scanned by BFS
-static int             cfg_eol_opt        = 0;
-static int             cfg_eol_mask       = 0;  // 0 = curated default bitmask; else explicit bitmask (bits 0..5)
-static int             eol_detour_count   = 0;
-static int             cfg_tl_opt         = 0;  // 0 = off, 1 = TransportLineManager::update 3-stage prefetch bridge
-static int             tl_detour_active   = 0;
 static uint32_t        pgsp_cold_start_page = 0;
 static int             pgsp_rec_active    = 0;
 
@@ -376,6 +371,7 @@ static uint16_t       *pgsp_fanin[MAX_ARENAS];
 static uint16_t       *pgsp_fanin_sid[MAX_ARENAS];
 static uint16_t       *pgsp_bfs_seen_sid[MAX_ARENAS];
 static int             pgsp_rec_lock;
+static int             scout_init_lock;
 static uint32_t        pgsp_tick;
 static int             pgsp_snapped;
 
@@ -389,10 +385,16 @@ static uint8_t               arena_pgsp_active[MAX_ARENAS];
 static uint32_t              pgsp_replay_matched;
 static uint32_t              pgsp_replay_done;
 
-static uint8_t        *pgsp_tramp_page;
-static size_t          pgsp_tramp_off;
+// Shared trampoline page for auto-decoded detours
 static uint8_t        *fa_tramp_page;
 static size_t          fa_tramp_off;
+
+// Scout / Helper Prefetch Thread configuration (replaces FA_EOL_OPT)
+static int             cfg_scout          = 0;     // 0=off, 1=prefetcht0, 2=prefetcht2, 3=demand load
+static int             cfg_scout_lead_kb  = 0;     // 0=auto (L3/16 clamped [256, 4096] KiB)
+static int             cfg_scout_children = 1;     // 1=entity-aware children + generic fallback, 0=body only
+static int             cfg_scout_cpu      = -1;    // -1=auto physical core sharing L3 with main thread
+static int             scout_detour_active = 0;
 
 static OsAllocEntry  *os_table;
 static uint32_t       os_cap;
@@ -651,7 +653,9 @@ static void    pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start);
 static void    pgsp_write_profile(void);
 static void    install_pgsp_hooks(void);
 static void    install_cbm_detour(void);
-static void    install_eol_detours(void);
-static void    install_tl_detour(void);
+static void    install_scout_hook(void);
+static void    scout_atfork_child(void);
+static void    scout_shutdown(void);
+static void    scout_format_stats(char *buf, size_t cap);
 
 #endif // FA_TYPES_H

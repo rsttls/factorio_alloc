@@ -38,9 +38,10 @@ static void ensure_init(void) {
         cfg_cb_d1          = env_flag("FA_CB_D1",          16);
         cfg_cb_d2          = env_flag("FA_CB_D2",          10);
         cfg_cb_d3          = env_flag("FA_CB_D3",          4);
-        cfg_eol_opt        = env_flag("FA_EOL_OPT",        0);
-        cfg_eol_mask       = env_flag("FA_EOL_MASK",       0);
-        cfg_tl_opt         = env_flag("FA_TL_OPT",         0);
+        cfg_scout          = env_flag("FA_SCOUT",          0);
+        cfg_scout_lead_kb  = env_flag("FA_SCOUT_LEAD_KB",  0);
+        cfg_scout_children = env_flag("FA_SCOUT_CHILDREN", 1);
+        cfg_scout_cpu      = env_flag("FA_SCOUT_CPU",      -1);
         cfg_pgsp_start     = env_flag("FA_PGSP_START",     50);
         cfg_pgsp_end       = env_flag("FA_PGSP_END",       1050);
         cfg_pgsp_stride    = env_flag("FA_PGSP_STRIDE",    10);
@@ -60,6 +61,8 @@ static void ensure_init(void) {
         if (cfg_pgsp_inner_max < 0) cfg_pgsp_inner_max = 0;
         if (cfg_pgsp_scan_max < 64) cfg_pgsp_scan_max = 64;
         if (cfg_pgsp_scan_max > 65528) cfg_pgsp_scan_max = 65528;
+        if (cfg_scout < 0) cfg_scout = 0;
+        if (cfg_scout > 3) cfg_scout = 3;
 
         if (target_proc) {
             const char *pr = getenv("FA_PGSP_RECORD");
@@ -389,6 +392,7 @@ static void ensure_init(void) {
 
 static void atfork_prepare(void) {
     futex_lock(&pgsp_rec_lock);
+    futex_lock(&scout_init_lock);
     futex_lock(&pc_lock);
     uint16_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
     atfork_arena_count = n;
@@ -410,6 +414,7 @@ static void atfork_parent(void) {
         futex_unlock(&arenas[i - 1U].lock);
     }
     futex_unlock(&pc_lock);
+    futex_unlock(&scout_init_lock);
     futex_unlock(&pgsp_rec_lock);
 }
 
@@ -422,22 +427,23 @@ static void atfork_child(void) {
         __atomic_store_n(&arenas[i - 1U].lock, 0, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pc_lock, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_init_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&pgsp_rec_lock, 0, __ATOMIC_RELEASE);
+    scout_atfork_child();
 }
 
 __attribute__((constructor))
 static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
-    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0)) {
+    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_scout > 0)) {
         fa_factorio_discover();
     }
     if (pgsp_rec_active) {
         install_pgsp_hooks();
     } else {
         install_cbm_detour();
-        install_eol_detours();
-        install_tl_detour();
+        install_scout_hook();
     }
     remap_exe_huge_segments();
     if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
@@ -448,6 +454,7 @@ static void on_load(void) {
 
 __attribute__((destructor))
 static void on_exit_stats(void) {
+    scout_shutdown();
     if ((uintptr_t)tls_wtls_ptr > 1ULL) {
         if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
             pthread_setspecific(wtls_key, NULL);
@@ -470,6 +477,9 @@ static void on_exit_stats(void) {
     char dbuf[320];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+    char sbuf[256];
+    scout_format_stats(sbuf, sizeof(sbuf));
+    if (sbuf[0]) fa_write_stderr(sbuf, strlen(sbuf));
 
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
@@ -485,7 +495,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) eol=%d(on=%d) tl=%d(on=%d) pghops=%d pgcold=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) scout=%d(on=%d) pghops=%d pgcold=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -501,7 +511,7 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count, cfg_sym_cat, cfg_tier,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
-        cfg_eol_opt, eol_detour_count, cfg_tl_opt, tl_detour_active, cfg_pgsp_hops, cfg_pgsp_cold_tier,
+        cfg_scout, scout_detour_active, cfg_pgsp_hops, cfg_pgsp_cold_tier,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 

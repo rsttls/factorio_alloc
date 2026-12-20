@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <elf.h>
 #include <pthread.h>
+#include <sched.h>
+#include <signal.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -41,5 +44,5 @@
 #include "src/fa_factorio.c"
 #include "src/fa_cb.c"
 #include "src/fa_pgsp.c"
-#include "src/fa_eol.c"
+#include "src/fa_scout.c"
 #include "src/fa_alloc.c"
