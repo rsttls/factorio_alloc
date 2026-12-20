@@ -4,9 +4,10 @@ CXX     ?= g++
 CLANG   ?= clang
 B       := build
 SRC     := ../factorio_alloc.c
+DEPS    := $(SRC) $(wildcard ../src/*.h ../src/*.c)
 TSRC    := lib/fa_testing.c
 
-LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -shared -fPIC
+LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread
 # Tests write the whole usable size, which fortified builds report as overflow
 T_FLAGS   := -O2 -g -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra -Wno-use-after-free \
              -Wno-alloc-size-larger-than -Wno-free-nonheap-object -Wno-unused-function -pthread -Ilib
@@ -20,22 +21,22 @@ TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn c
 all: $(LIBS) $(TESTS)
 
 # Release build, without test hooks
-$(B)/libfa_release.so: $(SRC) | $(B)
-	$(CC) $(LIB_FLAGS) $< -o $@
+$(B)/libfa_release.so: $(DEPS) | $(B)
+	$(CC) $(LIB_FLAGS) $(SRC) -o $@
 
 # Only disassembled by check_prologue.sh, so they build on any CPU
-$(B)/libfa_v%.so: $(SRC) | $(B)
-	$(CC) $(subst native,x86-64-v$*,$(LIB_FLAGS)) $< -o $@
+$(B)/libfa_v%.so: $(DEPS) | $(B)
+	$(CC) $(subst native,x86-64-v$*,$(LIB_FLAGS)) $(SRC) -o $@
 
-$(B)/libfa_test.so: $(TSRC) $(SRC) lib/fa_test_api.h | $(B)
+$(B)/libfa_test.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
 	$(CC) $(LIB_FLAGS) $< -o $@
 
-$(B)/libfa_ubsan.so: $(TSRC) $(SRC) lib/fa_test_api.h | $(B)
-	$(CC) -O1 -g -fno-plt -Wall -Wextra -shared -fPIC \
+$(B)/libfa_ubsan.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
+	$(CC) -O1 -g -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread \
 	      -fsanitize=undefined -fno-sanitize-recover=all $< -o $@
 
-$(B)/libfa_clang.so: $(TSRC) $(SRC) lib/fa_test_api.h | $(B)
-	$(CLANG) -O3 -march=native -fno-plt -Wall -Wextra -shared -fPIC -Wno-unknown-attributes $< -o $@
+$(B)/libfa_clang.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
+	$(CLANG) -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -Wno-unknown-attributes $< -o $@
 
 $(B)/%: cases/%.c $(HEADERS) | $(B)
 	$(CC) $(T_FLAGS) $< -o $@ -ldl

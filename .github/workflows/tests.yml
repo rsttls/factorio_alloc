@@ -30,7 +30,9 @@ jobs:
           dir=/sys/kernel/mm/hugepages/hugepages-1048576kB
           echo 1 | sudo tee "$dir/nr_hugepages" || true
           grep -i huge /proc/meminfo
-          if [ "$(cat "$dir/free_hugepages" 2>/dev/null || echo 0)" -ge 1 ]; then
+          free_p=$(cat "$dir/free_hugepages" 2>/dev/null || echo 0)
+          resv_p=$(cat "$dir/resv_hugepages" 2>/dev/null || echo 0)
+          if [ $((free_p - resv_p)) -ge 1 ]; then
             echo ok=true >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=huge suite skipped::The runner could not reserve a 1 GiB huge page, no huge page test ran"
@@ -38,7 +40,10 @@ jobs:
           fi
       - name: Build
         if: matrix.suite != 'huge' || steps.hugepage.outputs.ok == 'true'
-        run: make -C tests -j"$(nproc)"
+        run: |
+          make
+          make portable
+          make -C tests -j"$(nproc)"
       - name: Run
         if: matrix.suite != 'huge' || steps.hugepage.outputs.ok == 'true'
         run: bash tests/run.sh ${{ matrix.suite }}
