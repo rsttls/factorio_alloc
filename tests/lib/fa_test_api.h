@@ -138,6 +138,21 @@ FA_TEST_HOOK int    fa_test_tl_detour_mt(int mode, int batch, int n_groups, int 
                                          int inject_corrupt_child,
                                          int *out_visits, int *out_finishes,
                                          int *out_cal_state, int *out_errors);
+FA_TEST_HOOK int    fa_test_pgsp_loaded_entries(void);
+FA_TEST_HOOK int    fa_test_pgsp_header_sizes(size_t *out_hdr_sz, size_t *out_ent_sz,
+                                              uint32_t *out_magic, uint32_t *out_ver);
+FA_TEST_HOOK int    fa_test_pgsp_setup_bad_entries(void);
+FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
+FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
+FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
+FA_TEST_HOOK int    fa_test_pgsp_hardening(void);
+FA_TEST_HOOK int    fa_test_pgsp_loaded_entries(void);
+FA_TEST_HOOK int    fa_test_pgsp_header_sizes(size_t *out_hdr_sz, size_t *out_ent_sz,
+                                              uint32_t *out_magic, uint32_t *out_ver);
+FA_TEST_HOOK int    fa_test_pgsp_setup_bad_entries(void);
+FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
+FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
+FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
 
 #ifdef __cplusplus
 }

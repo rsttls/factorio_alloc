@@ -70,6 +70,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `sym_tier_layout` | `fa_sym.c` 18 categories, tier 0..3 classification, name formatter, BuildID note parser, `fa_unwrap.c` Patterns A/B/C and rejection guards, `func_arena_table`, `FA_TIER`/`FA_PGSP_COLD_TIER` page split, `remap_range_2m`, `FA_INHERIT`/`FA_INHERIT_STATS`/`FA_STATS=2` |
 | `decoder_patch` | `x86_decode_insn` truncation/>15B/VEX/EVEX/SIB/RIP-rel edge cases, prologue and internal-target patching guards, all Factorio binary decoders (positive and negative), `fa_safe_mem`, `fa_resolve_live_slot_info`, `fa_rb_tree_next`, and calibrator error cases |
 | `detours_cb_tl` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, `fa_cbm_update` runtime across modes 1..3 and boundary lengths, `fa_tlm_update` multi-worker runtime with auto-calibration and corrupt child pointers |
+| `pgsp` | PGSP file loader validation (magic, version, truncation, BuildID), `pgsp_setup_replay_arena` malformed entry rejections, multi-arena record/replay with WTLS bypass, cold tier and slab recycling, 3-hop BFS with hub cap and inner-offset bounds, ENM/FFM record, `sord` retirement, `pgsp_claim_tick` concurrency |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two
