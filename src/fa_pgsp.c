@@ -20,8 +20,29 @@ static FaListPlan          pgsp_eol_plans[FA_MAX_EOL_LISTS];
 static FaListPlan          pgsp_tlm_plan;
 static FaListPlan          pgsp_esg_plan;
 static FaListPlan          pgsp_ffm_plan;
-static uint32_t            pgsp_enm_last_tick;
-static uint32_t            pgsp_ffm_last_tick;
+static uint64_t            pgsp_enm_last_tick; // ((tick << 1) | busy)
+static uint64_t            pgsp_ffm_last_tick; // ((tick << 1) | busy)
+
+static inline int pgsp_claim_tick(uint64_t *state, uint32_t t) {
+    uint64_t done = ((uint64_t)t << 1);
+    uint64_t busy = done | 1ULL;
+    for (;;) {
+        uint64_t cur = __atomic_load_n(state, __ATOMIC_ACQUIRE);
+        if (cur == done) return 0;
+        if ((cur & 1ULL) != 0ULL) {
+            __builtin_ia32_pause();
+            continue;
+        }
+        if ((cur >> 1) > (uint64_t)t) return 0;
+        if (__atomic_compare_exchange_n(state, &cur, busy, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return 1;
+        }
+    }
+}
+
+static inline void pgsp_finish_tick(uint64_t *state, uint32_t t) {
+    __atomic_store_n(state, ((uint64_t)t << 1), __ATOMIC_RELEASE);
+}
 static uint16_t            pgsp_cn_offs[4];
 static uint8_t             pgsp_cn_noffs;
 static uint8_t             pgsp_cn_cal;
@@ -769,7 +790,7 @@ static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
 static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
     if (!enm_ptr || !fa_enm.valid) return;
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
-    if (__atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_RELAXED) == t) return;
+    if (__atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_ACQUIRE) == ((uint64_t)t << 1)) return;
 
     uint16_t sid = pgsp_sample_id_for_tick(t);
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -780,12 +801,8 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
     const uint8_t *net = *(const uint8_t *const *)net_hdr;
     if (!net || net == net_hdr) return;
 
+    if (!pgsp_claim_tick(&pgsp_enm_last_tick, t)) return;
     futex_lock(&pgsp_rec_lock);
-    if (pgsp_enm_last_tick == t) {
-        futex_unlock(&pgsp_rec_lock);
-        return;
-    }
-    pgsp_enm_last_tick = t;
 
     size_t net_steps = 0;
     while (net && net != net_hdr && net_steps < 65536ULL) {
@@ -871,13 +888,12 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
         net_steps++;
     }
     futex_unlock(&pgsp_rec_lock);
+    pgsp_finish_tick(&pgsp_enm_last_tick, t);
 }
 
 static void hook_enm_record_2x(void *enm_ptr, uint32_t worker_idx) {
-    if (worker_idx == 0U) {
-        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
-        pgsp_record_enm_common(enm_ptr, t);
-    }
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+    pgsp_record_enm_common(enm_ptr, t);
     ((pgsp_mgr_update_fn)orig_enm_raw)(enm_ptr, worker_idx);
 }
 
@@ -890,7 +906,7 @@ static void hook_enm_record_11(void *enm_ptr, uint32_t map_tick) {
 static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
     if (!ffm_ptr || !fa_ffm.valid) return;
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
-    if (__atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_RELAXED) == t) return;
+    if (__atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_ACQUIRE) == ((uint64_t)t << 1)) return;
 
     uint16_t sid = pgsp_sample_id_for_tick(t);
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -903,12 +919,8 @@ static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
     size_t cnt = (size_t)(fe - fb);
     if (cnt > 2000000ULL) cnt = 2000000ULL;
 
+    if (!pgsp_claim_tick(&pgsp_ffm_last_tick, t)) return;
     futex_lock(&pgsp_rec_lock);
-    if (pgsp_ffm_last_tick == t) {
-        futex_unlock(&pgsp_rec_lock);
-        return;
-    }
-    pgsp_ffm_last_tick = t;
 
     if (cfg_pgsp_hops > 0) {
         for (size_t i = 0; i < cnt; i++) {
@@ -947,13 +959,12 @@ static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
         }
     }
     futex_unlock(&pgsp_rec_lock);
+    pgsp_finish_tick(&pgsp_ffm_last_tick, t);
 }
 
 static void hook_ffm_record(void *ffm_ptr, uint32_t worker_idx) {
-    if (worker_idx == 0U) {
-        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
-        pgsp_record_ffm_common(ffm_ptr, t);
-    }
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+    pgsp_record_ffm_common(ffm_ptr, t);
     ((pgsp_mgr_update_fn)orig_ffm_raw)(ffm_ptr, worker_idx);
 }
 

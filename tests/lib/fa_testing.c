@@ -705,7 +705,7 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     int saved_snapped = pgsp_snapped;
     int saved_start = cfg_pgsp_start, saved_end = cfg_pgsp_end, saved_stride = cfg_pgsp_stride;
     int saved_hops = cfg_pgsp_hops;
-    uint32_t saved_enm_lt = pgsp_enm_last_tick, saved_ffm_lt = pgsp_ffm_last_tick;
+    uint64_t saved_enm_lt = pgsp_enm_last_tick, saved_ffm_lt = pgsp_ffm_last_tick;
     uint32_t **saved_sord = pgsp_slab_ord;
 
     // Pick a sample object from enm_ptr or ffm_ptr to locate its arena & slab head
@@ -833,8 +833,8 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     }
 
     int ok = 1;
-    if (enm_ptr && pgsp_enm_last_tick != 10U) ok = 0;
-    if (ffm_ptr && pgsp_ffm_last_tick != 10U) ok = 0;
+    if (enm_ptr && __atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
+    if (ffm_ptr && __atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
     if (setup_ord && (pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 1)) ok = 0;
 
     if (setup_ord) {
