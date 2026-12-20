@@ -1,12 +1,50 @@
 // ============================================================================
-// PGSP Pass-1 Observers & Profile Writer (Zero-malloc)
+// PGSP v2: Profile-Guided Deterministic Slot Placement (Record & Replay)
+// Universal across Factorio 1.1, 2.0, 2.1+ with zero hardcoded offsets.
+//   - cfg_pgsp_hops == 0: auto-calibrated two-pass primary + 1/2-hop children
+//   - cfg_pgsp_hops >  0: generic struct-offset-free N-pass BFS live-slot scan
 // ============================================================================
-typedef void (*eol_update_fn)(void *, int, void *);
-typedef void (*mgr_update_fn)(void *, uint32_t);
 
-static eol_update_fn orig_eol_update;
-static mgr_update_fn orig_cbm_update;
-static mgr_update_fn orig_tlm_update;
+typedef void (*pgsp_eol_3arg_fn)(void *, int, void *);
+typedef void (*pgsp_eol_2arg_fn)(void *, void *);
+typedef void (*pgsp_mgr_update_fn)(void *, uint32_t);
+typedef void (*pgsp_tlm_11_fn)(void *, uint32_t, void *);
+
+static void               *orig_eol_raw;
+static pgsp_mgr_update_fn  orig_cbm_update;
+static void               *orig_tlm_raw;
+
+static FaListPlan          pgsp_eol_plans[FA_MAX_EOL_LISTS];
+static FaListPlan          pgsp_tlm_plan;
+static uint16_t            pgsp_cn_offs[4];
+static uint8_t             pgsp_cn_noffs;
+static uint8_t             pgsp_cn_cal;
+static uint32_t            pgsp_cached_hot[MAX_ARENAS];
+static uint8_t             pgsp_has_w0[MAX_ARENAS];
+#define PGSP_TICK_ARRS 256U
+static void               *pgsp_tick_arrs[PGSP_TICK_ARRS];
+static uint32_t            pgsp_tick_arr_cnt;
+static int                 pgsp_has_tick_hook;
+
+// Flat double-buffered BFS wave queues (lazily allocated when cfg_pgsp_hops > 0)
+#define PGSP_BFS_MAX_NODES (1U << 21) // 2,097,152 nodes (32 MiB virtual each)
+
+typedef struct {
+    uint8_t  *obj;
+    uint32_t  ord;
+    uint16_t  aid;
+    uint16_t  scan_bytes;
+} PgspBfsNode;
+
+static PgspBfsNode       *pgsp_q_a;
+static PgspBfsNode       *pgsp_q_b;
+static uint32_t           pgsp_w0_len;
+static uint16_t           pgsp_w0_sid;
+static uint32_t           pgsp_w0_tick;
+static unsigned long long pgsp_bfs_waves_run;
+static unsigned long long pgsp_bfs_hub_skips;
+static unsigned long long pgsp_bfs_wave_hits[8];
+
 static inline int pgsp_sample_active_tick(uint32_t t) {
     return t >= (uint32_t)cfg_pgsp_start && t <= (uint32_t)cfg_pgsp_end &&
            ((t - (uint32_t)cfg_pgsp_start) % (uint32_t)cfg_pgsp_stride == 0U);
@@ -31,7 +69,169 @@ static void pgsp_flush_retired_sord(void) {
     }
 }
 
-static void pgsp_record_ptr(const void *p, uint16_t sample_id) {
+static inline uint16_t pgsp_sample_id_for_tick(uint32_t t) {
+    return (uint16_t)((((t - (uint32_t)cfg_pgsp_start) / (uint32_t)cfg_pgsp_stride) % 65535U) + 1U);
+}
+
+static int pgsp_ensure_bfs_queues(void) {
+    if (pgsp_q_a && pgsp_q_b) return 1;
+    size_t qbytes = (size_t)PGSP_BFS_MAX_NODES * sizeof(PgspBfsNode);
+    if (!pgsp_q_a) {
+        void *m = mmap(NULL, qbytes, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) return 0;
+        pgsp_q_a = (PgspBfsNode *)m;
+    }
+    if (!pgsp_q_b) {
+        void *m = mmap(NULL, qbytes, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) return 0;
+        pgsp_q_b = (PgspBfsNode *)m;
+    }
+    return 1;
+}
+
+static int pgsp_ensure_arena_rec(uint16_t aid, uint32_t cap) {
+    if (pgsp_rank_map[aid] && pgsp_hit_cnt[aid] && pgsp_last_sample[aid] && pgsp_min_wave[aid]) {
+        if (cfg_pgsp_hops <= 0 ||
+            (pgsp_fanin[aid] && pgsp_fanin_sid[aid] && pgsp_bfs_seen_sid[aid])) {
+            return 1;
+        }
+    }
+    if (!pgsp_rank_map[aid]) {
+        uint32_t *rm = (uint32_t *)mmap(NULL, (size_t)cap * sizeof(uint32_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint16_t *hc = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint16_t *ls = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint8_t  *mw = (uint8_t *)mmap(NULL, (size_t)cap * sizeof(uint8_t),
+                                       PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (rm == MAP_FAILED || hc == MAP_FAILED || ls == MAP_FAILED || mw == MAP_FAILED) {
+            if (rm != MAP_FAILED) munmap(rm, (size_t)cap * sizeof(uint32_t));
+            if (hc != MAP_FAILED) munmap(hc, (size_t)cap * sizeof(uint16_t));
+            if (ls != MAP_FAILED) munmap(ls, (size_t)cap * sizeof(uint16_t));
+            if (mw != MAP_FAILED) munmap(mw, (size_t)cap * sizeof(uint8_t));
+            return 0;
+        }
+        memset(rm, 0xFF, (size_t)cap * sizeof(uint32_t));
+        memset(mw, 0xFF, (size_t)cap * sizeof(uint8_t));
+        pgsp_rank_map[aid]    = rm;
+        pgsp_hit_cnt[aid]     = hc;
+        pgsp_last_sample[aid] = ls;
+        pgsp_min_wave[aid]    = mw;
+    }
+    if (cfg_pgsp_hops > 0 && !pgsp_fanin[aid]) {
+        uint16_t *fi = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint16_t *fs = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint16_t *bs = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (fi == MAP_FAILED || fs == MAP_FAILED || bs == MAP_FAILED) {
+            if (fi != MAP_FAILED) munmap(fi, (size_t)cap * sizeof(uint16_t));
+            if (fs != MAP_FAILED) munmap(fs, (size_t)cap * sizeof(uint16_t));
+            if (bs != MAP_FAILED) munmap(bs, (size_t)cap * sizeof(uint16_t));
+            return 0;
+        }
+        pgsp_fanin[aid]        = fi;
+        pgsp_fanin_sid[aid]    = fs;
+        pgsp_bfs_seen_sid[aid] = bs;
+    }
+    return 1;
+}
+
+static inline size_t pgsp_hw_bytes(void) {
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    size_t hw  = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    return (hw < psz) ? hw : psz;
+}
+
+static inline int pgsp_resolve_live_slot(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                         uint32_t max_inner_off,
+                                         uint16_t *out_aid, uint32_t *out_ord,
+                                         uint8_t **out_base, uint32_t *out_ssz) {
+    if (!p || !pgsp_slab_ord || (((uintptr_t)p & 7ULL) != 0ULL)) return 0;
+    uint32_t tot_pages = __atomic_load_n(&pool_total_pages, __ATOMIC_ACQUIRE);
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes) return 0;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    if (pidx >= tot_pages) return 0;
+    uint8_t pkind = __atomic_load_n(&page_metas[pidx].kind, __ATOMIC_ACQUIRE);
+    if (pkind != KIND_SLAB_HEAD && pkind != KIND_SLAB_TAIL) return 0;
+    uint32_t head = __atomic_load_n(&page_metas[pidx].head_page, __ATOMIC_ACQUIRE);
+    if (head >= tot_pages) return 0;
+    PageMeta *pm = &page_metas[head];
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD) return 0;
+    uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
+    if (aid >= MAX_ARENAS || arenas[aid].is_nursery || arena_sym_start[aid] == 0) return 0;
+    uint32_t spages = __atomic_load_n(&pm->slab_pages, __ATOMIC_ACQUIRE);
+    uint32_t bias = __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE);
+    uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + bias;
+    if (spages == 0 || off < slab_data_off) return 0;
+    uintptr_t coff = off - slab_data_off;
+    if (coff >= ((uintptr_t)spages << PAGE_SHIFT)) return 0;
+    uint32_t ssz = arenas[aid].slot_size;
+    if (ssz == 0) return 0;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
+    while (slot > 0 && (size_t)slot * ssz > coff) slot--;
+    if (slot >= __atomic_load_n(&pm->num_slots, __ATOMIC_ACQUIRE)) return 0;
+    uintptr_t inner_off = coff - (size_t)slot * ssz;
+    if (inner_off > (uintptr_t)max_inner_off) return 0;
+    uint64_t *bm = __atomic_load_n(&pm->bm, __ATOMIC_ACQUIRE);
+    if (!bm || (slot >> 6) >= bm[-1]) return 0;
+    if ((__atomic_load_n(&bm[slot >> 6], __ATOMIC_ACQUIRE) & (1ULL << (slot & 63U))) != 0ULL) {
+        return 0;
+    }
+    uint32_t *sord = __atomic_load_n(&pgsp_slab_ord[head], __ATOMIC_ACQUIRE);
+    if (!sord || slot >= (((const PgspOrdHdr *)sord) - 1)->cap) return 0;
+    uint32_t ord = sord[slot];
+    uint32_t cap = pgsp_rec_snap_ord[aid];
+    if (ord == 0xFFFFFFFFU || ord >= cap) return 0;
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD ||
+        __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE) != aid ||
+        __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE) != bias) {
+        return 0;
+    }
+
+    *out_aid  = aid;
+    *out_ord  = ord;
+    *out_base = (uint8_t *)(pbase + slab_data_off + (size_t)slot * ssz);
+    *out_ssz  = ssz;
+    return 1;
+}
+
+static inline void pgsp_record_slot(uint16_t aid, uint32_t ord, uint16_t sid, uint8_t wave) {
+    uint32_t cap = pgsp_rec_snap_ord[aid];
+    if (ord >= cap) return;
+    if (!pgsp_ensure_arena_rec(aid, cap)) return;
+    if (pgsp_rank_map[aid][ord] == 0xFFFFFFFFU) {
+        pgsp_rank_map[aid][ord] = pgsp_rank_next[aid]++;
+    }
+    if (wave == 0U) {
+        pgsp_has_w0[aid] = 1U;
+    }
+    if (wave < pgsp_min_wave[aid][ord]) {
+        pgsp_min_wave[aid][ord] = wave;
+    }
+    if (pgsp_last_sample[aid][ord] != sid) {
+        pgsp_last_sample[aid][ord] = sid;
+        uint16_t h = pgsp_hit_cnt[aid][ord];
+        if (h < 65535U) h++;
+        pgsp_hit_cnt[aid][ord] = h;
+        if (h > pgsp_max_hits[aid]) pgsp_max_hits[aid] = h;
+    }
+    if (wave < 8U) pgsp_bfs_wave_hits[wave]++;
+}
+
+static void pgsp_record_ptr(const void *p, uint16_t sample_id, uint8_t wave) {
     if (!p || !pgsp_slab_ord) return;
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
     uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
@@ -55,171 +255,412 @@ static void pgsp_record_ptr(const void *p, uint16_t sample_id) {
     uint32_t ord = sord[slot];
     uint32_t cap = pgsp_rec_snap_ord[aid];
     if (ord == 0xFFFFFFFFU || ord >= cap) return;
+    pgsp_record_slot(aid, ord, sample_id, wave);
+}
 
-    if (!pgsp_rank_map[aid]) {
-        uint32_t *rm = (uint32_t *)mmap(NULL, (size_t)cap * sizeof(uint32_t),
-                                        PROT_READ | PROT_WRITE,
-                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        uint16_t *hc = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
-                                        PROT_READ | PROT_WRITE,
-                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        uint16_t *ls = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
-                                        PROT_READ | PROT_WRITE,
-                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (rm == MAP_FAILED || hc == MAP_FAILED || ls == MAP_FAILED) {
-            if (rm != MAP_FAILED) munmap(rm, (size_t)cap * sizeof(uint32_t));
-            if (hc != MAP_FAILED) munmap(hc, (size_t)cap * sizeof(uint16_t));
-            if (ls != MAP_FAILED) munmap(ls, (size_t)cap * sizeof(uint16_t));
-            return;
-        }
-        memset(rm, 0xFF, (size_t)cap * sizeof(uint32_t));
-        pgsp_rank_map[aid]    = rm;
-        pgsp_hit_cnt[aid]     = hc;
-        pgsp_last_sample[aid] = ls;
+static void pgsp_flush_bfs(void);
+
+static inline void pgsp_enqueue_w0(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                   uint16_t sid, uint32_t t) {
+    if (pgsp_w0_len > 0U && t != pgsp_w0_tick) {
+        pgsp_flush_bfs();
     }
-    if (pgsp_rank_map[aid][ord] == 0xFFFFFFFFU) {
-        pgsp_rank_map[aid][ord] = pgsp_rank_next[aid]++;
+    uint16_t aid = 0;
+    uint32_t ord = 0, ssz = 0;
+    uint8_t *obj_base = NULL;
+    if (!pgsp_resolve_live_slot(p, pbase, hw_bytes, UINT32_MAX, &aid, &ord, &obj_base, &ssz)) {
+        return;
     }
-    if (pgsp_last_sample[aid][ord] != sample_id) {
-        pgsp_last_sample[aid][ord] = sample_id;
-        uint16_t h = pgsp_hit_cnt[aid][ord];
-        if (h < 65535U) h++;
-        pgsp_hit_cnt[aid][ord] = h;
-        if (h > pgsp_max_hits[aid]) pgsp_max_hits[aid] = h;
+    pgsp_record_slot(aid, ord, sid, 0U);
+    if (!pgsp_q_a && !pgsp_ensure_bfs_queues()) return;
+    if (pgsp_w0_len == 0U) {
+        pgsp_w0_sid  = sid;
+        pgsp_w0_tick = t;
+    }
+    if (pgsp_bfs_seen_sid[aid] && pgsp_bfs_seen_sid[aid][ord] != sid &&
+        pgsp_w0_len < PGSP_BFS_MAX_NODES) {
+        pgsp_bfs_seen_sid[aid][ord] = sid;
+        uint32_t scan_max = (uint32_t)cfg_pgsp_scan_max;
+        pgsp_q_a[pgsp_w0_len].obj        = obj_base;
+        pgsp_q_a[pgsp_w0_len].ord        = ord;
+        pgsp_q_a[pgsp_w0_len].aid        = aid;
+        pgsp_q_a[pgsp_w0_len].scan_bytes = (uint16_t)((ssz <= scan_max) ? ssz : 0U);
+        pgsp_w0_len++;
     }
 }
 
-static void hook_eol_update(void *arr, int flag, void *iter) {
-    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
-    if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
-        uint16_t sid = (uint16_t)(((t - (uint32_t)cfg_pgsp_start) / (uint32_t)cfg_pgsp_stride) + 1U);
-        size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
-        uintptr_t pbase = (uintptr_t)pool_base;
-        const int do_ch = cfg_pgsp_children;
+static void pgsp_flush_bfs(void) {
+    uint32_t cur_len = pgsp_w0_len;
+    if (cur_len == 0U || cfg_pgsp_hops <= 0 || !pgsp_q_a || !pgsp_q_b) {
+        pgsp_w0_len = 0U;
+        return;
+    }
+    const uint16_t sid       = pgsp_w0_sid;
+    const uintptr_t pbase    = (uintptr_t)pool_base;
+    const uint32_t max_hops  = (uint32_t)cfg_pgsp_hops;
+    const uint16_t hub_cap   = (uint16_t)cfg_pgsp_hub_cap;
+    const uint32_t inner_max = (uint32_t)cfg_pgsp_inner_max;
+    const uint32_t scan_max  = (uint32_t)cfg_pgsp_scan_max;
+
+    PgspBfsNode *cur = pgsp_q_a;
+    PgspBfsNode *nxt = pgsp_q_b;
+
+    for (uint32_t wave = 1U; wave <= max_hops; wave++) {
+        uint32_t nxt_len = 0U;
+        size_t hw_bytes = pgsp_hw_bytes();
+        pgsp_bfs_waves_run++;
+
+        for (uint32_t i = 0; i < cur_len; i++) {
+            PgspBfsNode n = cur[i];
+            if (n.scan_bytes == 0U) continue;
+            if (wave >= 2U && hub_cap > 0U && pgsp_fanin_sid[n.aid] &&
+                pgsp_fanin_sid[n.aid][n.ord] == sid &&
+                pgsp_fanin[n.aid][n.ord] > hub_cap) {
+                pgsp_bfs_hub_skips++;
+                continue;
+            }
+            uint16_t vaid = 0;
+            uint32_t vord = 0, vssz = 0;
+            uint8_t *vbase = NULL;
+            if (!pgsp_resolve_live_slot(n.obj, pbase, hw_bytes, 0U, &vaid, &vord, &vbase, &vssz) ||
+                vaid != n.aid || vord != n.ord || vbase != n.obj) {
+                continue;
+            }
+
+            const uintptr_t *words = (const uintptr_t *)n.obj;
+            uint32_t nw = (uint32_t)(n.scan_bytes >> 3);
+            for (uint32_t j = 0; j < nw; j++) {
+                uintptr_t cand = words[j];
+                if ((cand & 7ULL) != 0ULL) continue;
+                if ((cand - pbase) >= hw_bytes) continue;
+
+                uint16_t taid = 0;
+                uint32_t tord = 0, tssz = 0;
+                uint8_t *tbase = NULL;
+                if (!pgsp_resolve_live_slot((const void *)cand, pbase, hw_bytes, inner_max,
+                                            &taid, &tord, &tbase, &tssz)) {
+                    continue;
+                }
+                if (taid == n.aid && tord == n.ord) continue;
+
+                if (cand == (uintptr_t)tbase) {
+                    if (j + 2U < nw && words[j + 1U] >= cand && words[j + 2U] >= words[j + 1U] &&
+                        (words[j + 2U] - cand) <= (uintptr_t)tssz) {
+                        j += 2U;
+                    } else if (j + 1U < nw && words[j + 1U] > cand &&
+                               (words[j + 1U] - cand) <= (uintptr_t)tssz) {
+                        j += 1U;
+                    }
+                }
+
+                pgsp_record_slot(taid, tord, sid, (uint8_t)wave);
+                if (pgsp_fanin_sid[taid]) {
+                    if (pgsp_fanin_sid[taid][tord] != sid) {
+                        pgsp_fanin_sid[taid][tord] = sid;
+                        pgsp_fanin[taid][tord] = 1U;
+                    } else if (pgsp_fanin[taid][tord] < 65535U) {
+                        pgsp_fanin[taid][tord]++;
+                    }
+                }
+                if (wave < max_hops && pgsp_bfs_seen_sid[taid] &&
+                    pgsp_bfs_seen_sid[taid][tord] != sid &&
+                    nxt_len < PGSP_BFS_MAX_NODES) {
+                    pgsp_bfs_seen_sid[taid][tord] = sid;
+                    if (tssz <= scan_max) {
+                        nxt[nxt_len].obj        = tbase;
+                        nxt[nxt_len].ord        = tord;
+                        nxt[nxt_len].aid        = taid;
+                        nxt[nxt_len].scan_bytes = (uint16_t)tssz;
+                        nxt_len++;
+                    }
+                }
+            }
+        }
+
+        PgspBfsNode *tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+        cur_len = nxt_len;
+        if (cur_len == 0U) break;
+    }
+
+    pgsp_w0_len = 0U;
+}
+
+static void pgsp_maybe_snapshot(uint32_t t) {
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && t >= (uint32_t)cfg_pgsp_start) {
         futex_lock(&pgsp_rec_lock);
-        // Pass 1: record primary active entity lists in exact traversal order
-        for (size_t k = 0; k < 68U; k++) {
-            uint8_t *sent = (uint8_t *)arr + k * 0x58ULL;
+        if (!pgsp_snapped) {
+            uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+            for (uint16_t a = 0; a < na; a++) {
+                pgsp_rec_snap_ord[a] = __atomic_load_n(&pgsp_rec_ord[a], __ATOMIC_ACQUIRE);
+            }
+            __atomic_store_n(&pgsp_snapped, 1, __ATOMIC_RELEASE);
+        }
+        futex_unlock(&pgsp_rec_lock);
+    }
+}
+
+static inline void pgsp_record_plan_children(const FaListPlan *plan, const void *node,
+                                             uint16_t sid, uintptr_t pbase, size_t hw_bytes) {
+    if (!plan || !plan->uniform || plan->n_children == 0U) return;
+    const uint8_t *ent = (const uint8_t *)node - (size_t)plan->node_off;
+    if (!fa_safe_mem(ent, plan->body_bytes, pbase, hw_bytes)) return;
+    for (uint8_t c = 0; c < plan->n_children; c++) {
+        const FaChildSpec *cs = &plan->ch[c];
+        if ((size_t)cs->off + 8ULL > (size_t)plan->body_bytes) continue;
+        const void *cp = *(const void *const *)(ent + cs->off);
+        if (!fa_safe_mem(cp, 8ULL, pbase, hw_bytes)) continue;
+        pgsp_record_ptr(cp, sid, 1U);
+        if (cs->has_sub) {
+            uint16_t caid = 0;
+            uint8_t *cbase = NULL;
+            uint32_t cssz = 0, cinner = 0;
+            if (fa_resolve_live_slot_info(cp, pbase, hw_bytes, 0U, &caid, &cbase, &cssz, &cinner) &&
+                (size_t)cs->sub_off + 8ULL <= cssz &&
+                fa_safe_mem(cbase + cs->sub_off, 8ULL, pbase, hw_bytes)) {
+                const void *sub = *(const void *const *)(cbase + cs->sub_off);
+                if (fa_safe_mem(sub, 8ULL, pbase, hw_bytes)) pgsp_record_ptr(sub, sid, 1U);
+            }
+        }
+    }
+}
+
+// Without a tick hook a new tick starts when a surface repeats
+static int pgsp_eol_tick_advance(void *arr) {
+    futex_lock(&pgsp_rec_lock);
+    int fresh = (pgsp_tick_arr_cnt == 0U);
+    for (uint32_t i = 0; i < pgsp_tick_arr_cnt && !fresh; i++) {
+        if (pgsp_tick_arrs[i] == arr) fresh = 1;
+    }
+    if (fresh) pgsp_tick_arr_cnt = 0U;
+    if (pgsp_tick_arr_cnt < PGSP_TICK_ARRS) pgsp_tick_arrs[pgsp_tick_arr_cnt++] = arr;
+    futex_unlock(&pgsp_rec_lock);
+    return fresh;
+}
+
+static void pgsp_record_eol_common(void *arr) {
+    if (!pgsp_has_tick_hook && pgsp_eol_tick_advance(arr)) {
+        uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
+        pgsp_maybe_snapshot(t);
+    }
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE)) return;
+
+    if (cfg_pgsp_hops > 0 && __atomic_load_n(&pgsp_w0_len, __ATOMIC_RELAXED) > 0U && t > pgsp_w0_tick) {
+        futex_lock(&pgsp_rec_lock);
+        if (pgsp_w0_len > 0U && t > pgsp_w0_tick) {
+            pgsp_flush_bfs();
+        }
+        futex_unlock(&pgsp_rec_lock);
+    }
+    if (!pgsp_sample_active_tick(t)) return;
+
+    const size_t list_count = (size_t)fa_eol.list_count;
+    const size_t stride     = (size_t)fa_eol.entry_stride;
+    uint16_t sid = pgsp_sample_id_for_tick(t);
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = pgsp_hw_bytes();
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+
+    futex_lock(&pgsp_rec_lock);
+    if (cfg_pgsp_hops > 0) {
+        for (size_t k = 0; k < list_count; k++) {
+            uint8_t *sent = (uint8_t *)arr + k * stride;
             void *node = *(void *const *)sent;
             size_t steps = 0;
             while (node && node != sent && steps < 4000000ULL) {
                 if (!ptr_in_pool(node, pbase, psz)) break;
-                pgsp_record_ptr(node, sid);
+                pgsp_enqueue_w0(node, pbase, hw_bytes, sid, t);
                 node = *(void *const *)node;
                 steps++;
             }
         }
-        // Pass 2: record owned subobjects and passive targets without scrambling primary order
+    } else {
+        const int do_ch = cfg_pgsp_children;
+        // Pass 1: record primary active entity lists in exact traversal order
+        for (size_t k = 0; k < list_count; k++) {
+            uint8_t *sent = (uint8_t *)arr + k * stride;
+            void *node = *(void *const *)sent;
+            if (do_ch && node && node != sent && pgsp_eol_plans[k].state == 0U &&
+                ptr_in_pool(node, pbase, hw_bytes)) {
+                (void)fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &pgsp_eol_plans[k]);
+            }
+            size_t steps = 0;
+            while (node && node != sent && steps < 4000000ULL) {
+                if (!ptr_in_pool(node, pbase, psz)) break;
+                pgsp_record_ptr(node, sid, 0U);
+                node = *(void *const *)node;
+                steps++;
+            }
+        }
+        // Pass 2: record auto-discovered owned subobjects & targets without scrambling primary order
         if (do_ch) {
-            static const uint8_t ch_kinds[] = { 2U, 5U, 8U, 20U, 54U, 63U };
-            for (size_t ci = 0; ci < sizeof(ch_kinds) / sizeof(ch_kinds[0]); ci++) {
-                size_t k = ch_kinds[ci];
-                uint8_t *sent = (uint8_t *)arr + k * 0x58ULL;
+            for (size_t k = 0; k < list_count; k++) {
+                const FaListPlan *pl = &pgsp_eol_plans[k];
+                if (!pl->uniform || pl->n_children == 0U) continue;
+                uint8_t *sent = (uint8_t *)arr + k * stride;
                 void *node = *(void *const *)sent;
                 size_t steps = 0;
                 while (node && node != sent && steps < 4000000ULL) {
                     if (!ptr_in_pool(node, pbase, psz)) break;
-                    const uint8_t *ent = (const uint8_t *)node - 0xb8;
-                    if (ptr_in_pool(ent, pbase, psz)) {
-                        if (k == 2U) {
-                            const void *es  = *(const void *const *)(ent + 0x258);
-                            const void *cb  = *(const void *const *)(ent + 0x260);
-                            const void *dt  = *(const void *const *)(ent + 0x1d0);
-                            const void *pt  = *(const void *const *)(ent + 0x198);
-                            const void *dtl = *(const void *const *)(ent + 0x1f8);
-                            if (ptr_in_pool(es,  pbase, psz)) pgsp_record_ptr(es,  sid);
-                            if (ptr_in_pool(cb,  pbase, psz)) pgsp_record_ptr(cb,  sid);
-                            if (ptr_in_pool(dt,  pbase, psz)) pgsp_record_ptr(dt,  sid);
-                            if (ptr_in_pool(pt,  pbase, psz)) pgsp_record_ptr(pt,  sid);
-                            if (ptr_in_pool(dtl, pbase, psz)) pgsp_record_ptr(dtl, sid);
-                        } else if (k == 5U || k == 8U) {
-                            const void *es  = *(const void *const *)(ent + 0x1f0);
-                            const void *ii  = *(const void *const *)(ent + 0x150);
-                            const void *oi  = *(const void *const *)(ent + 0x178);
-                            const void *dt  = *(const void *const *)(ent + 0x280);
-                            const void *fb  = *(const void *const *)(ent + 0x2f0);
-                            if (ptr_in_pool(es, pbase, psz)) pgsp_record_ptr(es, sid);
-                            if (ptr_in_pool(ii, pbase, psz)) pgsp_record_ptr(ii, sid);
-                            if (ptr_in_pool(oi, pbase, psz)) pgsp_record_ptr(oi, sid);
-                            if (ptr_in_pool(dt, pbase, psz)) pgsp_record_ptr(dt, sid);
-                            if (ptr_in_pool(fb, pbase, psz)) {
-                                pgsp_record_ptr(fb, sid);
-                                const void *fb_arr = *(const void *const *)fb;
-                                if (ptr_in_pool(fb_arr, pbase, psz)) pgsp_record_ptr(fb_arr, sid);
-                            }
-                        } else if (k == 20U) {
-                            const void *es = *(const void *const *)(ent + 0x1a0);
-                            const void *sp = *(const void *const *)(ent + 0x108);
-                            const void *ii = *(const void *const *)(ent + 0x128);
-                            if (ptr_in_pool(es, pbase, psz)) pgsp_record_ptr(es, sid);
-                            if (ptr_in_pool(sp, pbase, psz)) pgsp_record_ptr(sp, sid);
-                            if (ptr_in_pool(ii, pbase, psz)) pgsp_record_ptr(ii, sid);
-                        } else if (k == 54U) {
-                            const void *es = *(const void *const *)(ent + 0xd8);
-                            const void *cb = *(const void *const *)(ent + 0x150);
-                            if (ptr_in_pool(es, pbase, psz)) pgsp_record_ptr(es, sid);
-                            if (ptr_in_pool(cb, pbase, psz)) pgsp_record_ptr(cb, sid);
-                        } else if (k == 63U) {
-                            const void *es = *(const void *const *)(ent + 0x140);
-                            if (ptr_in_pool(es, pbase, psz)) pgsp_record_ptr(es, sid);
-                        }
-                    }
+                    pgsp_record_plan_children(pl, node, sid, pbase, hw_bytes);
                     node = *(void *const *)node;
                     steps++;
                 }
             }
         }
-        futex_unlock(&pgsp_rec_lock);
     }
-    orig_eol_update(arr, flag, iter);
+    futex_unlock(&pgsp_rec_lock);
+}
+
+static void hook_eol_update_3arg(void *arr, int flag, void *iter) {
+    pgsp_record_eol_common(arr);
+    ((pgsp_eol_3arg_fn)orig_eol_raw)(arr, flag, iter);
+}
+
+static void hook_eol_update_2arg(void *arr, void *iter) {
+    pgsp_record_eol_common(arr);
+    ((pgsp_eol_2arg_fn)orig_eol_raw)(arr, iter);
 }
 
 static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
     if (worker_idx == 0U) {
         uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
-        if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && t >= (uint32_t)cfg_pgsp_start) {
-            futex_lock(&pgsp_rec_lock);
-            if (!pgsp_snapped) {
-                uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
-                for (uint16_t a = 0; a < na; a++) {
-                    pgsp_rec_snap_ord[a] = __atomic_load_n(&pgsp_rec_ord[a], __ATOMIC_ACQUIRE);
-                }
-                __atomic_store_n(&pgsp_snapped, 1, __ATOMIC_RELEASE);
-            }
-            futex_unlock(&pgsp_rec_lock);
-        }
+        pgsp_maybe_snapshot(t);
         if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
-            uint16_t sid = (uint16_t)(((t - (uint32_t)cfg_pgsp_start) / (uint32_t)cfg_pgsp_stride) + 1U);
+            uint16_t sid = pgsp_sample_id_for_tick(t);
             uint8_t *cbm = (uint8_t *)cbm_ptr;
-            void *const *begin = *(void *const *const *)(cbm + 0x10);
-            void *const *end   = *(void *const *const *)(cbm + 0x18);
+            void *const *begin = *(void *const *const *)(cbm + fa_cbm.begin_off);
+            void *const *end   = *(void *const *const *)(cbm + fa_cbm.end_off);
             size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+            size_t hw_bytes = pgsp_hw_bytes();
             uintptr_t pbase = (uintptr_t)pool_base;
-            const int do_ch = cfg_pgsp_children;
             futex_lock(&pgsp_rec_lock);
-            for (void *const *p = begin; p < end; p++) {
-                void *obj = *p;
-                if (!ptr_in_pool(obj, pbase, psz)) continue;
-                pgsp_record_ptr(obj, sid);
-                if (do_ch) {
-                    uintptr_t vt = *(const uintptr_t *)obj;
-                    int32_t delta = 0;
-                    uint32_t is_goocb = 0;
-                    cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb);
-                    if (is_goocb) {
-                        const uint8_t *cb = (const uint8_t *)obj - 512;
-                        if (ptr_in_pool(cb, pbase, psz)) {
-                            const uint8_t *red = *(const uint8_t *const *)(cb + 0xb8);
-                            if (ptr_in_pool(red, pbase, psz)) {
-                                pgsp_record_ptr(red, sid);
-                                const void *rsig = *(const void *const *)(red + 0x10);
-                                if (ptr_in_pool(rsig, pbase, psz)) pgsp_record_ptr(rsig, sid);
+            if (cfg_pgsp_hops > 0) {
+                for (void *const *p = begin; p < end; p++) {
+                    void *obj = *p;
+                    if (!ptr_in_pool(obj, pbase, psz)) continue;
+                    pgsp_enqueue_w0(obj, pbase, hw_bytes, sid, t);
+                }
+            } else {
+                const int do_ch = cfg_pgsp_children && fa_cbm.goocb_valid;
+                if (do_ch && !pgsp_cn_cal) {
+                    // Multi-sample CircuitNetwork child-offset auto-discovery (up to 32 distinct nets)
+                    uint8_t  *cn_objs[32];
+                    uint16_t  cn_aids[32];
+                    int cn_n = 0;
+                    uint32_t min_cn_ssz = UINT32_MAX;
+                    for (void *const *p = begin; p < end && cn_n < 32; p++) {
+                        void *obj = *p;
+                        if (!ptr_in_pool(obj, pbase, psz)) continue;
+                        uintptr_t vt = *(const uintptr_t *)obj;
+                        int32_t delta = 0;
+                        uint32_t is_goocb = 0;
+                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb);
+                        if (!is_goocb) continue;
+                        const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
+                        if (!ptr_in_pool(cb, pbase, psz)) continue;
+                        const void *nets[2] = {
+                            *(const void *const *)(cb + fa_cbm.goocb_red_off),
+                            *(const void *const *)(cb + fa_cbm.goocb_grn_off)
+                        };
+                        for (int ni = 0; ni < 2 && cn_n < 32; ni++) {
+                            if (!ptr_in_pool(nets[ni], pbase, hw_bytes)) continue;
+                            uint16_t raid = 0;
+                            uint8_t *rbase = NULL;
+                            uint32_t rssz = 0, rinner = 0;
+                            if (!fa_resolve_live_slot_info(nets[ni], pbase, hw_bytes, 0U,
+                                                           &raid, &rbase, &rssz, &rinner)) continue;
+                            int dup = 0;
+                            for (int d = 0; d < cn_n; d++) {
+                                if (cn_objs[d] == rbase) { dup = 1; break; }
                             }
-                            const uint8_t *grn = *(const uint8_t *const *)(cb + 0x140);
-                            if (ptr_in_pool(grn, pbase, psz)) {
-                                pgsp_record_ptr(grn, sid);
-                                const void *gsig = *(const void *const *)(grn + 0x10);
-                                if (ptr_in_pool(gsig, pbase, psz)) pgsp_record_ptr(gsig, sid);
+                            if (dup) continue;
+                            cn_objs[cn_n] = rbase;
+                            cn_aids[cn_n] = raid;
+                            if (rssz < min_cn_ssz) min_cn_ssz = rssz;
+                            cn_n++;
+                        }
+                    }
+                    if (cn_n >= 8 && min_cn_ssz >= 16U) {
+                        uint32_t slim = (min_cn_ssz < 64U) ? (min_cn_ssz & ~7U) : 64U;
+                        uintptr_t prev_c[32];
+                        uint32_t  prev_s[32];
+                        memset(prev_c, 0, sizeof(prev_c));
+                        memset(prev_s, 0, sizeof(prev_s));
+                        for (uint32_t off = 0U; off + 8U <= slim && pgsp_cn_noffs < 4U; off += 8U) {
+                            int vcnt = 0, dcnt = 0, vtail = 0;
+                            uintptr_t seen[32];
+                            for (int i = 0; i < cn_n; i++) {
+                                uintptr_t raw = *(const uintptr_t *)(cn_objs[i] + off);
+                                if ((raw & 7ULL) != 0ULL || (raw - pbase) >= hw_bytes) {
+                                    prev_c[i] = 0; prev_s[i] = 0; continue;
+                                }
+                                if (prev_c[i] != 0 && raw >= prev_c[i] &&
+                                    ((raw - prev_c[i]) < (uintptr_t)prev_s[i] ||
+                                     ((raw - prev_c[i]) == (uintptr_t)prev_s[i] &&
+                                      off + 16U <= slim &&
+                                      *(const uintptr_t *)(cn_objs[i] + off + 8U) == raw))) {
+                                    vtail++;
+                                    prev_c[i] = raw;
+                                    continue;
+                                }
+                                uint16_t taid = 0;
+                                uint8_t *tbase = NULL;
+                                uint32_t tssz = 0, tinner = 0;
+                                if (!fa_resolve_live_slot_info((const void *)raw, pbase, hw_bytes, 0U,
+                                                               &taid, &tbase, &tssz, &tinner) ||
+                                    taid == cn_aids[i] || tssz >= 4096U) {
+                                    prev_c[i] = 0; prev_s[i] = 0; continue;
+                                }
+                                prev_c[i] = raw;
+                                prev_s[i] = tssz;
+                                int dup = 0;
+                                for (int d = 0; d < dcnt; d++) {
+                                    if (seen[d] == (uintptr_t)tbase) { dup = 1; break; }
+                                }
+                                if (!dup && dcnt < 32) seen[dcnt++] = (uintptr_t)tbase;
+                                vcnt++;
+                            }
+                            if (vcnt >= 4 && dcnt * 4 >= vcnt && vtail * 2 < vcnt) {
+                                pgsp_cn_offs[pgsp_cn_noffs++] = (uint16_t)off;
+                            }
+                        }
+                        pgsp_cn_cal = 1U;
+                    }
+                }
+                for (void *const *p = begin; p < end; p++) {
+                    void *obj = *p;
+                    if (!fa_safe_mem(obj, 8ULL, pbase, hw_bytes)) continue;
+                    pgsp_record_ptr(obj, sid, 0U);
+                    if (do_ch) {
+                        uintptr_t vt = *(const uintptr_t *)obj;
+                        int32_t delta = 0;
+                        uint32_t is_goocb = 0;
+                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb);
+                        if (is_goocb) {
+                            const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
+                            size_t cb_need = (size_t)(fa_cbm.goocb_red_off > fa_cbm.goocb_grn_off ? fa_cbm.goocb_red_off : fa_cbm.goocb_grn_off) + 8ULL;
+                            if (fa_safe_mem(cb, cb_need, pbase, hw_bytes)) {
+                                const uint8_t *red = *(const uint8_t *const *)(cb + fa_cbm.goocb_red_off);
+                                if (fa_safe_mem(red, 8ULL, pbase, hw_bytes)) {
+                                    pgsp_record_ptr(red, sid, 1U);
+                                    for (uint8_t ci = 0; ci < pgsp_cn_noffs; ci++) {
+                                        if (!fa_safe_mem(red + pgsp_cn_offs[ci], 8ULL, pbase, hw_bytes)) continue;
+                                        const void *rsig = *(const void *const *)(red + pgsp_cn_offs[ci]);
+                                        if (fa_safe_mem(rsig, 8ULL, pbase, hw_bytes)) pgsp_record_ptr(rsig, sid, 1U);
+                                    }
+                                }
+                                const uint8_t *grn = *(const uint8_t *const *)(cb + fa_cbm.goocb_grn_off);
+                                if (fa_safe_mem(grn, 8ULL, pbase, hw_bytes)) {
+                                    pgsp_record_ptr(grn, sid, 1U);
+                                    for (uint8_t ci = 0; ci < pgsp_cn_noffs; ci++) {
+                                        if (!fa_safe_mem(grn + pgsp_cn_offs[ci], 8ULL, pbase, hw_bytes)) continue;
+                                        const void *gsig = *(const void *const *)(grn + pgsp_cn_offs[ci]);
+                                        if (fa_safe_mem(gsig, 8ULL, pbase, hw_bytes)) pgsp_record_ptr(gsig, sid, 1U);
+                                    }
+                                }
                             }
                         }
                     }
@@ -231,124 +672,122 @@ static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
     orig_cbm_update(cbm_ptr, worker_idx);
 }
 
-static void hook_tlm_record(void *tlm_ptr, uint32_t worker_idx) {
-    if (worker_idx == 0U) {
-        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
-            uint16_t sid = (uint16_t)(((t - (uint32_t)cfg_pgsp_start) / (uint32_t)cfg_pgsp_stride) + 1U);
-            uint8_t *tlm = (uint8_t *)tlm_ptr;
-            void *const *gb = *(void *const *const *)(tlm + 0x28);
-            void *const *ge = *(void *const *const *)(tlm + 0x30);
-            size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
-            uintptr_t pbase = (uintptr_t)pool_base;
-            const int do_ch = cfg_pgsp_children;
-            futex_lock(&pgsp_rec_lock);
-            // Pass 1: record primary active TransportLine list order
+static void pgsp_record_tlm_groups(void *const *gb, void *const *ge, uint32_t t) {
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
+    if (!gb || !ge || ge <= gb) return;
+    uint16_t sid = pgsp_sample_id_for_tick(t);
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    size_t hw_bytes = pgsp_hw_bytes();
+    uintptr_t pbase = (uintptr_t)pool_base;
+    const size_t sent_off = (size_t)fa_tlm.grp_sent_off;
+
+    futex_lock(&pgsp_rec_lock);
+    if (cfg_pgsp_hops > 0) {
+        for (void *const *gp = gb; gp < ge; gp++) {
+            uint8_t *grp = (uint8_t *)(*gp);
+            if (!ptr_in_pool(grp, pbase, psz)) continue;
+            uint8_t *sent = grp + sent_off;
+            void *node = *(void *const *)sent;
+            size_t steps = 0;
+            while (node && node != sent && steps < 4000000ULL) {
+                if (!ptr_in_pool(node, pbase, psz)) break;
+                pgsp_enqueue_w0(node, pbase, hw_bytes, sid, t);
+                node = *(void *const *)node;
+                steps++;
+            }
+        }
+    } else {
+        const int do_ch = cfg_pgsp_children;
+        // Pass 1: record primary active TransportLine list order
+        for (void *const *gp = gb; gp < ge; gp++) {
+            uint8_t *grp = (uint8_t *)(*gp);
+            if (!ptr_in_pool(grp, pbase, psz)) continue;
+            uint8_t *sent = grp + sent_off;
+            void *node = *(void *const *)sent;
+            if (do_ch && node && node != sent && pgsp_tlm_plan.state == 0U &&
+                ptr_in_pool(node, pbase, hw_bytes)) {
+                (void)fa_calibrate_list_plan(node, sent, 1, pbase, hw_bytes, &pgsp_tlm_plan);
+            }
+            size_t steps = 0;
+            while (node && node != sent && steps < 4000000ULL) {
+                if (!ptr_in_pool(node, pbase, psz)) break;
+                pgsp_record_ptr(node, sid, 0U);
+                node = *(void *const *)node;
+                steps++;
+            }
+        }
+        // Pass 2: record auto-discovered owned deque & neighbor/splitter pointers
+        if (do_ch && pgsp_tlm_plan.uniform && pgsp_tlm_plan.n_children > 0U) {
             for (void *const *gp = gb; gp < ge; gp++) {
                 uint8_t *grp = (uint8_t *)(*gp);
                 if (!ptr_in_pool(grp, pbase, psz)) continue;
-                uint8_t *sent = grp + 0x48;
+                uint8_t *sent = grp + sent_off;
                 void *node = *(void *const *)sent;
                 size_t steps = 0;
                 while (node && node != sent && steps < 4000000ULL) {
                     if (!ptr_in_pool(node, pbase, psz)) break;
-                    pgsp_record_ptr(node, sid);
+                    pgsp_record_plan_children(&pgsp_tlm_plan, node, sid, pbase, hw_bytes);
                     node = *(void *const *)node;
                     steps++;
                 }
             }
-            // Pass 2: record owned CompactDeque, splitters, and passive neighbor lines
-            if (do_ch) {
-                for (void *const *gp = gb; gp < ge; gp++) {
-                    uint8_t *grp = (uint8_t *)(*gp);
-                    if (!ptr_in_pool(grp, pbase, psz)) continue;
-                    uint8_t *sent = grp + 0x48;
-                    void *node = *(void *const *)sent;
-                    size_t steps = 0;
-                    while (node && node != sent && steps < 4000000ULL) {
-                        if (!ptr_in_pool(node, pbase, psz)) break;
-                        const uint8_t *line = (const uint8_t *)node - 0x18;
-                        if (ptr_in_pool(line, pbase, psz)) {
-                            const void *deq  = *(const void *const *)(line + 0x50);
-                            const void *outl = *(const void *const *)(line + 0x68);
-                            const void *inl  = *(const void *const *)(line + 0x70);
-                            const void *ospl = *(const void *const *)(line + 0x88);
-                            const void *ispl = *(const void *const *)(line + 0x90);
-                            if (ptr_in_pool(deq,  pbase, psz)) pgsp_record_ptr(deq,  sid);
-                            if (ptr_in_pool(outl, pbase, psz)) pgsp_record_ptr(outl, sid);
-                            if (ptr_in_pool(inl,  pbase, psz)) pgsp_record_ptr(inl,  sid);
-                            if (ptr_in_pool(ospl, pbase, psz)) pgsp_record_ptr(ospl, sid);
-                            if (ptr_in_pool(ispl, pbase, psz)) pgsp_record_ptr(ispl, sid);
-                        }
-                        node = *(void *const *)node;
-                        steps++;
-                    }
-                }
-            }
-            futex_unlock(&pgsp_rec_lock);
         }
     }
-    orig_tlm_update(tlm_ptr, worker_idx);
+    futex_unlock(&pgsp_rec_lock);
 }
 
-static int install_trampoline_17(uintptr_t target_addr, const uint8_t expected[17],
-                                 void *hook_fn, void **out_orig) {
-    uint8_t *target = (uint8_t *)target_addr;
-    if (memcmp(target, expected, 17) != 0) return 0;
-    if (!pgsp_tramp_page) {
-        void *tp = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (tp == MAP_FAILED) return 0;
-        pgsp_tramp_page = (uint8_t *)tp;
-        pgsp_tramp_off = 0;
+static void hook_tlm_record_2x(void *tlm_ptr, uint32_t worker_idx) {
+    if (worker_idx == 0U) {
+        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+        uint8_t *tlm = (uint8_t *)tlm_ptr;
+        void *const *gb = *(void *const *const *)(tlm + fa_tlm.groups_begin_off);
+        void *const *ge = *(void *const *const *)(tlm + fa_tlm.groups_end_off);
+        pgsp_record_tlm_groups(gb, ge, t);
     }
-    if (pgsp_tramp_off + 64U > 4096U) return 0;
-    uint8_t *tr = pgsp_tramp_page + pgsp_tramp_off;
-    pgsp_tramp_off += 64U;
+    ((pgsp_mgr_update_fn)orig_tlm_raw)(tlm_ptr, worker_idx);
+}
 
-    memcpy(tr, target, 17);
-    uint8_t back[14] = {0xff, 0x25, 0, 0, 0, 0};
-    uintptr_t cont = target_addr + 17ULL;
-    memcpy(back + 6, &cont, 8);
-    memcpy(tr + 17, back, 14);
-    __builtin___clear_cache((char *)tr, (char *)(tr + 31));
-
-    uintptr_t pg = target_addr & ~4095ULL;
-    size_t mlen = ((target_addr + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    uint8_t stub[14] = {0xff, 0x25, 0, 0, 0, 0};
-    uintptr_t dst = (uintptr_t)hook_fn;
-    memcpy(stub + 6, &dst, 8);
-    memcpy(target, stub, 14);
-    __builtin___clear_cache((char *)target, (char *)(target + 14));
-    mprotect((void *)pg, mlen, PROT_READ | PROT_EXEC);
-    *out_orig = (void *)tr;
-    return 1;
+static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
+    uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
+    pgsp_maybe_snapshot(t);
+    uint8_t *tlm = (uint8_t *)tlm_ptr;
+    uint8_t *st = *(uint8_t **)(tlm + fa_tlm.state_ptr_off);
+    if (st) {
+        void *const *gb = *(void *const *const *)(st + fa_tlm.groups_begin_off);
+        void *const *ge = *(void *const *const *)(st + fa_tlm.groups_end_off);
+        pgsp_record_tlm_groups(gb, ge, t);
+    }
+    ((pgsp_tlm_11_fn)orig_tlm_raw)(tlm_ptr, map_tick, tp);
 }
 
 static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
-    if (strcmp(exe_build_id, "8e96f86fca72e243949cba5b637b309aee0c84dd") != 0) return;
 
-    static const uint8_t exp_eol[17] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
-        0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28
-    };
-    static const uint8_t exp_mgr[17] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
-        0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18
-    };
-    int ok_eol = install_trampoline_17(exe_load_bias + 0x292ea30ULL, exp_eol,
-                                       (void *)&hook_eol_update, (void **)&orig_eol_update);
-    int ok_cbm = install_trampoline_17(exe_load_bias + 0x26a5aa0ULL, exp_mgr,
-                                       (void *)&hook_cbm_record, (void **)&orig_cbm_update);
-    int ok_tlm = install_trampoline_17(exe_load_bias + 0x26a7b00ULL, exp_mgr,
-                                       (void *)&hook_tlm_record, (void **)&orig_tlm_update);
+    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0;
+    if (fa_eol.valid) {
+        void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
+        ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
+    }
+    if (fa_cbm.valid) {
+        ok_cbm = install_trampoline_auto(fa_cbm.addr, fa_cbm.func_len,
+                                         (void *)&hook_cbm_record, (void **)&orig_cbm_update);
+        if (ok_cbm) pgsp_has_tick_hook = 1;
+    }
+    if (fa_tlm.valid) {
+        if (fa_tlm.is_v11) {
+            ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
+                                             (void *)&hook_tlm_record_11, &orig_tlm_raw);
+            if (ok_tlm) pgsp_has_tick_hook = 1;
+        } else {
+            ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
+                                             (void *)&hook_tlm_record_2x, &orig_tlm_raw);
+        }
+    }
     if (cfg_stats) {
         char msg[128];
-        int n = snprintf(msg, sizeof(msg), "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d\n",
-                         ok_eol, ok_cbm, ok_tlm);
-        if (n > 0) fa_write_stderr(msg, (size_t)n);
+        int n = snprintf(msg, sizeof(msg), "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d hops=%d\n",
+                         ok_eol, ok_cbm, ok_tlm, cfg_pgsp_hops);
+        fa_write_stderr_sn(msg, sizeof(msg), n);
     }
 }
 
@@ -363,16 +802,56 @@ static int write_all(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+static inline int pgsp_arena_should_emit(uint16_t a, uint32_t rcnt, uint32_t snap, uint32_t hcnt) {
+    if (!(rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && pgsp_hit_cnt[a] &&
+          pgsp_min_wave[a] && arena_sym_start[a] != 0)) {
+        return 0;
+    }
+    // Wave-0 primary arenas (EntityOrderList, ControlBehaviorManager, TransportLineManager)
+    // are ALWAYS emitted — even low active % on huge maps (e.g. TransportLine at 1.9% of 517 MiB)
+    // gives the largest PGSP compaction speedup.
+    if (pgsp_has_w0[a]) return 1;
+    // Wave-1+ child-only arenas: require real hotness and filter out giant sparse passive targets
+    // so cold slabs never evict hot arenas from 1 GiB HugeTLB pages.
+    if (hcnt < 64U) return 0;
+    uint64_t ram = (uint64_t)snap * (uint64_t)arenas[a].slot_size;
+    if (ram > (100ULL << 20) && (uint64_t)rcnt * 20ULL < (uint64_t)snap && hcnt < 2048U) return 0;
+    if (ram > (10ULL << 20) && (uint64_t)rcnt * 50ULL < (uint64_t)snap && hcnt < 1024U) return 0;
+    return 1;
+}
+
 // Caller holds pgsp_rec_lock
 static void pgsp_write_profile_locked(void) {
+    if (cfg_pgsp_hops > 0 && pgsp_w0_len > 0U) {
+        pgsp_flush_bfs();
+    }
     uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
 
     uint32_t nent = 0;
+    uint64_t est_off = sizeof(PgspFileHeader);
+    uint8_t emit_mask[MAX_ARENAS];
+    memset(emit_mask, 0, na);
     for (uint16_t a = 0; a < na; a++) {
         uint32_t rcnt = pgsp_rank_next[a];
         uint32_t snap = pgsp_rec_snap_ord[a];
-        if (rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && arena_sym_start[a] != 0) {
-            nent++;
+        uint32_t hcnt = 0;
+        if (rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && pgsp_hit_cnt[a] &&
+            pgsp_min_wave[a] && arena_sym_start[a] != 0) {
+            uint16_t hot_thresh = (pgsp_max_hits[a] >= 2U) ? (uint16_t)(pgsp_max_hits[a] >> 1) : 1U;
+            const uint32_t *rm = pgsp_rank_map[a];
+            const uint16_t *hc = pgsp_hit_cnt[a];
+            for (uint32_t ord = 0; ord < snap; ord++) {
+                if (rm[ord] != 0xFFFFFFFFU && hc[ord] >= hot_thresh) hcnt++;
+            }
+        }
+        pgsp_cached_hot[a] = hcnt;
+        if (pgsp_arena_should_emit(a, rcnt, snap, hcnt)) {
+            uint64_t need = sizeof(PgspArenaEntry) + (uint64_t)snap * sizeof(uint32_t);
+            if (est_off + need <= (uint64_t)UINT32_MAX) {
+                est_off += need;
+                emit_mask[a] = 1U;
+                nent++;
+            }
         }
     }
 
@@ -406,41 +885,36 @@ static void pgsp_write_profile_locked(void) {
         }
     }
 
-    uint32_t cur_off = (uint32_t)(sizeof(PgspFileHeader) + entries_bytes);
+    uint64_t cur_off = (uint64_t)(sizeof(PgspFileHeader) + entries_bytes);
     uint32_t ei = 0;
     unsigned long long tot_hot = 0, tot_ranked = 0, tot_ords = 0;
     for (uint16_t a = 0; a < na; a++) {
+        if (!emit_mask[a]) continue;
         uint32_t rcnt = pgsp_rank_next[a];
         uint32_t snap = pgsp_rec_snap_ord[a];
-        if (!(rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && pgsp_hit_cnt[a] && arena_sym_start[a] != 0)) continue;
-        uint16_t hot_thresh = (pgsp_max_hits[a] >= 2U) ? (uint16_t)(pgsp_max_hits[a] >> 1) : 1U;
-        uint32_t hcnt = 0;
-        const uint32_t *rm = pgsp_rank_map[a];
-        const uint16_t *hc = pgsp_hit_cnt[a];
-        for (uint32_t ord = 0; ord < snap; ord++) {
-            if (rm[ord] != 0xFFFFFFFFU && hc[ord] >= hot_thresh) hcnt++;
-        }
+        uint32_t hcnt = pgsp_cached_hot[a];
         ents[ei].sym_start  = arena_sym_start[a];
         ents[ei].slot_size  = arenas[a].slot_size;
         ents[ei].total_ord  = snap;
         ents[ei].hot_cnt    = hcnt;
         ents[ei].ranked_cnt = rcnt;
-        ents[ei].data_off   = cur_off;
-        cur_off += snap * (uint32_t)sizeof(uint32_t);
+        ents[ei].data_off   = (uint32_t)cur_off;
+        cur_off += (uint64_t)snap * sizeof(uint32_t);
         tot_hot    += hcnt;
         tot_ranked += rcnt;
         tot_ords   += snap;
         ei++;
     }
 
+    uint8_t max_wave = (cfg_pgsp_hops > 0) ? (uint8_t)cfg_pgsp_hops : 1U;
     int write_err = 0;
     if (write_all(fd, &hdr, sizeof(hdr)) != 0) write_err = 1;
     if (!write_err && nent > 0) {
         if (write_all(fd, ents, entries_bytes) != 0) write_err = 1;
         for (uint16_t a = 0; !write_err && a < na; a++) {
+            if (!emit_mask[a]) continue;
             uint32_t rcnt = pgsp_rank_next[a];
             uint32_t snap = pgsp_rec_snap_ord[a];
-            if (!(rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && pgsp_hit_cnt[a] && arena_sym_start[a] != 0)) continue;
             uint16_t hot_thresh = (pgsp_max_hits[a] >= 2U) ? (uint16_t)(pgsp_max_hits[a] >> 1) : 1U;
             size_t tbytes = (size_t)snap * sizeof(uint32_t);
             size_t rbytes = (size_t)rcnt * sizeof(uint32_t);
@@ -453,18 +927,25 @@ static void pgsp_write_profile_locked(void) {
             } else {
                 const uint32_t *rm = pgsp_rank_map[a];
                 const uint16_t *hc = pgsp_hit_cnt[a];
+                const uint8_t  *mw = pgsp_min_wave[a];
                 for (uint32_t ord = 0; ord < snap; ord++) {
                     uint32_t r = rm[ord];
                     if (r != 0xFFFFFFFFU && r < rcnt) r2o[r] = ord;
                 }
                 uint32_t slot = 0;
-                for (uint32_t r = 0; r < rcnt; r++) {
-                    uint32_t ord = r2o[r];
-                    if (hc[ord] >= hot_thresh) tmap[ord] = slot++;
+                for (uint8_t w = 0; w <= max_wave; w++) {
+                    for (uint32_t r = 0; r < rcnt; r++) {
+                        uint32_t ord = r2o[r];
+                        if (mw[ord] == w && hc[ord] >= hot_thresh) tmap[ord] = slot++;
+                    }
+                    for (uint32_t r = 0; r < rcnt; r++) {
+                        uint32_t ord = r2o[r];
+                        if (mw[ord] == w && hc[ord] < hot_thresh) tmap[ord] = slot++;
+                    }
                 }
                 for (uint32_t r = 0; r < rcnt; r++) {
                     uint32_t ord = r2o[r];
-                    if (hc[ord] < hot_thresh) tmap[ord] = slot++;
+                    if (mw[ord] > max_wave) tmap[ord] = slot++;
                 }
                 for (uint32_t ord = 0; ord < snap; ord++) {
                     if (rm[ord] == 0xFFFFFFFFU) tmap[ord] = slot++;
@@ -486,19 +967,20 @@ static void pgsp_write_profile_locked(void) {
         return;
     }
 
-    char msg[320];
+    char msg[384];
     int n = snprintf(msg, sizeof(msg),
-        "[FA PGSP] recorded %u arenas (ticks %d..%d stride %d ch=%d), %llu hot / %llu active / %llu total objects -> %s\n",
+        "[FA PGSP] recorded %u arenas (ticks %d..%d stride %d ch=%d hops=%d hub=%d inner=%d scan=%d hub_skips=%llu waves=%llu), %llu hot / %llu active / %llu total objects -> %s\n",
         nent, cfg_pgsp_start, cfg_pgsp_end, cfg_pgsp_stride, cfg_pgsp_children,
+        cfg_pgsp_hops, cfg_pgsp_hub_cap, cfg_pgsp_inner_max, cfg_pgsp_scan_max,
+        pgsp_bfs_hub_skips, pgsp_bfs_waves_run,
         tot_hot, tot_ranked, tot_ords, cfg_pgsp_record);
-    if (n > 0) fa_write_stderr(msg, (size_t)n);
+    fa_write_stderr_sn(msg, sizeof(msg), n);
 }
 
 static void pgsp_write_profile(void) {
-    if (!pgsp_rec_active || !cfg_pgsp_record) return;
+    if (!__atomic_exchange_n(&pgsp_rec_active, 0, __ATOMIC_ACQ_REL) || !cfg_pgsp_record) return;
     futex_lock(&pgsp_rec_lock);
     pgsp_write_profile_locked();
-    __atomic_store_n(&pgsp_rec_active, 0, __ATOMIC_RELEASE);
     pgsp_flush_retired_sord();
     futex_unlock(&pgsp_rec_lock);
 }
@@ -541,21 +1023,22 @@ static uint32_t pgsp_replay_mint(Arena *a, uint16_t aid, PgspReplay *rs, uint32_
     uint32_t rem_b  = nslots & 63U;
     uint32_t nwords = full_w + (rem_b ? 1U : 0U);
     PageMeta *pm = &page_metas[pidx];
-    uint64_t bm_cap = pm->bm ? pm->bm[-1] : 0ULL;
-    if (!pm->bm || bm_cap < nwords) {
-        uint64_t *old_raw = pm->bm ? (pm->bm - 1) : NULL;
-        size_t bm_got = 0;
-        uint64_t *raw = (uint64_t *)meta_alloc((size_t)(nwords + 1U) * sizeof(uint64_t), &bm_got);
-        if (!raw) {
+    uint64_t *cur_bm = pm->bm;
+    uint64_t bm_cap = cur_bm ? cur_bm[-1] : 0ULL;
+    if (!cur_bm || bm_cap < nwords) {
+        uint64_t *new_bm = bm_alloc_words(nwords);
+        if (!new_bm) {
             pool_free_pages(pidx, spages);
             return PGSP_NO_SLAB;
         }
-        raw[0] = (bm_got / sizeof(uint64_t)) - 1ULL;
-        pm->bm = raw + 1;
-        if (old_raw) meta_free(old_raw, (size_t)(bm_cap + 1ULL) * sizeof(uint64_t));
+        for (uint32_t w = 0; w < full_w; w++) new_bm[w] = ~0ULL;
+        if (rem_b) new_bm[full_w] = (1ULL << rem_b) - 1ULL;
+        __atomic_store_n(&pm->bm, new_bm, __ATOMIC_RELEASE);
+        if (cur_bm) bm_retire(cur_bm);
+    } else {
+        for (uint32_t w = 0; w < full_w; w++) cur_bm[w] = ~0ULL;
+        if (rem_b) cur_bm[full_w] = (1ULL << rem_b) - 1ULL;
     }
-    for (uint32_t w = 0; w < full_w; w++) pm->bm[w] = ~0ULL;
-    if (rem_b) pm->bm[full_w] = (1ULL << rem_b) - 1ULL;
 
     uint16_t bias = 0;
     if (!a->no_color && cfg_slack_col && rs->tail_slack >= 64U) {
@@ -665,27 +1148,30 @@ static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
     if (nslots == 0U) return;
     size_t tail_slack = slab_bytes - (size_t)nslots * a->slot_size;
 
-    uint32_t nslabs = (ent->total_ord + nslots - 1U) / nslots;
-    if (nslabs == 0U || nslabs > 2048U) return;
+    uint64_t nslabs64 = ((uint64_t)ent->total_ord + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
+    if (nslabs64 == 0ULL || nslabs64 > 2048ULL) return;
+    uint32_t nslabs = (uint32_t)nslabs64;
 
     const uint32_t *tslots = (const uint32_t *)(pgsp_file_base + ent->data_off);
     uint64_t max_slots = (uint64_t)nslabs * (uint64_t)nslots;
-    size_t seen_bytes = (size_t)((max_slots + 63U) >> 6) * sizeof(uint64_t);
-    uint64_t *seen = (uint64_t *)mmap(NULL, seen_bytes, PROT_READ | PROT_WRITE,
-                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (seen == MAP_FAILED) return;
-    int bad = 0;
+    size_t seen_bytes = (size_t)((max_slots + 63ULL) >> 6) * sizeof(uint64_t);
+    uint64_t *seen_bm = (uint64_t *)mmap(NULL, seen_bytes, PROT_READ | PROT_WRITE,
+                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (seen_bm == MAP_FAILED) return;
     for (uint32_t i = 0; i < ent->total_ord; i++) {
-        uint32_t t = tslots[i];
-        uint64_t bit = 1ULL << (t & 63U);
-        if ((uint64_t)t >= max_slots || (seen[t >> 6] & bit)) {
-            bad = 1;
-            break;
+        uint64_t ts = (uint64_t)tslots[i];
+        if (ts >= max_slots) {
+            munmap(seen_bm, seen_bytes);
+            return;
         }
-        seen[t >> 6] |= bit;
+        uint64_t mask = 1ULL << (ts & 63ULL);
+        if ((seen_bm[ts >> 6] & mask) != 0ULL) {
+            munmap(seen_bm, seen_bytes);
+            return;
+        }
+        seen_bm[ts >> 6] |= mask;
     }
-    munmap(seen, seen_bytes);
-    if (bad) return;
+    munmap(seen_bm, seen_bytes);
 
     uint32_t map_bits = 1U;
     while ((1U << map_bits) < nslabs * 2U) map_bits++;
@@ -711,11 +1197,11 @@ static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
     rs->slots_per_slab = nslots;
     rs->total_ord      = ent->total_ord;
     rs->cur_ord        = 0;
-    rs->hot_slabs      = (ent->ranked_cnt + nslots - 1U) / nslots;
+    uint64_t hot_slabs64 = ((uint64_t)ent->ranked_cnt + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
+    rs->hot_slabs      = (hot_slabs64 > (uint64_t)nslabs) ? nslabs : (uint32_t)hot_slabs64;
     rs->tail_slack     = (uint32_t)tail_slack;
     a->slabs_minted    = 5U;
     arena_pgsp[aid]    = rs;
     __atomic_store_n(&arena_pgsp_active[aid], 1U, __ATOMIC_RELEASE);
     __atomic_fetch_add(&pgsp_replay_matched, 1U, __ATOMIC_RELAXED);
 }
-

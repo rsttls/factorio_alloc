@@ -28,6 +28,7 @@
 #define KIND_LARGE_TAIL   4
 
 #define FA_MAX_EOL_LISTS  256
+#define FA_MAX_CHILDREN   6
 
 typedef struct {
     uintptr_t addr;
@@ -67,6 +68,26 @@ typedef struct {
     int       is_v11;
     int       valid;
 } FaTlmInfo;
+
+typedef struct {
+    uint16_t off;
+    uint16_t sub_off;
+    uint8_t  lines;
+    uint8_t  tail_line;
+    uint8_t  has_sub;
+    uint8_t  sub_lines;
+} FaChildSpec;
+
+typedef struct {
+    uint16_t    node_off;
+    uint16_t    body_bytes;
+    uint16_t    primary_aid;
+    uint8_t     uniform;
+    uint8_t     n_children;
+    uint8_t     state;      // 0=uncalibrated, 1=initial, 2=locked
+    uint8_t     runs_seen;
+    FaChildSpec ch[FA_MAX_CHILDREN];
+} FaListPlan;
 
 static FaEolInfo fa_eol;
 static FaCbmInfo fa_cbm;
@@ -321,6 +342,10 @@ static int             cfg_pgsp_end       = 1050;
 static int             cfg_pgsp_stride    = 10;
 static int             cfg_pgsp_children  = 1;
 static int             cfg_pgsp_cold_tier = 0;
+static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 1..6=generic BFS N-hop scanner
+static int             cfg_pgsp_hub_cap   = 32;    // max per-sample fan-in before skipping BFS expansion
+static int             cfg_pgsp_inner_max = 0;     // max inner-object offset accepted by BFS slot resolver
+static int             cfg_pgsp_scan_max  = 4096;  // max slot body size (bytes) scanned by BFS
 static int             cfg_eol_opt        = 0;
 static int             cfg_eol_mask       = 0;  // 0 = curated default bitmask; else explicit bitmask (bits 0..5)
 static int             eol_detour_count   = 0;
@@ -346,6 +371,10 @@ static uint16_t       *pgsp_hit_cnt[MAX_ARENAS];
 static uint16_t       *pgsp_last_sample[MAX_ARENAS];
 static uint16_t        pgsp_max_hits[MAX_ARENAS];
 static uint32_t        pgsp_rank_next[MAX_ARENAS];
+static uint8_t        *pgsp_min_wave[MAX_ARENAS];
+static uint16_t       *pgsp_fanin[MAX_ARENAS];
+static uint16_t       *pgsp_fanin_sid[MAX_ARENAS];
+static uint16_t       *pgsp_bfs_seen_sid[MAX_ARENAS];
 static int             pgsp_rec_lock;
 static uint32_t        pgsp_tick;
 static int             pgsp_snapped;
@@ -362,6 +391,8 @@ static uint32_t              pgsp_replay_done;
 
 static uint8_t        *pgsp_tramp_page;
 static size_t          pgsp_tramp_off;
+static uint8_t        *fa_tramp_page;
+static size_t          fa_tramp_off;
 
 static OsAllocEntry  *os_table;
 static uint32_t       os_cap;
@@ -597,10 +628,20 @@ static void *mmap_2m_aligned(size_t size, int use_thp) {
 
 // Forward declarations for cross-module static functions
 static size_t  fa_decode_prologue_len(const uint8_t *code, size_t max_len);
+static int     install_trampoline_auto(uintptr_t target_addr, size_t func_len,
+                                       void *hook_fn, void **out_orig);
 static int     install_detour_replace(uintptr_t target_addr, size_t func_len,
                                       void *hook_fn);
 static void    fa_factorio_discover(void);
 static void    fa_discover_format_stats(char *buf, size_t cap);
+static int     fa_calibrate_list_plan(const void *head, const void *sent,
+                                      int allow_same_arena_zero_off,
+                                      uintptr_t pbase, size_t hw_bytes,
+                                      FaListPlan *plan);
+static int     fa_resolve_live_slot_info(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                         uint32_t max_inner_off,
+                                         uint16_t *out_aid, uint8_t **out_base,
+                                         uint32_t *out_ssz, uint32_t *out_inner);
 static void    arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageMeta *pm);
 static int32_t pool_alloc_pages_from(uint32_t min_page, uint32_t npages, int *is_fresh);
 static void    pool_free_pages(uint32_t start_page, uint32_t npages);

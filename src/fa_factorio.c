@@ -480,6 +480,54 @@ static int fa_prologue_has_internal_target(const uint8_t *code, size_t n, size_t
     return 0;
 }
 
+static int install_trampoline_auto(uintptr_t target_addr, size_t func_len,
+                                   void *hook_fn, void **out_orig) {
+    if (!target_addr || !hook_fn || !out_orig) return 0;
+    size_t max_p = (func_len > 0 && func_len < 64U) ? func_len : 64U;
+    uint8_t *target = (uint8_t *)target_addr;
+    size_t n = fa_decode_prologue_len(target, max_p);
+    if (n < 14U || n > 32U) return 0;
+    if (fa_prologue_has_internal_target(target, n, func_len)) return 0;
+
+    if (!fa_tramp_page) {
+        void *tp = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (tp == MAP_FAILED) return 0;
+        fa_tramp_page = (uint8_t *)tp;
+        fa_tramp_off = 0;
+    }
+    if (fa_tramp_off + 64U > 4096U) return 0;
+    if (fa_tramp_off > 0U &&
+        mprotect(fa_tramp_page, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        return 0;
+    }
+    uint8_t *tr = fa_tramp_page + fa_tramp_off;
+
+    memcpy(tr, target, n);
+    uint8_t back[14] = {0xff, 0x25, 0, 0, 0, 0};
+    uintptr_t cont = target_addr + n;
+    memcpy(back + 6, &cont, 8);
+    memcpy(tr + n, back, 14);
+    __builtin___clear_cache((char *)tr, (char *)(tr + n + 14U));
+    if (mprotect(fa_tramp_page, 4096, PROT_READ | PROT_EXEC) != 0) return 0;
+
+    uintptr_t pg = target_addr & ~4095ULL;
+    size_t mlen = ((target_addr + n) > pg + 4096ULL) ? 8192ULL : 4096ULL;
+    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    *out_orig = (void *)tr;
+    fa_tramp_off += 64U;
+    uint8_t stub[32];
+    stub[0] = 0xff; stub[1] = 0x25;
+    stub[2] = 0; stub[3] = 0; stub[4] = 0; stub[5] = 0;
+    uintptr_t dst = (uintptr_t)hook_fn;
+    memcpy(stub + 6, &dst, 8);
+    for (size_t i = 14U; i < n; i++) stub[i] = 0x90;
+    memcpy(target, stub, n);
+    __builtin___clear_cache((char *)target, (char *)(target + n));
+    (void)mprotect((void *)pg, mlen, PROT_READ | PROT_EXEC);
+    return 1;
+}
+
 static int install_detour_replace(uintptr_t target_addr, size_t func_len, void *hook_fn) {
     if (!target_addr || !hook_fn) return 0;
     size_t max_p = (func_len > 0 && func_len < 64U) ? func_len : 64U;
@@ -838,10 +886,15 @@ static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out
             continue;
         }
         if (saw_xadd) {
+            int tracked = 0;
             // mov disp(%rdi), %rX
             if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-                ins.mem_base == 7 && ins.has_disp && ins.disp >= 0 && ins.disp < 512) {
-                reg_off[ins.reg] = ins.disp;
+                !ins.is_rip_rel && ins.mem_base == 7) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0 && disp < 512) {
+                    reg_off[ins.reg] = disp;
+                    tracked = 1;
+                }
             }
             // sub %rB, %rE (followed by sar $3, %rE)
             if (!got_groups && ins.op_class == 1 && ins.op == 0x29 && ins.mod == 3 && (ins.rex & 8U)) {
@@ -863,14 +916,25 @@ static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out
                 ins.mod == 0 && (ins.rex & 8U) && ins.has_sib && ins.sib_scale == 8U &&
                 ins.sib_base == (uint8_t)beg_reg) {
                 grp_reg = ins.reg;
+                tracked = 1;
             }
             // lea disp(%rGrp), %rSent
             if (grp_reg >= 0 && !got_sent && ins.op_class == 1 && ins.op == 0x8d &&
-                ins.mod != 3 && (ins.rex & 8U) && ins.mem_base == grp_reg &&
-                ins.has_disp && ins.disp >= 0x10 && ins.disp <= 0x100) {
-                out->grp_sent_off = (uint32_t)ins.disp;
-                got_sent = 1;
-                break;
+                ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0x10 && disp <= 0x100) {
+                    out->grp_sent_off = (uint32_t)disp;
+                    got_sent = 1;
+                    break;
+                }
+            }
+            if (!tracked) {
+                int w = x86_written_gpr(&ins);
+                if (w >= 0 && w < 16) {
+                    reg_off[w] = -1;
+                    if (w == beg_reg) beg_reg = -1;
+                    if (w == grp_reg) grp_reg = -1;
+                }
             }
         }
         pos += ins.len;
@@ -904,21 +968,26 @@ static int fa_decode_tlm_11_code(const uint8_t *tlm_code, size_t tlm_len,
             pos++;
             continue;
         }
+        int tracked = 0;
         if (ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 && (ins.rex & 8U) &&
             ins.reg == 7 && ins.rm < 16U) {
             state_reg_mask |= (1 << ins.rm);
+            tracked = 1;
         }
         // Track mov (%rState), %rPtr (e.g. mov (%r14), %rax)
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod == 0 && (ins.rex & 8U) &&
-            ins.mem_base >= 0 && ((state_reg_mask >> ins.mem_base) & 1) && !ins.has_sib) {
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((state_reg_mask >> ins.mem_base) & 1) && !ins.has_sib) {
             state_reg_mask |= (1 << ins.reg);
             pos += ins.len;
             continue;
         }
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-            ins.mem_base >= 0 && ((state_reg_mask >> ins.mem_base) & 1) &&
-            ins.has_disp && ins.disp >= 0 && ins.disp < 256) {
-            reg_off[ins.reg] = ins.disp;
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((state_reg_mask >> ins.mem_base) & 1)) {
+            int32_t disp = ins.has_disp ? ins.disp : 0;
+            if (disp >= 0 && disp < 256) {
+                reg_off[ins.reg] = disp;
+                tracked = 1;
+            }
         }
         // mov (%rBeg, %rIdx, 8), %rGrp
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod == 0 && (ins.rex & 8U) &&
@@ -928,13 +997,24 @@ static int fa_decode_tlm_11_code(const uint8_t *tlm_code, size_t tlm_len,
             out->groups_begin_off = (uint32_t)reg_off[beg_reg];
             out->groups_end_off   = (uint32_t)reg_off[beg_reg] + 8U;
             got_groups = 1;
+            tracked = 1;
         }
         if (grp_reg >= 0 && !got_sent && ins.op_class == 1 && ins.op == 0x8d &&
-            ins.mod != 3 && (ins.rex & 8U) && ins.mem_base == grp_reg &&
-            ins.has_disp && ins.disp >= 0x10 && ins.disp <= 0x100) {
-            out->grp_sent_off = (uint32_t)ins.disp;
-            got_sent = 1;
-            break;
+            ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg) {
+            int32_t disp = ins.has_disp ? ins.disp : 0;
+            if (disp >= 0x10 && disp <= 0x100) {
+                out->grp_sent_off = (uint32_t)disp;
+                got_sent = 1;
+                break;
+            }
+        }
+        if (!tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                state_reg_mask &= ~(1 << w);
+                reg_off[w] = -1;
+                if (w == grp_reg) grp_reg = -1;
+            }
         }
         pos += ins.len;
     }
@@ -954,29 +1034,45 @@ static int fa_decode_tlm_11_code(const uint8_t *tlm_code, size_t tlm_len,
             pos++;
             continue;
         }
+        int tracked = 0;
         if (pos < 32U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 && (ins.rex & 8U) &&
             ins.reg == 7 && ins.rm < 16U) {
             tlm_mask |= (1U << ins.rm);
+            tracked = 1;
         }
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-            ins.mem_base >= 0 && ((tlm_mask >> ins.mem_base) & 1U) &&
-            ins.has_disp && ins.disp >= 0x10 && ins.disp < 256) {
-            tlm_off[ins.reg] = ins.disp;
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((tlm_mask >> ins.mem_base) & 1U)) {
+            int32_t disp = ins.has_disp ? ins.disp : 0;
+            if (disp >= 0x10 && disp < 256) {
+                tlm_off[ins.reg] = disp;
+                tracked = 1;
+            }
         }
         // mov end_off(%rState), %rY followed by sub beg_off(%rState), %rY
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-            ins.mem_base >= 0 && tlm_off[ins.mem_base] >= 0 &&
-            ins.has_disp && (uint32_t)ins.disp == out->groups_end_off) {
-            int rState = ins.mem_base;
-            int rY = ins.reg;
-            X86Insn nxt;
-            if (x86_decode_insn(tlm_code + pos + ins.len, scan_tlm - (pos + ins.len), &nxt) &&
-                nxt.op_class == 1 && nxt.op == 0x2b && nxt.mod != 3 && (nxt.rex & 8U) &&
-                nxt.reg == rY && nxt.mem_base == rState && nxt.has_disp &&
-                (uint32_t)nxt.disp == out->groups_begin_off) {
-                out->state_ptr_off = (uint32_t)tlm_off[rState];
-                got_state_ptr = 1;
-                break;
+            !ins.is_rip_rel && ins.mem_base >= 0 && tlm_off[ins.mem_base] >= 0) {
+            int32_t disp = ins.has_disp ? ins.disp : 0;
+            if (disp >= 0 && (uint32_t)disp == out->groups_end_off) {
+                int rState = ins.mem_base;
+                int rY = ins.reg;
+                X86Insn nxt;
+                if (x86_decode_insn(tlm_code + pos + ins.len, scan_tlm - (pos + ins.len), &nxt) &&
+                    nxt.op_class == 1 && nxt.op == 0x2b && nxt.mod != 3 && (nxt.rex & 8U) &&
+                    !nxt.is_rip_rel && nxt.reg == rY && nxt.mem_base == rState) {
+                    int32_t ndisp = nxt.has_disp ? nxt.disp : 0;
+                    if (ndisp >= 0 && (uint32_t)ndisp == out->groups_begin_off) {
+                        out->state_ptr_off = (uint32_t)tlm_off[rState];
+                        got_state_ptr = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                tlm_mask &= ~(1U << w);
+                tlm_off[w] = -1;
             }
         }
         pos += ins.len;
@@ -1134,3 +1230,346 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     }
 }
 
+// ============================================================================
+// Shared Struct-Offset-Free Object-Graph Auto-Calibrator
+// ============================================================================
+
+static int fa_resolve_live_slot_info(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                     uint32_t max_inner_off,
+                                     uint16_t *out_aid, uint8_t **out_base,
+                                     uint32_t *out_ssz, uint32_t *out_inner) {
+    if (!p || (((uintptr_t)p & 7ULL) != 0ULL)) return 0;
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes) return 0;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    if (pidx >= pool_total_pages) return 0;
+    uint8_t pkind = __atomic_load_n(&page_metas[pidx].kind, __ATOMIC_ACQUIRE);
+    if (pkind != KIND_SLAB_HEAD && pkind != KIND_SLAB_TAIL) return 0;
+    uint32_t head = __atomic_load_n(&page_metas[pidx].head_page, __ATOMIC_ACQUIRE);
+    if (head >= pool_total_pages) return 0;
+    PageMeta *pm = &page_metas[head];
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD) return 0;
+    uint8_t spages = __atomic_load_n(&pm->slab_pages, __ATOMIC_ACQUIRE);
+    if (spages == 0U || head + (uint32_t)spages > pool_total_pages) return 0;
+    uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
+    uint16_t bias = __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE);
+    uint32_t nslots = __atomic_load_n(&pm->num_slots, __ATOMIC_ACQUIRE);
+    if (aid >= MAX_ARENAS || nslots == 0U) return 0;
+    uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + bias;
+    if (off < slab_data_off) return 0;
+    uintptr_t coff = off - slab_data_off;
+    if (coff >= ((uintptr_t)spages << PAGE_SHIFT)) return 0;
+    uint32_t ssz = arenas[aid].slot_size;
+    if (ssz == 0U) return 0;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
+    while (slot > 0 && (size_t)slot * ssz > coff) slot--;
+    if (slot >= nslots) return 0;
+    uintptr_t inner_off = coff - (size_t)slot * ssz;
+    if (inner_off > (uintptr_t)max_inner_off) return 0;
+    uint64_t *bm = __atomic_load_n(&pm->bm, __ATOMIC_ACQUIRE);
+    if (!bm || (slot >> 6) >= bm[-1]) return 0;
+    // Free bitmap convention: bit 1 = free, bit 0 = live
+    if ((__atomic_load_n(&bm[slot >> 6], __ATOMIC_ACQUIRE) & (1ULL << (slot & 63U))) != 0ULL) {
+        return 0;
+    }
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD ||
+        __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE) != aid ||
+        __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE) != bias) {
+        return 0;
+    }
+    if (out_aid)   *out_aid   = aid;
+    if (out_base)  *out_base  = (uint8_t *)(pbase + slab_data_off + (size_t)slot * ssz);
+    if (out_ssz)   *out_ssz   = ssz;
+    if (out_inner) *out_inner = (uint32_t)inner_off;
+    return 1;
+}
+
+typedef struct {
+    uint16_t off;
+    uint32_t score;
+    uint32_t avg_ssz;
+    uint8_t  n_ch;
+    uint8_t  ch_base_idx;
+} FaCalCand;
+
+static int fa_calibrate_list_plan(const void *head, const void *sent,
+                                  int allow_same_arena_zero_off,
+                                  uintptr_t pbase, size_t hw_bytes,
+                                  FaListPlan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    if (!head || head == sent) return 0;
+
+    const int MAX_S = 64;
+    uint8_t  *objs[64];
+    uint16_t  aids[64];
+    uint32_t  sszs[64];
+    uint32_t  inners[64];
+    int n = 0;
+
+    const void *cur = head;
+    while (cur && cur != sent && n < MAX_S) {
+        uint16_t aid = 0;
+        uint8_t *base = NULL;
+        uint32_t ssz = 0, inner = 0;
+        if (!fa_resolve_live_slot_info(cur, pbase, hw_bytes, 1024U, &aid, &base, &ssz, &inner)) {
+            break;
+        }
+        objs[n]   = base;
+        aids[n]   = aid;
+        sszs[n]   = ssz;
+        inners[n] = inner;
+        n++;
+        if (!fa_safe_mem(cur, 8, pbase, hw_bytes)) break;
+        cur = *(const void *const *)cur;
+    }
+
+    if (n < 8) return 0;
+
+    // Find mode (node_off, primary_aid) and min slot size among matching nodes
+    uint32_t mode_inner = inners[0];
+    uint16_t mode_aid = aids[0];
+    int best_cnt = 0;
+    for (int i = 0; i < n; i++) {
+        int c = 0;
+        for (int j = 0; j < n; j++) {
+            if (inners[j] == inners[i] && aids[j] == aids[i]) c++;
+        }
+        if (c > best_cnt) {
+            best_cnt = c;
+            mode_inner = inners[i];
+            mode_aid = aids[i];
+        }
+    }
+
+    uint32_t min_ssz = UINT32_MAX;
+    for (int i = 0; i < n; i++) {
+        if (inners[i] == mode_inner && aids[i] == mode_aid && sszs[i] < min_ssz) {
+            min_ssz = sszs[i];
+        }
+    }
+    if (min_ssz == UINT32_MAX) return 0;
+
+    plan->node_off    = (uint16_t)mode_inner;
+    plan->primary_aid = mode_aid;
+    if (best_cnt * 10 < n * 9 || min_ssz < 64U) {
+        plan->body_bytes = (uint16_t)((min_ssz > 1024U) ? 1024U : min_ssz);
+        plan->uniform = 0;
+        plan->state = 1;
+        return 1;
+    }
+
+    plan->uniform    = 1;
+    plan->body_bytes = (uint16_t)((min_ssz > 896U) ? 896U : min_ssz);
+    uint32_t scan_lim = plan->body_bytes & ~7U;
+
+    // Save prev-offset candidate info for std::vector (begin, end, cap) detection
+    uintptr_t prev_cand[64];
+    uint32_t  prev_tssz[64];
+    memset(prev_cand, 0, sizeof(prev_cand));
+    memset(prev_tssz, 0, sizeof(prev_tssz));
+
+    FaCalCand cands[16];
+    int n_cands = 0;
+
+    // Keep compact sample of child pointers per accepted candidate for 2-hop probing
+    uint8_t *cand_ptrs[16][32];
+    uint16_t cand_aids[16][32];
+    uint32_t cand_sszs[16][32];
+
+    for (uint32_t off = 8U; off + 8U <= scan_lim; off += 8U) {
+        if (off == mode_inner || off == mode_inner + 8U) {
+            memset(prev_cand, 0, sizeof(prev_cand));
+            memset(prev_tssz, 0, sizeof(prev_tssz));
+            continue;
+        }
+        int valid_cnt = 0, vec_tail_cnt = 0, distinct_cnt = 0;
+        uint64_t sum_tssz = 0;
+        uintptr_t seen[64];
+        uint8_t  *tmp_ptrs[32];
+        uint16_t  tmp_aids[32];
+        uint32_t  tmp_sszs[32];
+        int tmp_n = 0;
+
+        for (int i = 0; i < n; i++) {
+            if (inners[i] != mode_inner || aids[i] != mode_aid) continue;
+            if (!fa_safe_mem(objs[i] + off, 8, pbase, hw_bytes)) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
+            uintptr_t raw = *(const uintptr_t *)(objs[i] + off);
+            if ((raw & 7ULL) != 0ULL || (raw - pbase) >= hw_bytes) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
+            if (prev_cand[i] != 0 && raw >= prev_cand[i] &&
+                ((raw - prev_cand[i]) < (uintptr_t)prev_tssz[i] ||
+                 ((raw - prev_cand[i]) == (uintptr_t)prev_tssz[i] &&
+                  off + 16U <= scan_lim &&
+                  fa_safe_mem(objs[i] + off + 8U, 8, pbase, hw_bytes) &&
+                  *(const uintptr_t *)(objs[i] + off + 8U) == raw))) {
+                vec_tail_cnt++;
+                prev_cand[i] = raw;
+                continue;
+            }
+            uint16_t taid = 0;
+            uint8_t *tbase = NULL;
+            uint32_t tssz = 0, tinner = 0;
+            if (!fa_resolve_live_slot_info((const void *)raw, pbase, hw_bytes, 64U,
+                                           &taid, &tbase, &tssz, &tinner)) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
+            if (tssz >= 4096U) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
+            if (taid == mode_aid && (tinner > 0U || !allow_same_arena_zero_off)) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
+            prev_cand[i] = raw;
+            prev_tssz[i] = tssz;
+
+            int dup = 0;
+            for (int d = 0; d < distinct_cnt; d++) {
+                if (seen[d] == (uintptr_t)tbase) { dup = 1; break; }
+            }
+            if (!dup && distinct_cnt < 64) seen[distinct_cnt++] = (uintptr_t)tbase;
+
+            sum_tssz += tssz;
+            valid_cnt++;
+            if (tmp_n < 32 && tinner == 0U && tssz <= 512U) {
+                tmp_ptrs[tmp_n] = tbase;
+                tmp_aids[tmp_n] = taid;
+                tmp_sszs[tmp_n] = tssz;
+                tmp_n++;
+            }
+        }
+
+        if (valid_cnt >= 4 &&
+            valid_cnt * 4 >= best_cnt &&
+            vec_tail_cnt * 2 < valid_cnt &&
+            distinct_cnt * 4 >= valid_cnt) {
+            uint32_t avg_tssz = (uint32_t)(sum_tssz / (uint64_t)valid_cnt);
+            uint32_t score = (uint32_t)(valid_cnt * 2 + distinct_cnt + ((avg_tssz >= 64U) ? 8 : 0));
+
+            int slot = -1;
+            if (n_cands < 16) {
+                slot = n_cands++;
+            } else {
+                int worst = 0;
+                for (int k = 1; k < 16; k++) {
+                    if (cands[k].score < cands[worst].score) worst = k;
+                }
+                if (score > cands[worst].score) slot = worst;
+            }
+            if (slot >= 0) {
+                cands[slot].off         = (uint16_t)off;
+                cands[slot].score       = score;
+                cands[slot].avg_ssz     = avg_tssz;
+                cands[slot].n_ch        = (uint8_t)tmp_n;
+                cands[slot].ch_base_idx = (uint8_t)slot;
+                if (tmp_n > 0) {
+                    memcpy(cand_ptrs[slot], tmp_ptrs, (size_t)tmp_n * sizeof(uint8_t *));
+                    memcpy(cand_aids[slot], tmp_aids, (size_t)tmp_n * sizeof(uint16_t));
+                    memcpy(cand_sszs[slot], tmp_sszs, (size_t)tmp_n * sizeof(uint32_t));
+                }
+            }
+        }
+    }
+
+    // Select top FA_MAX_CHILDREN by score
+    int pick_idx[FA_MAX_CHILDREN];
+    int n_pick = 0;
+    uint8_t used[16];
+    memset(used, 0, sizeof(used));
+    while (n_pick < FA_MAX_CHILDREN && n_pick < n_cands) {
+        int best = -1;
+        for (int k = 0; k < n_cands; k++) {
+            if (used[k]) continue;
+            if (best < 0 || cands[k].score > cands[best].score) best = k;
+        }
+        if (best < 0) break;
+        used[best] = 1;
+        pick_idx[n_pick++] = best;
+    }
+
+    // Sort selected children by offset ascending
+    for (int i = 1; i < n_pick; i++) {
+        int tmp = pick_idx[i];
+        int j = i - 1;
+        while (j >= 0 && cands[pick_idx[j]].off > cands[tmp].off) {
+            pick_idx[j + 1] = pick_idx[j];
+            j--;
+        }
+        pick_idx[j + 1] = tmp;
+    }
+
+    plan->n_children = (uint8_t)n_pick;
+    for (int i = 0; i < n_pick; i++) {
+        const FaCalCand *cc = &cands[pick_idx[i]];
+        FaChildSpec *cs = &plan->ch[i];
+        cs->off = cc->off;
+        if (cc->avg_ssz <= 64U) cs->lines = 1U;
+        else if (cc->avg_ssz <= 192U) cs->lines = 2U;
+        else if (cc->avg_ssz <= 384U) cs->lines = 3U;
+        else cs->lines = 2U;
+
+        cs->tail_line = (cc->avg_ssz >= 512U && cc->avg_ssz <= 768U)
+                            ? (uint8_t)((cc->avg_ssz - 128U) >> 6)
+                            : 0U;
+
+        // 2-hop probe on sampled child targets
+        int nc = cc->n_ch;
+        if (nc >= 4 && cc->avg_ssz <= 512U) {
+            int cbi = cc->ch_base_idx;
+            uint32_t slim2 = (cc->avg_ssz > 128U) ? 128U : (cc->avg_ssz & ~7U);
+            uint32_t best_sc2 = 0, best_off2 = 0, best_ssz2 = 0;
+            for (uint32_t off2 = 0U; off2 + 8U <= slim2; off2 += 8U) {
+                int v2 = 0, d2 = 0;
+                uint64_t sum2 = 0;
+                uintptr_t seen2[32];
+                for (int t = 0; t < nc; t++) {
+                    if (off2 + 8U > cand_sszs[cbi][t]) continue;
+                    if (!fa_safe_mem(cand_ptrs[cbi][t] + off2, 8, pbase, hw_bytes)) continue;
+                    uintptr_t r2 = *(const uintptr_t *)(cand_ptrs[cbi][t] + off2);
+                    if ((r2 & 7ULL) != 0ULL || (r2 - pbase) >= hw_bytes) continue;
+                    uint16_t a2 = 0;
+                    uint8_t *b2 = NULL;
+                    uint32_t s2 = 0, in2 = 0;
+                    if (!fa_resolve_live_slot_info((const void *)r2, pbase, hw_bytes, 0U,
+                                                   &a2, &b2, &s2, &in2)) continue;
+                    if (s2 >= 4096U || a2 == mode_aid || a2 == cand_aids[cbi][t]) continue;
+                    int dup2 = 0;
+                    for (int dd = 0; dd < d2; dd++) {
+                        if (seen2[dd] == (uintptr_t)b2) { dup2 = 1; break; }
+                    }
+                    if (!dup2 && d2 < 32) seen2[d2++] = (uintptr_t)b2;
+                    sum2 += s2;
+                    v2++;
+                }
+                if (v2 >= 4 && v2 * 4 >= nc && d2 * 4 >= v2) {
+                    uint32_t sc2 = (uint32_t)(v2 * 2 + d2);
+                    if (sc2 > best_sc2) {
+                        best_sc2  = sc2;
+                        best_off2 = off2;
+                        best_ssz2 = (uint32_t)(sum2 / (uint64_t)v2);
+                    }
+                }
+            }
+            if (best_sc2 > 0) {
+                cs->has_sub   = 1U;
+                cs->sub_off   = (uint16_t)best_off2;
+                cs->sub_lines = (best_ssz2 <= 64U) ? 1U : 2U;
+            }
+        }
+    }
+
+    plan->state = 1;
+    return 1;
+}
