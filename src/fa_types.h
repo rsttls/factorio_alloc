@@ -393,7 +393,7 @@ static int             cfg_pgsp_start     = 50;
 static int             cfg_pgsp_end       = 1050;
 static int             cfg_pgsp_stride    = 10;
 static int             cfg_pgsp_children  = 1;
-static int             cfg_pgsp_ext       = 1;     // 0=EOL+CBM+TLM only, 1=+ENM+FFM Wave-0 recording
+static int             cfg_pgsp_ext       = 0;     // 0=EOL+CBM+TLM only, 1=+ENM+FFM Wave-0 recording
 static int             cfg_pgsp_cold_tier = 0;
 static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 1..6=generic BFS N-hop scanner
 static int             cfg_pgsp_hub_cap   = 32;    // max per-sample fan-in before skipping BFS expansion
