@@ -38,6 +38,12 @@ static void ensure_init(void) {
         cfg_cb_d1          = env_flag("FA_CB_D1",          16);
         cfg_cb_d2          = env_flag("FA_CB_D2",          10);
         cfg_cb_d3          = env_flag("FA_CB_D3",          4);
+        cfg_tl_opt         = env_flag("FA_TL_OPT",         0);
+        cfg_tl_batch       = env_flag("FA_TL_BATCH",       1);
+        if (cfg_tl_opt < 0) cfg_tl_opt = 0;
+        if (cfg_tl_opt > 3) cfg_tl_opt = 3;
+        if (cfg_tl_batch < 1) cfg_tl_batch = 1;
+        if (cfg_tl_batch > 16) cfg_tl_batch = 16;
         cfg_scout          = env_flag("FA_SCOUT",          0);
         cfg_scout_lead_kb  = env_flag("FA_SCOUT_LEAD_KB",  0);
         cfg_scout_children = env_flag("FA_SCOUT_CHILDREN", 1);
@@ -440,13 +446,14 @@ __attribute__((constructor))
 static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
-    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_scout > 0)) {
+    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0)) {
         fa_factorio_discover();
     }
     if (pgsp_rec_active) {
         install_pgsp_hooks();
     } else {
         install_cbm_detour();
+        install_tl_detour();
         install_scout_hook();
     }
     remap_exe_huge_segments();
@@ -499,7 +506,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) scout=%d(on=%d,mgr=%d) pghops=%d pgext=%d pgcold=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d) pghops=%d pgext=%d pgcold=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -515,6 +522,7 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count, cfg_sym_cat, cfg_tier,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
+        cfg_tl_opt, cfg_tl_batch, tl_detour_active,
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_cold_tier,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);

@@ -81,8 +81,6 @@ static uint64_t             scout_grace_tsc = 100000ULL;
 static void                *orig_scout_eol_raw;
 static void                *orig_scout_enm_raw;
 static void                *orig_scout_ffm_raw;
-static int                  scout_enm_detour_active;
-static int                  scout_ffm_detour_active;
 static int                  scout_enm_inflight;
 static int                  scout_ffm_inflight;
 static uint64_t             scout_enm_enter_tsc;

@@ -926,3 +926,198 @@ int fa_test_scout_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
     fa_ffm = saved_ffm;
     return 1;
 }
+
+typedef struct TestTlNode {
+    struct TestTlNode *next;
+    struct TestTlNode *prev;
+} TestTlNode;
+
+typedef struct {
+    uint64_t pad0[3];
+    TestTlNode node;      // +0x18
+    int id;
+    int mutated;
+} TestTlLine;
+
+typedef struct {
+    uint64_t pad0[2];
+    void *ctx;            // +0x10
+    uint64_t pad1[4];
+    uint32_t id;          // +0x38
+    uint32_t pad2;
+    uint64_t pad3;
+    TestTlNode sent;      // +0x48
+    void *iter;           // +0x58
+} TestTlGroup;
+
+static int test_tl_visit_cnt;
+static int test_tl_fin_cnt;
+static int test_tl_visit_order[32];
+static TestTlGroup *test_tl_cur_grp;
+static TestTlLine  *test_tl_extra_line;
+static TestTlLine  *test_tl_unlink_target;
+
+static void test_tl_mock_upd(void *line_ptr, uint64_t tick, uint32_t depth) {
+    (void)tick; (void)depth;
+    TestTlLine *l = (TestTlLine *)line_ptr;
+    if (test_tl_visit_cnt < 32) test_tl_visit_order[test_tl_visit_cnt] = l->id;
+    test_tl_visit_cnt++;
+    // Dynamically unlink next node and append a new node mid-loop to verify *iter_ptr invariant
+    if (l->id == 1 && test_tl_unlink_target && test_tl_cur_grp && !l->mutated) {
+        l->mutated = 1;
+        TestTlNode *u = &test_tl_unlink_target->node;
+        u->prev->next = u->next;
+        u->next->prev = u->prev;
+        if (test_tl_cur_grp->iter == u) test_tl_cur_grp->iter = u->next;
+        // Append extra node before sentinel
+        TestTlNode *s = &test_tl_cur_grp->sent;
+        TestTlNode *en = &test_tl_extra_line->node;
+        en->prev = s->prev;
+        en->next = s;
+        s->prev->next = en;
+        s->prev = en;
+    }
+}
+
+static void test_tl_mock_fin(void *mt_out, size_t gid) {
+    (void)mt_out; (void)gid;
+    test_tl_fin_cnt++;
+}
+
+int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishes) {
+    ensure_init();
+    FaTlmInfo saved_tlm = fa_tlm;
+    int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch, saved_cal = tl_plan_cal_state;
+
+    struct {
+        uint8_t  pad0[0x08];
+        void    *map_ptr;     // +0x08
+        uint8_t  pad1[0x18];
+        void   **gb;          // +0x28
+        void   **ge;          // +0x30
+        uint8_t  pad2[0x50];
+        uint8_t *mt_beg;      // +0x88
+        uint8_t *mt_end;      // +0x90
+        uint8_t  pad3[0x28];
+        size_t   atomic_idx;  // +0xc0
+    } tlm;
+    memset(&tlm, 0, sizeof(tlm));
+    uint8_t map_buf[0x200];
+    memset(map_buf, 0, sizeof(map_buf));
+    *(uint64_t *)(map_buf + 0x190) = 12345ULL;
+    uint8_t mt_buf[0x38 * 2];
+    memset(mt_buf, 0, sizeof(mt_buf));
+
+    TestTlGroup g0, g1;
+    memset(&g0, 0, sizeof(g0));
+    memset(&g1, 0, sizeof(g1));
+    void *sentinel_ctx = (void *)(uintptr_t)0xdeadbeefULL;
+    g0.ctx = sentinel_ctx; g0.id = 0;
+    g1.ctx = sentinel_ctx; g1.id = 1;
+
+    TestTlLine lines[5];
+    memset(lines, 0, sizeof(lines));
+    for (int i = 0; i < 5; i++) lines[i].id = i + 1;
+    // g0: [1, 2, 3] (line 2 will be unlinked during line 1 update, line 4 appended!)
+    g0.sent.next = &lines[0].node; lines[0].node.prev = &g0.sent;
+    lines[0].node.next = &lines[1].node; lines[1].node.prev = &lines[0].node;
+    lines[1].node.next = &lines[2].node; lines[2].node.prev = &lines[1].node;
+    lines[2].node.next = &g0.sent; g0.sent.prev = &lines[2].node;
+    // g1: [5]
+    g1.sent.next = &lines[4].node; lines[4].node.prev = &g1.sent;
+    lines[4].node.next = &g1.sent; g1.sent.prev = &lines[4].node;
+
+    void *groups[2] = { &g0, &g1 };
+    tlm.map_ptr = map_buf;
+    tlm.gb = groups; tlm.ge = groups + 2;
+    tlm.mt_beg = mt_buf; tlm.mt_end = mt_buf + 0x38;
+
+    memset(&fa_tlm, 0, sizeof(fa_tlm));
+    fa_tlm.valid = 1;
+    fa_tlm.detour_valid = 1;
+    fa_tlm.tl_update_addr = (uintptr_t)&test_tl_mock_upd;
+    fa_tlm.finish_addr    = (uintptr_t)&test_tl_mock_fin;
+    fa_tlm.ctx_vtable_addr = 0x1234ULL;
+    fa_tlm.mt_begin_off = 0x88;
+    fa_tlm.mt_end_off   = 0x90;
+    fa_tlm.mt_stride    = 0x38;
+    fa_tlm.map_ptr_off  = 0x08;
+    fa_tlm.tick_in_map_off = 0x190;
+    fa_tlm.atomic_off   = 0xc0;
+    fa_tlm.groups_begin_off = 0x28;
+    fa_tlm.groups_end_off   = 0x30;
+    fa_tlm.grp_ctx_off  = 0x10;
+    fa_tlm.grp_id_off   = 0x38;
+    fa_tlm.grp_sent_off = 0x48;
+    fa_tlm.grp_iter_off = 0x58;
+    fa_tlm.node_delta   = -0x18;
+
+    cfg_tl_opt = mode;
+    cfg_tl_batch = batch;
+    tl_plan_cal_state = 0;
+    test_tl_visit_cnt = 0;
+    test_tl_fin_cnt = 0;
+    memset(test_tl_visit_order, 0, sizeof(test_tl_visit_order));
+    test_tl_cur_grp = &g0;
+    test_tl_unlink_target = &lines[1];
+    test_tl_extra_line = &lines[3];
+
+    fa_tlm_update(&tlm, 0U);
+
+    int ok = (test_tl_visit_cnt == 4 && test_tl_fin_cnt == 2 &&
+              test_tl_visit_order[0] == 1 && test_tl_visit_order[1] == 3 &&
+              test_tl_visit_order[2] == 4 && test_tl_visit_order[3] == 5 &&
+              g0.ctx == sentinel_ctx && g1.ctx == sentinel_ctx &&
+              g0.iter == NULL && g1.iter == NULL);
+    if (out_visits)   *out_visits = test_tl_visit_cnt;
+    if (out_finishes) *out_finishes = test_tl_fin_cnt;
+
+    // Also test pool-allocated >=20 nodes with children so auto-calibrator reaches state 2
+    if (ok && mode != 3) {
+        typedef struct { uint64_t pad[8]; } TlChild;
+        TestTlGroup gcal;
+        memset(&gcal, 0, sizeof(gcal));
+        gcal.ctx = sentinel_ctx; gcal.id = 2;
+        const int NCAL = 20;
+        TestTlLine *cn[20];
+        TlChild *ch[20];
+        TestTlNode *prev = &gcal.sent;
+        for (int i = 0; i < NCAL; i++) {
+            cn[i] = (TestTlLine *)calloc(1, sizeof(TestTlLine) + 64);
+            ch[i] = (TlChild *)calloc(1, sizeof(TlChild));
+            cn[i]->id = 100 + i;
+            // Store child pointer at offset 0x08 (within head[])
+            *(void **)((uint8_t *)cn[i] + 0x08) = ch[i];
+            prev->next = &cn[i]->node;
+            cn[i]->node.prev = prev;
+            prev = &cn[i]->node;
+        }
+        prev->next = &gcal.sent;
+        gcal.sent.prev = prev;
+
+        void *groups2[1] = { &gcal };
+        tlm.gb = groups2; tlm.ge = groups2 + 1;
+        tlm.atomic_idx = 0;
+        tl_plan_cal_state = 0;
+        test_tl_cur_grp = NULL;
+        test_tl_unlink_target = NULL;
+        test_tl_extra_line = NULL;
+        test_tl_visit_cnt = 0;
+        test_tl_fin_cnt = 0;
+        fa_tlm_update(&tlm, 0U);
+        if (test_tl_visit_cnt != NCAL || test_tl_fin_cnt != 1 ||
+            __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != 2) {
+            ok = 0;
+        }
+        for (int i = 0; i < NCAL; i++) {
+            free(ch[i]);
+            free(cn[i]);
+        }
+    }
+
+    fa_tlm = saved_tlm;
+    cfg_tl_opt = saved_opt;
+    cfg_tl_batch = saved_batch;
+    tl_plan_cal_state = saved_cal;
+    return ok;
+}

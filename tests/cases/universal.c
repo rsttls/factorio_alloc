@@ -576,6 +576,17 @@ int main(void) {
         free(enm1_hdr); free(sub2); free(esg_vec); free(sub1); free(net1);
     }
 
+    // 12. FA_TL_OPT detour test (live *iter_ptr mutation + batching across modes 1, 2, 3)
+    int (*fn_tl_run)(int, int, int *, int *) = dlsym(RTLD_DEFAULT, "fa_test_tl_detour_run");
+    CHECK(fn_tl_run != NULL, "fa_test_tl_detour_run missing");
+    for (int m = 1; m <= 3; m++) {
+        for (int b = 1; b <= 4; b += 3) {
+            int vis = 0, fin = 0;
+            CHECK(fn_tl_run(m, b, &vis, &fin) == 1 && vis == 4 && fin == 2,
+                  "FA_TL_OPT live-iterator mutation & ctx restore");
+        }
+    }
+
     for (int i = 0; i < N; i++) {
         free((void *)ents[i]->vec_beg);
         free(ents[i]->ch1->sub->sub2);

@@ -445,6 +445,8 @@ static int             cfg_scout_children = 1;     // 1=entity-aware children + 
 static int             cfg_scout_cpu      = -1;    // -1=auto physical core sharing L3 with main thread
 static int             cfg_scout_mgr      = 0;     // bit 0=ElectricNetworkManager, bit 1=FluidFlowManager
 static int             scout_detour_active = 0;
+static int             scout_enm_detour_active = 0;
+static int             scout_ffm_detour_active = 0;
 
 static OsAllocEntry  *os_table;
 static uint32_t       os_cap;
@@ -485,6 +487,9 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_tl_opt       = 0;  // 0=off, 1=2-ahead t0 + 1-ahead children, 2=nta body + t0 children, 3=batch only
+static int            cfg_tl_batch     = 1;  // 1..16 groups per lock xadd
+static int            tl_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -709,6 +714,7 @@ static void    pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start);
 static void    pgsp_write_profile(void);
 static void    install_pgsp_hooks(void);
 static void    install_cbm_detour(void);
+static void    install_tl_detour(void);
 static void    install_scout_hook(void);
 static void    scout_atfork_child(void);
 static void    scout_shutdown(void);
