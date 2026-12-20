@@ -502,6 +502,55 @@ int main(void) {
           tf[8] == 0x00 && tf[11] == 0x30 && tf[8] != tf[11],
           "TLM H9: grp_ctx_off=0 does not alias grp_iter_off=0x30");
 
+    // 10. PGSP Wave-0 ENM (Mode 1 & Mode 2) + FFM walker safety test
+    int (*fn_pgsp_walk)(void *, int, void *, uint32_t) =
+        dlsym(RTLD_DEFAULT, "fa_test_pgsp_walk_enm_ffm");
+    CHECK(fn_pgsp_walk != NULL, "fa_test_pgsp_walk_enm_ffm missing");
+    {
+        typedef struct { void *next; void *prev; } SNode;
+        // Mode 1: ENM -> Net -> Sub -> ESG** vector
+        typedef struct {
+            SNode node;            // +0x00
+            SNode dummy;           // +0x10
+            void **esg_b;          // +0x20
+            void **esg_e;          // +0x28
+        } SSub1;
+        typedef struct { SNode node; SNode sub_hdr; } SNet;
+        SNet *net1 = (SNet *)calloc(1, sizeof(SNet));
+        SSub1 *sub1 = (SSub1 *)calloc(1, sizeof(SSub1));
+        void **esg_vec = (void **)calloc(N, sizeof(void *));
+        for (int i = 0; i < N; i++) esg_vec[i] = ents[i];
+        sub1->esg_b = esg_vec; sub1->esg_e = esg_vec + N;
+        sub1->node.next = &net1->sub_hdr; sub1->node.prev = &net1->sub_hdr;
+        net1->sub_hdr.next = &sub1->node; net1->sub_hdr.prev = &sub1->node;
+        SNode enm1_hdr = { &net1->node, &net1->node };
+        net1->node.next = &enm1_hdr; net1->node.prev = &enm1_hdr;
+
+        // FFM: { FluidBox **b, **e }
+        struct { void **b; void **e; } ffm = { esg_vec, esg_vec + N };
+        CHECK(fn_pgsp_walk(&enm1_hdr, 1, &ffm, 0x50) == 1, "PGSP ENM Mode 1 + FFM walk");
+
+        // Mode 2: ENM -> Net -> Sub -> _Rb_tree -> vector<EES*>
+        typedef struct {
+            uint64_t color; void *parent; void *left; void *right;
+            void *pad; void **vb; void **ve;
+        } STrNode;
+        typedef struct {
+            SNode node; SNode dummy;
+            uint64_t hdr_color; void *hdr_parent; void *hdr_left; void *hdr_right;
+        } SSub2;
+        SSub2 *sub2 = (SSub2 *)calloc(1, sizeof(SSub2));
+        STrNode *tn = (STrNode *)calloc(1, sizeof(STrNode));
+        tn->parent = &sub2->hdr_color;
+        tn->vb = esg_vec; tn->ve = esg_vec + N;
+        sub2->hdr_parent = tn; sub2->hdr_left = tn; sub2->hdr_right = tn;
+        sub2->node.next = &net1->sub_hdr; sub2->node.prev = &net1->sub_hdr;
+        net1->sub_hdr.next = &sub2->node; net1->sub_hdr.prev = &sub2->node;
+        CHECK(fn_pgsp_walk(&enm1_hdr, 2, NULL, 0) == 1, "PGSP ENM Mode 2 _Rb_tree walk");
+
+        free(tn); free(sub2); free(esg_vec); free(sub1); free(net1);
+    }
+
     for (int i = 0; i < N; i++) {
         free((void *)ents[i]->vec_beg);
         free(ents[i]->ch1->sub->sub2);

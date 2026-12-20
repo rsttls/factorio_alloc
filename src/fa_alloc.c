@@ -46,6 +46,7 @@ static void ensure_init(void) {
         cfg_pgsp_end       = env_flag("FA_PGSP_END",       1050);
         cfg_pgsp_stride    = env_flag("FA_PGSP_STRIDE",    10);
         cfg_pgsp_children  = env_flag("FA_PGSP_CHILDREN",  1);
+        cfg_pgsp_ext       = env_flag("FA_PGSP_EXT",       1);
         cfg_pgsp_cold_tier = env_flag("FA_PGSP_COLD_TIER", 0);
         cfg_pgsp_hops      = env_flag("FA_PGSP_HOPS",      0);
         cfg_pgsp_hub_cap   = env_flag("FA_PGSP_HUB_CAP",   32);
@@ -495,7 +496,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) scout=%d(on=%d) pghops=%d pgcold=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) scout=%d(on=%d) pghops=%d pgext=%d pgcold=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -511,7 +512,7 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count, cfg_sym_cat, cfg_tier,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
-        cfg_scout, scout_detour_active, cfg_pgsp_hops, cfg_pgsp_cold_tier,
+        cfg_scout, scout_detour_active, cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_cold_tier,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 

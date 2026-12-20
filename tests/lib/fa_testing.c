@@ -697,3 +697,173 @@ int fa_test_pgsp_e2e(const char *path) {
     if (!rejected || !replay_ok || !bid_rejected || !wrote_ok) return -1;
     return fa_test_check_heap() == 0 ? 0 : -1;
 }
+
+int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32_t seg_off) {
+    ensure_init();
+    FaEnmInfo saved_enm = fa_enm;
+    FaFfmInfo saved_ffm = fa_ffm;
+    int saved_snapped = pgsp_snapped;
+    int saved_start = cfg_pgsp_start, saved_end = cfg_pgsp_end, saved_stride = cfg_pgsp_stride;
+    int saved_hops = cfg_pgsp_hops;
+    uint32_t saved_enm_lt = pgsp_enm_last_tick, saved_ffm_lt = pgsp_ffm_last_tick;
+    uint32_t **saved_sord = pgsp_slab_ord;
+
+    // Pick a sample object from enm_ptr or ffm_ptr to locate its arena & slab head
+    void *sample_obj = NULL;
+    if (enm_ptr) {
+        uint8_t *net = *(uint8_t **)enm_ptr;
+        if (net && net != (uint8_t *)enm_ptr) {
+            uint8_t *sub = *(uint8_t **)(net + 0x10);
+            if (sub && sub != (uint8_t *)(net + 0x10)) {
+                if (enm_mode == 1) {
+                    void **gb = *(void ***)(sub + 0x20);
+                    if (gb) sample_obj = gb[0];
+                } else {
+                    uint8_t *tn = *(uint8_t **)(sub + 0x30);
+                    if (tn && tn != (uint8_t *)(sub + 0x20)) {
+                        void **vb = *(void ***)(tn + 0x28);
+                        if (vb) sample_obj = vb[0];
+                    }
+                }
+            }
+        }
+    }
+    if (!sample_obj && ffm_ptr) {
+        void **fb = *(void ***)ffm_ptr;
+        if (fb) sample_obj = fb[0];
+    }
+
+    int setup_ord = 0;
+    uint16_t aid = 0;
+    uint32_t head = 0;
+    PgspOrdHdr *ohdr = NULL;
+    uint32_t saved_snap = 0, saved_rank_next = 0;
+    uint8_t saved_has_w0 = 0;
+    uint64_t saved_sym = 0;
+    uint32_t *saved_rm = NULL;
+    uint16_t *saved_hc = NULL, *saved_ls = NULL;
+    uint8_t *saved_mw = NULL;
+    uint32_t **tmp_ord_arr = NULL;
+    size_t tmp_ord_bytes = 0;
+
+    if (sample_obj) {
+        uintptr_t pbase = (uintptr_t)pool_base;
+        uintptr_t off = (uintptr_t)sample_obj - pbase;
+        if (off < __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE)) {
+            uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+            head = page_metas[pidx].head_page;
+            PageMeta *pm = &page_metas[head];
+            aid = pm->arena_id;
+            if (aid < MAX_ARENAS && !arenas[aid].is_nursery && pm->num_slots > 0) {
+                tmp_ord_bytes = (size_t)pool_total_pages * sizeof(uint32_t *);
+                tmp_ord_arr = (uint32_t **)mmap(NULL, tmp_ord_bytes, PROT_READ | PROT_WRITE,
+                                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                size_t ob = sizeof(PgspOrdHdr) + (size_t)pm->num_slots * sizeof(uint32_t);
+                ohdr = (PgspOrdHdr *)mmap(NULL, ob, PROT_READ | PROT_WRITE,
+                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (tmp_ord_arr != MAP_FAILED && ohdr != MAP_FAILED) {
+                    ohdr->cap = pm->num_slots;
+                    ohdr->map_bytes = ob;
+                    ohdr->next_retired = NULL;
+                    uint32_t *sord = (uint32_t *)(ohdr + 1);
+                    for (uint32_t i = 0; i < pm->num_slots; i++) sord[i] = i;
+                    tmp_ord_arr[head] = sord;
+                    pgsp_slab_ord = tmp_ord_arr;
+
+                    saved_snap = pgsp_rec_snap_ord[aid];
+                    saved_rank_next = pgsp_rank_next[aid];
+                    saved_has_w0 = pgsp_has_w0[aid];
+                    saved_sym = arena_sym_start[aid];
+                    saved_rm = pgsp_rank_map[aid];
+                    saved_hc = pgsp_hit_cnt[aid];
+                    saved_ls = pgsp_last_sample[aid];
+                    saved_mw = pgsp_min_wave[aid];
+
+                    pgsp_rec_snap_ord[aid] = pm->num_slots;
+                    pgsp_rank_next[aid] = 0;
+                    pgsp_has_w0[aid] = 0;
+                    arena_sym_start[aid] = 0xdeadbeefULL;
+                    pgsp_rank_map[aid] = NULL;
+                    pgsp_hit_cnt[aid] = NULL;
+                    pgsp_last_sample[aid] = NULL;
+                    pgsp_min_wave[aid] = NULL;
+                    setup_ord = 1;
+                } else {
+                    if (tmp_ord_arr && tmp_ord_arr != MAP_FAILED) munmap(tmp_ord_arr, tmp_ord_bytes);
+                    if (ohdr && ohdr != MAP_FAILED) munmap(ohdr, ob);
+                    tmp_ord_arr = NULL;
+                    ohdr = NULL;
+                }
+            }
+        }
+    }
+
+    cfg_pgsp_start = 1;
+    cfg_pgsp_end = 100;
+    cfg_pgsp_stride = 1;
+    cfg_pgsp_hops = 0;
+    pgsp_snapped = 1;
+    pgsp_enm_last_tick = 0;
+    pgsp_ffm_last_tick = 0;
+
+    if (enm_ptr) {
+        memset(&fa_enm, 0, sizeof(fa_enm));
+        fa_enm.valid = 1;
+        fa_enm.mode = enm_mode;
+        fa_enm.net_list_off = 0x0;
+        fa_enm.sub_list_off = 0x10;
+        if (enm_mode == 1) {
+            fa_enm.esg_begin_off = 0x20;
+            fa_enm.esg_end_off   = 0x28;
+        } else {
+            fa_enm.tree_hdr_off  = 0x20;
+            fa_enm.tree_left_off = 0x30;
+            fa_enm.vec_begin_off = 0x28;
+            fa_enm.vec_end_off   = 0x30;
+        }
+        pgsp_record_enm_common(enm_ptr, 10U);
+    }
+    if (ffm_ptr) {
+        memset(&fa_ffm, 0, sizeof(fa_ffm));
+        fa_ffm.valid = 1;
+        fa_ffm.begin_off = 0x0;
+        fa_ffm.end_off   = 0x8;
+        fa_ffm.seg_ptr_off = seg_off;
+        pgsp_record_ffm_common(ffm_ptr, 10U);
+    }
+
+    int ok = 1;
+    if (enm_ptr && pgsp_enm_last_tick != 10U) ok = 0;
+    if (ffm_ptr && pgsp_ffm_last_tick != 10U) ok = 0;
+    if (setup_ord && (pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 1)) ok = 0;
+
+    if (setup_ord) {
+        uint32_t cap = pgsp_rec_snap_ord[aid];
+        if (pgsp_rank_map[aid]) munmap(pgsp_rank_map[aid], (size_t)cap * sizeof(uint32_t));
+        if (pgsp_hit_cnt[aid]) munmap(pgsp_hit_cnt[aid], (size_t)cap * sizeof(uint16_t));
+        if (pgsp_last_sample[aid]) munmap(pgsp_last_sample[aid], (size_t)cap * sizeof(uint16_t));
+        if (pgsp_min_wave[aid]) munmap(pgsp_min_wave[aid], (size_t)cap * sizeof(uint8_t));
+        pgsp_rank_map[aid] = saved_rm;
+        pgsp_hit_cnt[aid] = saved_hc;
+        pgsp_last_sample[aid] = saved_ls;
+        pgsp_min_wave[aid] = saved_mw;
+        pgsp_rec_snap_ord[aid] = saved_snap;
+        pgsp_rank_next[aid] = saved_rank_next;
+        pgsp_has_w0[aid] = saved_has_w0;
+        arena_sym_start[aid] = saved_sym;
+        pgsp_slab_ord = saved_sord;
+        if (ohdr) munmap(ohdr, ohdr->map_bytes);
+        if (tmp_ord_arr) munmap(tmp_ord_arr, tmp_ord_bytes);
+    }
+
+    fa_enm = saved_enm;
+    fa_ffm = saved_ffm;
+    pgsp_snapped = saved_snapped;
+    cfg_pgsp_start = saved_start;
+    cfg_pgsp_end = saved_end;
+    cfg_pgsp_stride = saved_stride;
+    cfg_pgsp_hops = saved_hops;
+    pgsp_enm_last_tick = saved_enm_lt;
+    pgsp_ffm_last_tick = saved_ffm_lt;
+    return ok;
+}

@@ -71,6 +71,8 @@ FA_TEST_HOOK int    fa_test_cb_vt_stress(void);
 FA_TEST_HOOK int    fa_test_scout_lifecycle(void);
 FA_TEST_HOOK size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot);
 FA_TEST_HOOK int    fa_test_pgsp_e2e(const char *path);
+FA_TEST_HOOK int    fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr,
+                                              uint32_t seg_off);
 
 #ifdef __cplusplus
 }

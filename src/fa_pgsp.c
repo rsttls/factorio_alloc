@@ -13,9 +13,15 @@ typedef void (*pgsp_tlm_11_fn)(void *, uint32_t, void *);
 static void               *orig_eol_raw;
 static pgsp_mgr_update_fn  orig_cbm_update;
 static void               *orig_tlm_raw;
+static void               *orig_enm_raw;
+static void               *orig_ffm_raw;
 
 static FaListPlan          pgsp_eol_plans[FA_MAX_EOL_LISTS];
 static FaListPlan          pgsp_tlm_plan;
+static FaListPlan          pgsp_esg_plan;
+static FaListPlan          pgsp_ffm_plan;
+static uint32_t            pgsp_enm_last_tick;
+static uint32_t            pgsp_ffm_last_tick;
 static uint16_t            pgsp_cn_offs[4];
 static uint8_t             pgsp_cn_noffs;
 static uint8_t             pgsp_cn_cal;
@@ -760,10 +766,201 @@ static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
     ((pgsp_tlm_11_fn)orig_tlm_raw)(tlm_ptr, map_tick, tp);
 }
 
+static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
+    if (!enm_ptr || !fa_enm.valid) return;
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
+    if (__atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_RELAXED) == t) return;
+
+    uint16_t sid = pgsp_sample_id_for_tick(t);
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    size_t hw_bytes = pgsp_hw_bytes();
+    uintptr_t pbase = (uintptr_t)pool_base;
+    const uint8_t *enm = (const uint8_t *)enm_ptr;
+    const uint8_t *net_hdr = enm + fa_enm.net_list_off;
+    const uint8_t *net = *(const uint8_t *const *)net_hdr;
+    if (!net || net == net_hdr) return;
+
+    futex_lock(&pgsp_rec_lock);
+    if (pgsp_enm_last_tick == t) {
+        futex_unlock(&pgsp_rec_lock);
+        return;
+    }
+    pgsp_enm_last_tick = t;
+
+    size_t net_steps = 0;
+    while (net && net != net_hdr && net_steps < 65536ULL) {
+        if (!fa_safe_mem(net, fa_enm.sub_list_off + 8U, pbase, hw_bytes)) break;
+        const uint8_t *sub_hdr = net + fa_enm.sub_list_off;
+        const uint8_t *sub = *(const uint8_t *const *)sub_hdr;
+        size_t sub_steps = 0;
+        while (sub && sub != sub_hdr && sub_steps < 65536ULL) {
+            size_t sub_need = (fa_enm.mode == 1) ? (fa_enm.esg_end_off + 8U) : (fa_enm.tree_left_off + 8U);
+            if (sub_need < 8U) sub_need = 8U;
+            if (!fa_safe_mem(sub, sub_need, pbase, hw_bytes)) break;
+            if (fa_enm.mode == 1) {
+                void *const *gb = *(void *const *const *)(sub + fa_enm.esg_begin_off);
+                void *const *ge = *(void *const *const *)(sub + fa_enm.esg_end_off);
+                if (gb && ge && ge > gb && fa_safe_mem(gb, 8U, pbase, hw_bytes)) {
+                    size_t cnt = (size_t)(ge - gb);
+                    if (cnt > 1000000ULL) cnt = 1000000ULL;
+                    if (cfg_pgsp_hops > 0) {
+                        for (size_t i = 0; i < cnt; i++) {
+                            if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
+                            if (ptr_in_pool(gb[i], pbase, psz)) {
+                                pgsp_enqueue_w0(gb[i], pbase, hw_bytes, sid, t);
+                            }
+                        }
+                    } else {
+                        const int do_ch = cfg_pgsp_children;
+                        if (do_ch && pgsp_esg_plan.state == 0U && cnt >= 16U) {
+                            (void)fa_calibrate_ptr_array_plan(gb, cnt, 0, pbase, hw_bytes, &pgsp_esg_plan);
+                        }
+                        // Pass 1: record ElectricSourceGroup* bodies in traversal order
+                        for (size_t i = 0; i < cnt; i++) {
+                            if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
+                            if (ptr_in_pool(gb[i], pbase, psz)) {
+                                pgsp_record_ptr(gb[i], sid, 0U);
+                            }
+                        }
+                        // Pass 2: record auto-calibrated child subobjects
+                        if (do_ch && pgsp_esg_plan.uniform && pgsp_esg_plan.n_children > 0U) {
+                            for (size_t i = 0; i < cnt; i++) {
+                                if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
+                                if (ptr_in_pool(gb[i], pbase, psz)) {
+                                    pgsp_record_plan_children(&pgsp_esg_plan, gb[i], sid, pbase, hw_bytes);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (fa_enm.mode == 2) {
+                const uint8_t *tr_hdr = sub + fa_enm.tree_hdr_off;
+                const uint8_t *tn = *(const uint8_t *const *)(sub + fa_enm.tree_left_off);
+                size_t tr_steps = 0;
+                while (tn && tn != tr_hdr && tr_steps < 131072ULL) {
+                    if (!fa_safe_mem(tn, fa_enm.vec_end_off + 8U, pbase, hw_bytes)) break;
+                    if (cfg_pgsp_hops == 0) {
+                        pgsp_record_ptr(tn, sid, 0U);
+                    }
+                    void *const *vb = *(void *const *const *)(tn + fa_enm.vec_begin_off);
+                    void *const *ve = *(void *const *const *)(tn + fa_enm.vec_end_off);
+                    if (vb && ve && ve > vb && fa_safe_mem(vb, 8U, pbase, hw_bytes)) {
+                        if (cfg_pgsp_hops == 0) {
+                            pgsp_record_ptr(vb, sid, 0U);
+                        }
+                        size_t cnt = (size_t)(ve - vb);
+                        if (cnt > 1000000ULL) cnt = 1000000ULL;
+                        for (size_t i = 0; i < cnt; i++) {
+                            if (!fa_safe_mem(&vb[i], 8U, pbase, hw_bytes)) break;
+                            if (!ptr_in_pool(vb[i], pbase, psz)) continue;
+                            if (cfg_pgsp_hops > 0) {
+                                pgsp_enqueue_w0(vb[i], pbase, hw_bytes, sid, t);
+                            } else {
+                                pgsp_record_ptr(vb[i], sid, 0U);
+                            }
+                        }
+                    }
+                    tn = (const uint8_t *)fa_rb_tree_next(tn, tr_hdr, pbase, hw_bytes, 64);
+                    tr_steps++;
+                }
+            }
+            sub = *(const uint8_t *const *)sub;
+            sub_steps++;
+        }
+        net = *(const uint8_t *const *)net;
+        net_steps++;
+    }
+    futex_unlock(&pgsp_rec_lock);
+}
+
+static void hook_enm_record_2x(void *enm_ptr, uint32_t worker_idx) {
+    if (worker_idx == 0U) {
+        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+        pgsp_record_enm_common(enm_ptr, t);
+    }
+    ((pgsp_mgr_update_fn)orig_enm_raw)(enm_ptr, worker_idx);
+}
+
+static void hook_enm_record_11(void *enm_ptr, uint32_t map_tick) {
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+    pgsp_record_enm_common(enm_ptr, t);
+    ((pgsp_mgr_update_fn)orig_enm_raw)(enm_ptr, map_tick);
+}
+
+static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
+    if (!ffm_ptr || !fa_ffm.valid) return;
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
+    if (__atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_RELAXED) == t) return;
+
+    uint16_t sid = pgsp_sample_id_for_tick(t);
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    size_t hw_bytes = pgsp_hw_bytes();
+    uintptr_t pbase = (uintptr_t)pool_base;
+    const uint8_t *ffm = (const uint8_t *)ffm_ptr;
+    void *const *fb = *(void *const *const *)(ffm + fa_ffm.begin_off);
+    void *const *fe = *(void *const *const *)(ffm + fa_ffm.end_off);
+    if (!fb || !fe || fe <= fb || !fa_safe_mem(fb, 8U, pbase, hw_bytes)) return;
+    size_t cnt = (size_t)(fe - fb);
+    if (cnt > 2000000ULL) cnt = 2000000ULL;
+
+    futex_lock(&pgsp_rec_lock);
+    if (pgsp_ffm_last_tick == t) {
+        futex_unlock(&pgsp_rec_lock);
+        return;
+    }
+    pgsp_ffm_last_tick = t;
+
+    if (cfg_pgsp_hops > 0) {
+        for (size_t i = 0; i < cnt; i++) {
+            if (!fa_safe_mem(&fb[i], 8U, pbase, hw_bytes)) break;
+            if (ptr_in_pool(fb[i], pbase, psz)) {
+                pgsp_enqueue_w0(fb[i], pbase, hw_bytes, sid, t);
+            }
+        }
+    } else {
+        const int do_ch = cfg_pgsp_children;
+        if (do_ch && pgsp_ffm_plan.state == 0U && cnt >= 16U) {
+            (void)fa_calibrate_ptr_array_plan(fb, cnt, 0, pbase, hw_bytes, &pgsp_ffm_plan);
+        }
+        // Pass 1: record primary FluidBox* array
+        for (size_t i = 0; i < cnt; i++) {
+            if (!fa_safe_mem(&fb[i], 8U, pbase, hw_bytes)) break;
+            if (ptr_in_pool(fb[i], pbase, psz)) {
+                pgsp_record_ptr(fb[i], sid, 0U);
+            }
+        }
+        // Pass 2: record segment pointer (2.1+) and auto-calibrated children
+        if (do_ch) {
+            const uint32_t seg_off = fa_ffm.seg_ptr_off;
+            for (size_t i = 0; i < cnt; i++) {
+                if (!fa_safe_mem(&fb[i], 8U, pbase, hw_bytes)) break;
+                const uint8_t *box = (const uint8_t *)fb[i];
+                if (!ptr_in_pool(box, pbase, psz)) continue;
+                if (seg_off > 0U && fa_safe_mem(box + seg_off, 8U, pbase, hw_bytes)) {
+                    const void *seg = *(const void *const *)(box + seg_off);
+                    if (ptr_in_pool(seg, pbase, psz)) pgsp_record_ptr(seg, sid, 1U);
+                }
+                if (pgsp_ffm_plan.uniform && pgsp_ffm_plan.n_children > 0U) {
+                    pgsp_record_plan_children(&pgsp_ffm_plan, box, sid, pbase, hw_bytes);
+                }
+            }
+        }
+    }
+    futex_unlock(&pgsp_rec_lock);
+}
+
+static void hook_ffm_record(void *ffm_ptr, uint32_t worker_idx) {
+    if (worker_idx == 0U) {
+        uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+        pgsp_record_ffm_common(ffm_ptr, t);
+    }
+    ((pgsp_mgr_update_fn)orig_ffm_raw)(ffm_ptr, worker_idx);
+}
+
 static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
-    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0;
+    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0;
     if (fa_eol.valid) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
@@ -783,10 +980,22 @@ static void install_pgsp_hooks(void) {
                                              (void *)&hook_tlm_record_2x, &orig_tlm_raw);
         }
     }
+    if (cfg_pgsp_ext > 0) {
+        if (fa_enm.valid) {
+            void *eh = fa_enm.is_v11 ? (void *)&hook_enm_record_11 : (void *)&hook_enm_record_2x;
+            ok_enm = install_trampoline_auto(fa_enm.addr, fa_enm.func_len, eh, &orig_enm_raw);
+        }
+        if (fa_ffm.valid) {
+            size_t flen = fa_ffm.func_len - (fa_ffm.hook_addr - fa_ffm.addr);
+            ok_ffm = install_trampoline_auto(fa_ffm.hook_addr, flen,
+                                             (void *)&hook_ffm_record, &orig_ffm_raw);
+        }
+    }
     if (cfg_stats) {
-        char msg[128];
-        int n = snprintf(msg, sizeof(msg), "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d hops=%d\n",
-                         ok_eol, ok_cbm, ok_tlm, cfg_pgsp_hops);
+        char msg[160];
+        int n = snprintf(msg, sizeof(msg),
+                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d hops=%d ext=%d\n",
+                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, cfg_pgsp_hops, cfg_pgsp_ext);
         fa_write_stderr_sn(msg, sizeof(msg), n);
     }
 }
