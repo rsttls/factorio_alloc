@@ -1,18 +1,5 @@
-#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
-
-#include "fa_test_api.h"
-
-#define CHECK(cond, msg) do { \
-    if (!(cond)) { \
-        fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__); \
-        return 1; \
-    } \
-} while (0)
+// Universal decoder, auto calibrator, and hook tests
+#include "common.h"
 
 typedef struct ListNode {
     struct ListNode *next;
@@ -54,17 +41,8 @@ typedef struct {
 __attribute__((noinline, noipa, aligned(32)))
 static int tramp_target(int x) {
     __asm__ volatile(
-        "push %%rbp\n\t"
-        "mov %%rsp, %%rbp\n\t"
-        "push %%r15\n\t"
-        "push %%r14\n\t"
-        "push %%r13\n\t"
-        "push %%r12\n\t"
-        "pop %%r12\n\t"
-        "pop %%r13\n\t"
-        "pop %%r14\n\t"
-        "pop %%r15\n\t"
-        "pop %%rbp\n\t"
+        "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
+        "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
         : "+r"(x) :: "memory");
     return x + 10;
 }
@@ -77,9 +55,24 @@ static int tramp_hook(int x) {
 }
 
 __attribute__((noinline, noipa, aligned(32)))
-static int detour_target(int x) {
+static int tramp_target_2(int x) {
     __asm__ volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
+        "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
+        : "+r"(x) :: "memory");
+    return x + 20;
+}
+
+static int (*orig_tramp_target_2)(int);
+static int tramp_hook_2_calls;
+static int tramp_hook_2(int x) {
+    tramp_hook_2_calls++;
+    return orig_tramp_target_2(x) + 2;
+}
+
+__attribute__((noinline, noipa, aligned(32)))
+static int detour_target(int x) {
+    __asm__ volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
         : "+r"(x) :: "memory");
@@ -92,75 +85,61 @@ static int detour_hook(int x) {
     return x * 3;
 }
 
+__attribute__((noinline))
+static SynthEnt *alloc_synth_ent(void) {
+    return (SynthEnt *)calloc(1, sizeof(SynthEnt));
+}
+
 int main(void) {
-    size_t (*fn_prologue)(const uint8_t *, size_t) = dlsym(RTLD_DEFAULT, "fa_test_prologue_len");
-    size_t (*fn_dec_len)(const uint8_t *, size_t) = dlsym(RTLD_DEFAULT, "fa_test_decode_insn_len");
-    int (*fn_parse_eol)(const char *, uint32_t *, int *) = dlsym(RTLD_DEFAULT, "fa_test_parse_eol_sym");
-    int (*fn_dec_cbm)(const uint8_t *, size_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_cbm");
-    int (*fn_dec_cbm_fin)(const uint8_t *, size_t, uintptr_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_cbm_fin");
-    int (*fn_dec_goocb)(const uint8_t *, size_t, int32_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_goocb");
-    int (*fn_dec_tlm_full)(const uint8_t *, size_t, uintptr_t, uintptr_t, uintptr_t,
-                           uint32_t *, int32_t *, uintptr_t *) =
-        dlsym(RTLD_DEFAULT, "fa_test_decode_tlm2x_full");
-    int (*fn_dec_enm)(const uint8_t *, size_t, int, uint32_t *, int *) =
-        dlsym(RTLD_DEFAULT, "fa_test_decode_enm");
-    int (*fn_dec_ffm)(const uint8_t *, size_t, uintptr_t, uint32_t *, int *) =
-        dlsym(RTLD_DEFAULT, "fa_test_decode_ffm");
-    int (*fn_cal_list)(const void *, const void *, int, uint16_t *, uint16_t *, uint8_t *, uint16_t *, uint8_t *, uint16_t *) =
-        dlsym(RTLD_DEFAULT, "fa_test_calibrate_list_ext");
-    int (*fn_cal_arr)(void *const *, size_t, int, uint16_t *, uint8_t *, uint16_t *, uint8_t *, uint8_t *) =
-        dlsym(RTLD_DEFAULT, "fa_test_calibrate_ptr_array");
-    int (*fn_tramp)(uintptr_t, size_t, void *, void **) = dlsym(RTLD_DEFAULT, "fa_test_install_trampoline");
-    int (*fn_detour)(uintptr_t, size_t, void *) = dlsym(RTLD_DEFAULT, "fa_test_install_detour");
-    CHECK(fn_prologue && fn_dec_len && fn_parse_eol && fn_dec_cbm && fn_dec_cbm_fin &&
-          fn_dec_goocb && fn_dec_tlm_full && fn_dec_enm && fn_dec_ffm &&
-          fn_cal_list && fn_cal_arr && fn_tramp && fn_detour,
-          "test hooks missing (load libfa_test.so)");
+    if (!has_test_hooks()) {
+        printf("universal: needs an FA_TESTING build, skipping\n");
+        return test_finish("universal");
+    }
 
     // 1. Prologue decoder tests (1.1.110, 2.0.77/2.1.28, endbr64, RIP-rel reject, branch reject)
     const uint8_t p11[] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
         0x41, 0x55, 0x41, 0x54, 0x49, 0x89, 0xfc, 0x53
     };
-    CHECK(fn_prologue(p11, sizeof(p11)) == 15, "1.1.110 prologue should decode to 15B");
+    CHECK(fa_test_prologue_len(p11, sizeof(p11)) == 15, "1.1.110 prologue should decode to 15B");
 
     const uint8_t p2x[] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
         0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28
     };
-    CHECK(fn_prologue(p2x, sizeof(p2x)) == 17, "2.x prologue should decode to 17B");
+    CHECK(fa_test_prologue_len(p2x, sizeof(p2x)) == 17, "2.x prologue should decode to 17B");
 
     const uint8_t pendbr[] = {
         0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5,
         0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54
     };
-    CHECK(fn_prologue(pendbr, sizeof(pendbr)) == 14, "endbr64 prologue should decode to 14B");
+    CHECK(fa_test_prologue_len(pendbr, sizeof(pendbr)) == 14, "endbr64 prologue should decode to 14B");
 
     const uint8_t prip[] = {
         0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0x00, 0x00, 0x00, 0x00,
         0x41, 0x57, 0x41, 0x56
     };
-    CHECK(fn_prologue(prip, sizeof(prip)) == 0, "RIP-rel prologue must be rejected");
+    CHECK(fa_test_prologue_len(prip, sizeof(prip)) == 0, "RIP-rel prologue must be rejected");
 
     const uint8_t pbr[] = {
         0x55, 0x48, 0x89, 0xe5, 0xe8, 0x01, 0x02, 0x03, 0x04,
         0x41, 0x57, 0x41, 0x56, 0x41, 0x55
     };
-    CHECK(fn_prologue(pbr, sizeof(pbr)) == 0, "branching prologue must be rejected");
+    CHECK(fa_test_prologue_len(pbr, sizeof(pbr)) == 0, "branching prologue must be rejected");
 
     // 2. EntityOrderList::update symbol parser
     uint32_t cnt = 0;
     int has_flag = -1;
-    CHECK(fn_parse_eol(
+    CHECK(fa_test_parse_eol_sym(
         "_ZN18EntityOrderHelpers15EntityOrderListIJ13LogisticRobot8InserterEE6updateERSt5arrayINS_19ActiveEntitiesEntryELm60EERN27IntrusiveListImplementationI15UpdatableEntityvLb0ELb0EE8IteratorE",
         &cnt, &has_flag) == 1 && cnt == 60 && has_flag == 0, "parse 1.1 EOL symbol");
-    CHECK(fn_parse_eol(
+    CHECK(fa_test_parse_eol_sym(
         "_ZN18EntityOrderHelpers15EntityOrderListIJ13LogisticRobot8InserterEE6updateERSt5arrayINS_19ActiveEntitiesEntryELm68EEbRN27IntrusiveListImplementationI15UpdatableEntityvLb0ELb0EE8IteratorE",
         &cnt, &has_flag) == 1 && cnt == 68 && has_flag == 1, "parse 2.x EOL symbol");
-    CHECK(fn_parse_eol(
+    CHECK(fa_test_parse_eol_sym(
         "_ZN18EntityOrderHelpers15EntityOrderListIJ13LogisticRobot8InserterEE6updateERSt5arrayINS_19ActiveEntitiesEntryELm74EEbRN27IntrusiveListImplementationI15UpdatableEntityvLb0ELb0EE8IteratorE",
         &cnt, &has_flag) == 1 && cnt == 74 && has_flag == 1, "parse synthetic 2.2 EOL symbol");
-    CHECK(fn_parse_eol(
+    CHECK(fa_test_parse_eol_sym(
         "_ZN18EntityOrderHelpers15EntityOrderListIJ13LogisticRobot8InserterEE6updateERSt5arrayINS_19ActiveEntitiesEntryELm68EEbRN27IntrusiveListImplementationI15UpdatableEntityvLb0ELb0EE8IteratorE.cold",
         &cnt, &has_flag) == 0, "reject .cold clone");
 
@@ -173,7 +152,7 @@ int main(void) {
         0x4c, 0x89, 0xfe, 0x4c, 0x89, 0xf2, 0xff, 0x50, 0x10, 0xc3, 0x90
     };
     uint32_t f7[7] = {0};
-    CHECK(fn_dec_cbm(cbm20, sizeof(cbm20), f7) == 1, "decode 2.0.77 CBM");
+    CHECK(fa_test_decode_cbm(cbm20, sizeof(cbm20), f7) == 1, "decode 2.0.77 CBM");
     CHECK(f7[0] == 0x08 && f7[1] == 0x10 && f7[2] == 0x38 && f7[3] == 0x48 &&
           f7[4] == 0x38 && f7[5] == 0x40 && f7[6] == 2, "2.0.77 CBM offsets exact");
 
@@ -186,10 +165,10 @@ int main(void) {
         0x4c, 0x89, 0xf6, 0x48, 0x89, 0xda, 0xff, 0x50, 0x08, 0xc3, 0x90
     };
     memset(f7, 0, sizeof(f7));
-    CHECK(fn_dec_cbm(cbm21, sizeof(cbm21), f7) == 1, "decode 2.1.28 CBM");
+    CHECK(fa_test_decode_cbm(cbm21, sizeof(cbm21), f7) == 1, "decode 2.1.28 CBM");
     CHECK(f7[0] == 0x10 && f7[1] == 0x18 && f7[2] == 0x28 && f7[3] == 0x30 &&
           f7[4] == 0x38 && f7[5] == 0x80 && f7[6] == 1, "2.1.28 CBM offsets exact");
-    CHECK(fn_dec_cbm_fin(cbm21, sizeof(cbm21), (uintptr_t)cbm21 + 0x1234, f7) == 0,
+    CHECK(fa_test_decode_cbm_fin(cbm21, sizeof(cbm21), (uintptr_t)cbm21 + 0x1234, f7) == 0,
           "CBM with unmatched non-zero finish_addr must fail");
 
     // 4. GOOCB decoder on real 2.0.77 and 2.1.28 snippets
@@ -201,7 +180,7 @@ int main(void) {
         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
     };
     uint32_t rg[2] = {0};
-    CHECK(fn_dec_goocb(goocb20, sizeof(goocb20), -528, rg) == 1 &&
+    CHECK(fa_test_decode_goocb(goocb20, sizeof(goocb20), -528, rg) == 1 &&
           rg[0] == 0xc8 && rg[1] == 0x150, "2.0.77 GOOCB red/grn exact");
     const uint8_t goocb21[] = {
         0x48, 0x8b, 0x87, 0xd0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x06, 0x80, 0x78, 0x20, 0x00,
@@ -210,54 +189,60 @@ int main(void) {
         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
     };
-    CHECK(fn_dec_goocb(goocb21, sizeof(goocb21), -528, rg) == 1 &&
+    CHECK(fa_test_decode_goocb(goocb21, sizeof(goocb21), -528, rg) == 1 &&
           rg[0] == 0xd0 && rg[1] == 0x158, "2.1.28 GOOCB red/grn exact");
-    CHECK(fn_dec_goocb(goocb21, sizeof(goocb21), -128, rg) == 0,
+    CHECK(fa_test_decode_goocb(goocb21, sizeof(goocb21), -128, rg) == 0,
           "GOOCB out-of-range delta must fail");
 
     // 4b. x86-64 decoder regression tests (H3)
     const uint8_t palignr[] = { 0x66, 0x0f, 0x3a, 0x0f, 0xc1, 0x08 }; // palignr $8, %xmm1, %xmm0
-    CHECK(fn_dec_len(palignr, sizeof(palignr)) == 6, "0x0f 0x3a palignr len=6");
+    CHECK(fa_test_decode_insn_len(palignr, sizeof(palignr)) == 6, "0x0f 0x3a palignr len=6");
     const uint8_t pinsrd[] = { 0x66, 0x0f, 0x3a, 0x22, 0x47, 0x10, 0x01 }; // pinsrd $1, 0x10(%rdi), %xmm0
-    CHECK(fn_dec_len(pinsrd, sizeof(pinsrd)) == 7, "0x0f 0x3a pinsrd len=7");
+    CHECK(fa_test_decode_insn_len(pinsrd, sizeof(pinsrd)) == 7, "0x0f 0x3a pinsrd len=7");
     const uint8_t roundsd[] = { 0x66, 0x0f, 0x3a, 0x0b, 0xc1, 0x03 }; // roundsd $3, %xmm1, %xmm0
-    CHECK(fn_dec_len(roundsd, sizeof(roundsd)) == 6, "0x0f 0x3a roundsd len=6");
+    CHECK(fa_test_decode_insn_len(roundsd, sizeof(roundsd)) == 6, "0x0f 0x3a roundsd len=6");
     const uint8_t ptest_3a_disp[] = { 0x66, 0x0f, 0x38, 0x17, 0x47, 0x3a }; // ptest 0x3a(%rdi), %xmm0
-    CHECK(fn_dec_len(ptest_3a_disp, sizeof(ptest_3a_disp)) == 6, "0x0f 0x38 with 0x3a disp len=6");
+    CHECK(fa_test_decode_insn_len(ptest_3a_disp, sizeof(ptest_3a_disp)) == 6, "0x0f 0x38 with 0x3a disp len=6");
     for (uint8_t op = 0x91; op <= 0x97; op++) {
-        CHECK(fn_dec_len(&op, 1) == 1, "xchg rAX,reg len=1");
+        CHECK(fa_test_decode_insn_len(&op, 1) == 1, "xchg rAX,reg len=1");
     }
     const uint8_t enter_ins[] = { 0xc8, 0x10, 0x00, 0x01 };
-    CHECK(fn_dec_len(enter_ins, sizeof(enter_ins)) == 4, "enter len=4");
+    CHECK(fa_test_decode_insn_len(enter_ins, sizeof(enter_ins)) == 4, "enter len=4");
     const uint8_t one_b[] = { 0x9b, 0x6c, 0x6d, 0x6e, 0x6f, 0xec, 0xed, 0xee, 0xef, 0xf1, 0xfa, 0xfb };
     for (size_t i = 0; i < sizeof(one_b); i++) {
-        CHECK(fn_dec_len(&one_b[i], 1) == 1, "1-byte opcode len=1");
+        CHECK(fa_test_decode_insn_len(&one_b[i], 1) == 1, "1-byte opcode len=1");
     }
     const uint8_t io_imm[] = { 0xe4, 0x80 };
-    CHECK(fn_dec_len(io_imm, sizeof(io_imm)) == 2, "in al, imm8 len=2");
+    CHECK(fa_test_decode_insn_len(io_imm, sizeof(io_imm)) == 2, "in al, imm8 len=2");
     const uint8_t vzeroupper[] = { 0xc5, 0xf8, 0x77 };
-    CHECK(fn_dec_len(vzeroupper, sizeof(vzeroupper)) == 3, "vzeroupper len=3");
+    CHECK(fa_test_decode_insn_len(vzeroupper, sizeof(vzeroupper)) == 3, "vzeroupper len=3");
     const uint8_t evex[] = { 0x62, 0xf1, 0x7c, 0x48, 0x28, 0xc1 };
-    CHECK(fn_dec_len(evex, sizeof(evex)) == 6, "EVEX 0x62 decoded cleanly len=6");
+    CHECK(fa_test_decode_insn_len(evex, sizeof(evex)) == 6, "EVEX 0x62 decoded cleanly len=6");
     const uint8_t ret_long[16] = { 0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0xc3 };
-    CHECK(fn_dec_len(ret_long, sizeof(ret_long)) == 0, "over-15B ret rejected");
+    CHECK(fa_test_decode_insn_len(ret_long, sizeof(ret_long)) == 0, "over-15B ret rejected");
 
-    // 4c. Real C function trampoline & detour tests
-    CHECK(fn_tramp((uintptr_t)&tramp_target, 64, (void *)&tramp_hook, (void **)&orig_tramp_target) == 1,
+    // Real C function trampoline and detour checks including second trampoline W^X flip
+    CHECK(fa_test_install_trampoline((uintptr_t)&tramp_target, 20, (void *)&tramp_hook, (void **)&orig_tramp_target) == 1,
           "install trampoline on C function");
     CHECK(tramp_target(5) == 16 && tramp_hook_calls == 1, "trampoline hook invoked cleanly");
-    CHECK(fn_detour((uintptr_t)&detour_target, 64, (void *)&detour_hook) == 1,
+    CHECK(fa_test_install_trampoline((uintptr_t)&tramp_target_2, 20, (void *)&tramp_hook_2, (void **)&orig_tramp_target_2) == 1,
+          "install second trampoline on C function");
+    CHECK(tramp_target(5) == 16 && tramp_hook_calls == 2, "first trampoline stays executable");
+    CHECK(tramp_target_2(5) == 27 && tramp_hook_2_calls == 1, "second trampoline hook invoked cleanly");
+    CHECK(fa_test_install_detour((uintptr_t)&detour_target, 20, (void *)&detour_hook) == 1,
           "install detour on C function");
     CHECK(detour_target(5) == 15 && detour_hook_calls == 1, "detour hook invoked cleanly");
 
-    // 5. Synthetic object-graph auto-calibration (node_off, 1-hop, 2-hop, 3-hop, hub rejection)
+    // Promote SynthEnt callsite so ents reside in a dedicated arena
+    for (int i = 0; i < 64; i++) free(alloc_synth_ent());
+
     const int N = 32;
     SimpleChild *shared_hub = (SimpleChild *)calloc(1, sizeof(SimpleChild));
     SynthEnt *ents[N];
     ListNode sent = {NULL, NULL};
     ListNode *prev = &sent;
     for (int i = 0; i < N; i++) {
-        ents[i] = (SynthEnt *)calloc(1, sizeof(SynthEnt));
+        ents[i] = alloc_synth_ent();
         ents[i]->ch1 = (ChildWithSub *)calloc(1, sizeof(ChildWithSub));
         ents[i]->ch1->sub = (SubLeaf *)calloc(1, sizeof(SubLeaf));
         ents[i]->ch1->sub->sub2 = (Sub2Leaf *)calloc(1, sizeof(Sub2Leaf));
@@ -279,7 +264,7 @@ int main(void) {
     uint8_t nch = 0, ch_sub[6] = {0}, ch_sub2[6] = {0};
     uint16_t ch_offs[6] = {0}, ch_sub_off[6] = {0};
     CHECK(sizeof(SynthEnt) >= 192, "SynthEnt >= 192B");
-    CHECK(fn_cal_list(sent.next, &sent, 0, &node_off, &body, &nch, ch_offs, ch_sub, ch_sub_off) == 1,
+    CHECK(fa_test_calibrate_list_ext(sent.next, &sent, 0, &node_off, &body, &nch, ch_offs, ch_sub, ch_sub_off) == 1,
           "calibrate synthetic list");
     CHECK(node_off == (uint16_t)__builtin_offsetof(SynthEnt, node), "exact node_off");
     CHECK(body >= 192, "calibrated body >= 192B");
@@ -305,7 +290,7 @@ int main(void) {
     memset(ch_offs, 0, sizeof(ch_offs));
     memset(ch_sub, 0, sizeof(ch_sub));
     memset(ch_sub2, 0, sizeof(ch_sub2));
-    CHECK(fn_cal_arr(ent_ptrs, N, 0, &body, &nch, ch_offs, ch_sub, ch_sub2) == 1,
+    CHECK(fa_test_calibrate_ptr_array(ent_ptrs, N, 0, &body, &nch, ch_offs, ch_sub, ch_sub2) == 1,
           "calibrate synthetic pointer array");
     free(ent_ptrs);
     int arr_ch1 = 0, arr_sub2 = 0, arr_hub = 0;
@@ -339,14 +324,11 @@ int main(void) {
     };
     uint32_t ef[9] = {0};
     int emode = 0;
-    CHECK(fn_dec_enm(enm21, sizeof(enm21), 0, ef, &emode) == 1 && emode == 1 &&
+    CHECK(fa_test_decode_enm(enm21, sizeof(enm21), 0, ef, &emode) == 1 && emode == 1 &&
           ef[0] == 0x90 && ef[1] == 0x28 && ef[2] == 0x10 && ef[3] == 0x38 && ef[4] == 0x40,
           "decode 2.1.28 ENM Mode 1");
-    int (*fn_dec_enm_mem)(const uint8_t *, size_t, int, uint32_t *) =
-        dlsym(RTLD_DEFAULT, "fa_test_decode_enm_mem");
-    CHECK(fn_dec_enm_mem != NULL, "fa_test_decode_enm_mem missing");
     uint32_t em[4] = {0};
-    CHECK(fn_dec_enm_mem(enm21, sizeof(enm21), 0, em) == 1 &&
+    CHECK(fa_test_decode_enm_mem(enm21, sizeof(enm21), 0, em) == 1 &&
           em[0] == 0x28 && em[1] == 0x30 && em[2] == 0x30 && em[3] == 0x08,
           "decode 2.1.28 ENM ESG members vector");
 
@@ -367,7 +349,7 @@ int main(void) {
         0x90, 0x90, 0x90, 0x90, 0x90
     };
     memset(ef, 0, sizeof(ef)); emode = 0;
-    CHECK(fn_dec_enm(enm20, sizeof(enm20), 0, ef, &emode) == 1 && emode == 2 &&
+    CHECK(fa_test_decode_enm(enm20, sizeof(enm20), 0, ef, &emode) == 1 && emode == 2 &&
           ef[0] == 0x60 && ef[1] == 0x10 && ef[2] == 0x10 &&
           ef[5] == 0x160 && ef[6] == 0x170 && ef[7] == 0x28 && ef[8] == 0x30,
           "decode 2.0.77 ENM Mode 2");
@@ -386,7 +368,7 @@ int main(void) {
         0x90, 0x90, 0x90, 0x90
     };
     memset(ef, 0, sizeof(ef)); emode = 0;
-    CHECK(fn_dec_enm(enm11, sizeof(enm11), 1, ef, &emode) == 1 && emode == 2 &&
+    CHECK(fa_test_decode_enm(enm11, sizeof(enm11), 1, ef, &emode) == 1 && emode == 2 &&
           ef[0] == 0 && ef[1] == 0 && ef[2] == 0x10 &&
           ef[5] == 0x160 && ef[6] == 0x170 && ef[7] == 0x28 && ef[8] == 0x30,
           "decode 1.1.110 ENM Mode 2");
@@ -407,7 +389,7 @@ int main(void) {
     };
     uint32_t ff[5] = {0};
     int pre_cl = -1;
-    CHECK(fn_dec_ffm(ffm21, sizeof(ffm21), 0x100000ULL, ff, &pre_cl) == 1 && pre_cl == 1 &&
+    CHECK(fa_test_decode_ffm(ffm21, sizeof(ffm21), 0x100000ULL, ff, &pre_cl) == 1 && pre_cl == 1 &&
           ff[0] == 0x0d && ff[1] == 0x18 && ff[2] == 0x20 && ff[3] == 0x28 && ff[4] == 0xa8,
           "decode 2.1.28 shrink-wrapped FFM");
 
@@ -423,7 +405,7 @@ int main(void) {
         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
     };
     memset(ff, 0, sizeof(ff)); pre_cl = -1;
-    CHECK(fn_dec_ffm(ffm20, sizeof(ffm20), 0x200000ULL, ff, &pre_cl) == 1 && pre_cl == 0 &&
+    CHECK(fa_test_decode_ffm(ffm20, sizeof(ffm20), 0x200000ULL, ff, &pre_cl) == 1 && pre_cl == 0 &&
           ff[0] == 0x00 && ff[1] == 0x18 && ff[2] == 0x20 && ff[3] == 0x28 && ff[4] == 0x00,
           "decode 2.0.77 FFM");
 
@@ -464,7 +446,7 @@ int main(void) {
         if (tlm21[i] == 0xe8 && tlm21[i+2] == 0x01) off_fin = i;
         if (tlm21[i] == 0xe8 && tlm21[i+2] == 0x02) off_upd = i;
     }
-    CHECK(fn_dec_tlm_full(tlm21, sizeof(tlm21), tbase,
+    CHECK(fa_test_decode_tlm2x_full(tlm21, sizeof(tlm21), tbase,
                           tbase + off_upd + 5 + 0x200, tbase + off_fin + 5 + 0x100,
                           tf, &nd, &cvt) == 1 &&
           tf[0] == 0x88 && tf[1] == 0x90 && tf[2] == 0x38 &&
@@ -508,16 +490,13 @@ int main(void) {
         if (tlm_alias[i] == 0xe8 && tlm_alias[i+2] == 0x01) off_fin = i;
         if (tlm_alias[i] == 0xe8 && tlm_alias[i+2] == 0x02) off_upd = i;
     }
-    CHECK(fn_dec_tlm_full(tlm_alias, sizeof(tlm_alias), tbase,
+    CHECK(fa_test_decode_tlm2x_full(tlm_alias, sizeof(tlm_alias), tbase,
                           tbase + off_upd + 5 + 0x200, tbase + off_fin + 5 + 0x100,
                           tf, &nd, &cvt) == 1 &&
           tf[8] == 0x00 && tf[11] == 0x30 && tf[8] != tf[11],
           "TLM H9: grp_ctx_off=0 does not alias grp_iter_off=0x30");
 
-    // 10. PGSP Wave-0 ENM (Mode 1 & Mode 2) + FFM walker safety test
-    int (*fn_pgsp_walk)(void *, int, void *, uint32_t) =
-        dlsym(RTLD_DEFAULT, "fa_test_pgsp_walk_enm_ffm");
-    CHECK(fn_pgsp_walk != NULL, "fa_test_pgsp_walk_enm_ffm missing");
+    // PGSP Wave 0 ENM and FFM walker checks
     {
         typedef struct { void *next; void *prev; } SNode;
         // Mode 1: ENM -> Net -> Sub -> ESG** vector
@@ -539,9 +518,11 @@ int main(void) {
         enm1_hdr->next = &net1->node; enm1_hdr->prev = &net1->node;
         net1->node.next = enm1_hdr; net1->node.prev = enm1_hdr;
 
-        // FFM: { FluidBox **b, **e }
-        struct { void **b; void **e; } ffm = { esg_vec, esg_vec + N };
-        CHECK(fn_pgsp_walk(enm1_hdr, 1, &ffm, 0x50) == 1, "PGSP ENM Mode 1 + FFM walk");
+        // FFM vector pair allocated in pool
+        typedef struct { void **b; void **e; } SFfm;
+        SFfm *ffm = (SFfm *)calloc(1, sizeof(SFfm));
+        ffm->b = esg_vec; ffm->e = esg_vec + N;
+        CHECK(fa_test_pgsp_walk_enm_ffm(enm1_hdr, 1, ffm, 0x50) == 1, "PGSP ENM Mode 1 + FFM walk");
 
         // Mode 2: ENM -> Net -> Sub -> balanced 7-node _Rb_tree -> vector<EES*>
         typedef struct {
@@ -567,59 +548,52 @@ int main(void) {
         sub2->hdr_parent = tn[3]; sub2->hdr_left = tn[0]; sub2->hdr_right = tn[6];
         sub2->node.next = &net1->sub_hdr; sub2->node.prev = &net1->sub_hdr;
         net1->sub_hdr.next = &sub2->node; net1->sub_hdr.prev = &sub2->node;
-        CHECK(fn_pgsp_walk(enm1_hdr, 2, NULL, 0) == 1, "PGSP ENM Mode 2 _Rb_tree walk");
+        CHECK(fa_test_pgsp_walk_enm_ffm(enm1_hdr, 2, NULL, 0) == 1, "PGSP ENM Mode 2 _Rb_tree walk");
 
-        // 11. FA_SCOUT ENM (Mode 1 & Mode 2) + FFM walker safety test
-        int (*fn_scout_walk)(void *, int, void *, uint32_t, unsigned long long *) =
-            dlsym(RTLD_DEFAULT, "fa_test_scout_walk_enm_ffm");
-        CHECK(fn_scout_walk != NULL, "fa_test_scout_walk_enm_ffm missing");
+        // FA_SCOUT ENM and FFM walker safety checks
         unsigned long long s_objs = 0;
-        CHECK(fn_scout_walk(enm1_hdr, 2, &ffm, 0x50, &s_objs) == 1 &&
+        CHECK(fa_test_scout_walk_enm_ffm(enm1_hdr, 2, ffm, 0x50, &s_objs) == 1 &&
               s_objs >= (unsigned long long)(3 * (N * 7 + N)),
               "SCOUT ENM Mode 2 (7-node RB-tree) + FFM walk (modes 1/2/3)");
         sub1->node.next = &net1->sub_hdr; sub1->node.prev = &net1->sub_hdr;
         net1->sub_hdr.next = &sub1->node; net1->sub_hdr.prev = &sub1->node;
         s_objs = 0;
-        CHECK(fn_scout_walk(enm1_hdr, 1, NULL, 0, &s_objs) == 1 &&
+        CHECK(fa_test_scout_walk_enm_ffm(enm1_hdr, 1, NULL, 0, &s_objs) == 1 &&
               s_objs >= (unsigned long long)(3 * N),
               "SCOUT ENM Mode 1 walk (modes 1/2/3)");
 
         // Large-span (> 64 KiB -> KIND_LARGE_HEAD) pointer array test for FFM/ENM
         void **big_vec = (void **)calloc(10000, sizeof(void *));
         for (int i = 0; i < 10000; i++) big_vec[i] = ents[i % N];
-        struct { void **b; void **e; } big_ffm = { big_vec, big_vec + 10000 };
+        SFfm *big_ffm = (SFfm *)calloc(1, sizeof(SFfm));
+        big_ffm->b = big_vec; big_ffm->e = big_vec + 10000;
         s_objs = 0;
-        CHECK(fn_scout_walk(NULL, 1, &big_ffm, 0x50, &s_objs) == 1 && s_objs == 30000ULL,
+        CHECK(fa_test_scout_walk_enm_ffm(NULL, 1, big_ffm, 0x50, &s_objs) == 1 && s_objs == 30000ULL,
               "SCOUT FFM large-span vector walk (modes 1/2/3)");
+        free(big_ffm);
         free(big_vec);
+        free(ffm);
 
         for (int ti = 0; ti < 7; ti++) free(tn[ti]);
         free(enm1_hdr); free(sub2); free(esg_vec); free(sub1); free(net1);
     }
 
-    // 12. FA_TL_OPT detour test (live *iter_ptr mutation + batching across modes 1, 2, 3)
-    int (*fn_tl_run)(int, int, int *, int *) = dlsym(RTLD_DEFAULT, "fa_test_tl_detour_run");
-    CHECK(fn_tl_run != NULL, "fa_test_tl_detour_run missing");
+    // FA_TL_OPT detour checks across modes 1 2 3
     for (int m = 1; m <= 3; m++) {
         for (int b = 1; b <= 4; b += 3) {
             int vis = 0, fin = 0;
-            CHECK(fn_tl_run(m, b, &vis, &fin) == 1 && vis == 4 && fin == 2,
-                  "FA_TL_OPT live-iterator mutation & ctx restore");
+            CHECK(fa_test_tl_detour_run(m, b, &vis, &fin) == 1 && vis == 4 && fin == 2,
+                  "FA_TL_OPT live iterator mutation and ctx restore");
         }
     }
 
-    // 13. Dual-scout topology selection & SPSC ring 3-hop child chasing test
-    int (*fn_pick2)(int *, int *, int *) = dlsym(RTLD_DEFAULT, "fa_test_scout_pick_second_cpu");
-    CHECK(fn_pick2 != NULL, "fa_test_scout_pick_second_cpu missing");
+    // Dual scout topology selection and SPSC ring chase checks
     int c0 = -9, c2 = -9, rej = -9;
-    CHECK(fn_pick2(&c0, &c2, &rej) == 1 && rej == -1, "scout_pick_second_cpu distinct/reject check");
+    CHECK(fa_test_scout_pick_second_cpu(&c0, &c2, &rej) == 1 && rej == -1, "scout_pick_second_cpu distinct/reject check");
 
-    int (*fn_dual_ring)(void *, void *, unsigned long long *, unsigned long long *) =
-        dlsym(RTLD_DEFAULT, "fa_test_scout_dual_ring");
-    CHECK(fn_dual_ring != NULL, "fa_test_scout_dual_ring missing");
     unsigned long long d_ents = 0, d_skips = 0;
-    CHECK(fn_dual_ring(sent.next, &sent, &d_ents, &d_skips) == 1 && d_ents == (unsigned long long)(N + 1) && d_skips > 0ULL,
-          "dual-scout SPSC ring 3-hop chase & fast-forward skip");
+    CHECK(fa_test_scout_dual_ring(sent.next, &sent, &d_ents, &d_skips) == 1 && d_ents == (unsigned long long)(N + 1) && d_skips > 0ULL,
+          "dual scout SPSC ring chase and fast forward skip");
 
     for (int i = 0; i < N; i++) {
         free((void *)ents[i]->vec_beg);
@@ -631,6 +605,6 @@ int main(void) {
     }
     free(shared_hub);
 
-    printf("universal: OK\n");
-    return 0;
+    heap_check("end");
+    return test_finish("universal");
 }

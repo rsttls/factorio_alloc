@@ -8,7 +8,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 cd tests
 make test            # build everything and run the quick suite, about a minute
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
-./run.sh matrix      # quick tests across 19 combinations of FA_* flags
+./run.sh matrix      # quick tests across 24 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
@@ -33,7 +33,7 @@ of the allocator.
 | `libfa_clang.so` | `fa_testing.c` built with clang, which ignores `__attribute__((optimize))` |
 | `libfa_v3.so`, `libfa_v4.so` | release build for AVX2 and AVX-512, only disassembled, so they build on any CPU |
 
-`fa_testing.c` includes `factorio_alloc.c` directly, so it can read all of its
+`fa_testing.c` includes `factorio_alloc.c` directly (plus modular hook files `lib/fa_test_*.c`), so it can read all of its
 static state, and adds `fa_test_check_heap()`, a full consistency check of the
 allocator state (page bitmap against page kinds, slab bitmaps against
 `free_count`, arena heaps, live page counters, OS fallback table, free lists),
@@ -65,6 +65,8 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |
 | `check_prologue.sh` | no allocation entry point that finds its caller through the frame pointer may realign its stack. Static, so it catches the problem on any CPU |
 | `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |
+| `universal` | Factorio symbol/code decoders (EOL, CBM, GOOCB, TLM, ENM, FFM), list/ptr-array calibrator, thunk decode, trampoline install |
+| `features` | huge text 2 MiB remap, PGSP E2E profile check, ENM/FFM record and scout walks, TL detour, dual-scout CPU picker and ring buffer |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two

@@ -476,41 +476,43 @@ int32_t fa_test_cb_decode_thunk(const uint8_t *fn) {
 
 static void *cb_stress_worker(void *arg) {
     int tid = (int)(uintptr_t)arg;
-    // Dummy vtable pointing to a stub thunk returning delta = -512
+    // Two thunks with distinct deltas placed on colliding cache slots
     static const uint8_t thunk_a[] = { 0x48, 0x81, 0xef, 0x00, 0x02, 0x00, 0x00, 0xe9, 0x00, 0x00, 0x00, 0x00 };
     static const uint8_t thunk_b[] = { 0xf3, 0x0f, 0x1e, 0xfa, 0x48, 0x83, 0xef, 0x20, 0xe9, 0x00, 0x00, 0x00, 0x00 };
-    void *vt_a[8] = {0};
-    void *vt_b[8] = {0};
-    vt_a[1] = (void *)thunk_a;
-    vt_b[1] = (void *)thunk_b;
-    uint32_t saved_vt = fa_cbm.vt_idx;
-    fa_cbm.vt_idx = 1;
-    for (int i = 0; i < 2000; i++) {
-        int32_t d = 0;
-        uint32_t ig = 0;
-        uintptr_t vt = ((i + tid) & 1) ? (uintptr_t)vt_a : (uintptr_t)vt_b;
-        cb_lookup_vt(cb_vt_cache, vt, &d, &ig);
-        int32_t expect = ((i + tid) & 1) ? -512 : -32;
-        if (d != expect) {
-            fa_cbm.vt_idx = saved_vt;
-            return (void *)1;
+    void *vts[256][4];
+    memset(vts, 0, sizeof(vts));
+    for (int i = 0; i < 256; i++) {
+        vts[i][1] = (i & 1) ? (void *)thunk_a : (void *)thunk_b;
+    }
+    for (int iter = 0; iter < 64; iter++) {
+        for (int i = 0; i < 256; i++) {
+            int idx = (i + tid) & 255;
+            int32_t d = 0;
+            uint32_t ig = 0;
+            cb_lookup_vt(cb_vt_cache, (uintptr_t)vts[idx], &d, &ig);
+            int32_t expect = (idx & 1) ? -512 : -32;
+            if (d != expect) return (void *)1;
         }
     }
-    fa_cbm.vt_idx = saved_vt;
     return NULL;
 }
 
 int fa_test_cb_vt_stress(void) {
+    uint32_t saved_vt = fa_cbm.vt_idx;
+    fa_cbm.vt_idx = 1;
     pthread_t th[4];
+    int created = 0;
     for (int i = 0; i < 4; i++) {
-        if (pthread_create(&th[i], NULL, cb_stress_worker, (void *)(uintptr_t)i) != 0) return -1;
+        if (pthread_create(&th[i], NULL, cb_stress_worker, (void *)(uintptr_t)i) != 0) break;
+        created++;
     }
-    int bad = 0;
-    for (int i = 0; i < 4; i++) {
+    int bad = (created != 4);
+    for (int i = 0; i < created; i++) {
         void *ret = NULL;
         pthread_join(th[i], &ret);
         if (ret != NULL) bad++;
     }
+    fa_cbm.vt_idx = saved_vt;
     return bad ? -1 : 0;
 }
 
@@ -524,6 +526,7 @@ int fa_test_scout_lifecycle(void) {
         cfg_scout_threads = thr;
         for (int iter = 0; iter < 25; iter++) {
             __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&scout_shutting_down, 0, __ATOMIC_RELEASE);
             scout_ensure_started();
             if (!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {
                 break;
@@ -728,29 +731,47 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     uint64_t saved_enm_lt = pgsp_enm_last_tick, saved_ffm_lt = pgsp_ffm_last_tick;
     uint32_t **saved_sord = pgsp_slab_ord;
 
-    // Pick a sample object from enm_ptr or ffm_ptr to locate its arena & slab head
+    // Locate a dedicated arena object from enm_ptr or ffm_ptr
     void *sample_obj = NULL;
+    void *const *vec_b = NULL;
+    void *const *vec_e = NULL;
     if (enm_ptr) {
         uint8_t *net = *(uint8_t **)enm_ptr;
         if (net && net != (uint8_t *)enm_ptr) {
             uint8_t *sub = *(uint8_t **)(net + 0x10);
             if (sub && sub != (uint8_t *)(net + 0x10)) {
                 if (enm_mode == 1) {
-                    void **gb = *(void ***)(sub + 0x20);
-                    if (gb) sample_obj = gb[0];
+                    vec_b = *(void *const **)(sub + 0x20);
+                    vec_e = *(void *const **)(sub + 0x28);
                 } else {
                     uint8_t *tn = *(uint8_t **)(sub + 0x30);
                     if (tn && tn != (uint8_t *)(sub + 0x20)) {
-                        void **vb = *(void ***)(tn + 0x28);
-                        if (vb) sample_obj = vb[0];
+                        vec_b = *(void *const **)(tn + 0x28);
+                        vec_e = *(void *const **)(tn + 0x30);
                     }
                 }
             }
         }
     }
-    if (!sample_obj && ffm_ptr) {
-        void **fb = *(void ***)ffm_ptr;
-        if (fb) sample_obj = fb[0];
+    if (!vec_b && ffm_ptr) {
+        vec_b = *(void *const **)ffm_ptr;
+        vec_e = *(void *const **)((uint8_t *)ffm_ptr + 8);
+    }
+    if (vec_b && vec_e && vec_e > vec_b) {
+        uintptr_t pbase = (uintptr_t)pool_base;
+        size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+        for (void *const *it = vec_b; it < vec_e; it++) {
+            void *cand = *it;
+            uintptr_t off = (uintptr_t)cand - pbase;
+            if (!cand || off >= psz) continue;
+            uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+            uint32_t h = page_metas[pidx].head_page;
+            uint16_t a = page_metas[h].arena_id;
+            if (a < MAX_ARENAS && !arenas[a].is_nursery && page_metas[h].num_slots > 0) {
+                sample_obj = cand;
+                break;
+            }
+        }
     }
 
     int setup_ord = 0;
@@ -855,7 +876,7 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     int ok = 1;
     if (enm_ptr && __atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
     if (ffm_ptr && __atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
-    if (setup_ord && (pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 1)) ok = 0;
+    if (!setup_ord || pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 1) ok = 0;
 
     if (setup_ord) {
         uint32_t cap = pgsp_rec_snap_ord[aid];
@@ -1170,10 +1191,25 @@ int fa_test_scout_pick_second_cpu(int *out_cpu0, int *out_cpu2, int *out_reject_
     __atomic_store_n(&scout_lead_low, saved_ll, __ATOMIC_RELAXED);
     cfg_scout_cpu = saved_c1;
     cfg_scout_cpu2 = saved_c2;
+    cpu_set_t avail;
+    CPU_ZERO(&avail);
+    if (sched_getaffinity(0, sizeof(avail), &avail) == 0) {
+        CPU_AND(&l3, &l3, &avail);
+    }
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int need_two = (ncpu >= 4 && CPU_COUNT(&l3) >= 6);
     if (need_two && (c2 < 0 || c2 == c0)) return 0;
     return (rej == -1 && (c2 < 0 || (c2 != main_cpu && c2 != c0 && !CPU_ISSET(c2, &s0))));
+}
+
+typedef struct {
+    uint16_t ep16;
+} TestRingWalkArg;
+
+static void *test_ring_walk_thread(void *arg) {
+    TestRingWalkArg *a = (TestRingWalkArg *)arg;
+    scout2_walk_ring(a->ep16);
+    return NULL;
 }
 
 int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents,
@@ -1184,6 +1220,8 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
     FaListPlan saved_esg = *scout_esg_plan_get();
     ScoutRingItem *saved_ring = scout_ring;
     uint64_t saved_wr = scout_ring_wr, saved_rd = scout_ring_rd;
+    int saved_s2_state = __atomic_load_n(&scout2_shared.state, __ATOMIC_ACQUIRE);
+    int saved_s2_shut = __atomic_load_n(&scout2_shared.shutdown, __ATOMIC_ACQUIRE);
 
     cfg_scout = 1;
     uintptr_t pbase = (uintptr_t)pool_base;
@@ -1210,8 +1248,8 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
         return 0;
     }
     scout_ring = tmp_ring;
-    scout_ring_wr = 0ULL;
-    scout_ring_rd = 0ULL;
+    __atomic_store_n(&scout_ring_wr, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ring_rd, 0ULL, __ATOMIC_RELEASE);
 
     const uint16_t ep16 = 0x1234U;
     unsigned long long pushed = 0;
@@ -1221,42 +1259,53 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
         pushed++;
         cur = *(void *const *)cur;
     }
-    // Push a stale-epoch item and an ESG item
+    // Push one stale epoch item and one ESG item
     scout_ring_push((uintptr_t)head, 0U, (uint16_t)(ep16 + 1U));
     uint8_t *esg_obj = (uint8_t *)head - (size_t)tmp_p0.node_off;
     scout_ring_push((uintptr_t)esg_obj, SCOUT_RING_ESG, ep16);
 
-    uint32_t lines = 0;
-    uint64_t sink = 0;
-    unsigned long long ents = 0, skips = 0;
-    uint64_t rd = 0ULL;
-    uint64_t wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
-    while (rd < wr) {
-        ScoutRingItem it = scout_ring[rd & SCOUT_RING_MASK];
-        rd++;
-        scout2_process_ring_item(&it, ep16, 1, pbase, hw, &lines, &sink, &ents);
+    unsigned long long base_ents = __atomic_load_n(&scout2_stat_ents, __ATOMIC_RELAXED);
+    unsigned long long base_skips = __atomic_load_n(&scout2_stat_skips, __ATOMIC_RELAXED);
+
+    __atomic_store_n(&scout2_shared.shutdown, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.epoch, (uint64_t)ep16, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.state, 2, __ATOMIC_RELEASE);
+    TestRingWalkArg warg = { ep16 };
+    pthread_t wt;
+    int ok = 0;
+    if (pthread_create(&wt, NULL, test_ring_walk_thread, &warg) == 0) {
+        usleep(5000);
+        __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+        pthread_join(wt, NULL);
+
+        unsigned long long drain_ents = __atomic_load_n(&scout2_stat_ents, __ATOMIC_RELAXED) - base_ents;
+
+        // Start walker first then burst push items so live loop triggers fast forward
+        __atomic_store_n(&scout2_shared.state, 2, __ATOMIC_RELEASE);
+        if (pthread_create(&wt, NULL, test_ring_walk_thread, &warg) == 0) {
+            usleep(1000);
+            for (int i = 0; i < 3000; i++) {
+                scout_ring_push((uintptr_t)head, 0U, ep16);
+            }
+            usleep(5000);
+            __atomic_store_n(&scout2_shared.state, 0, __ATOMIC_RELEASE);
+            pthread_join(wt, NULL);
+        }
+        unsigned long long skips = __atomic_load_n(&scout2_stat_skips, __ATOMIC_RELAXED) - base_skips;
+        if (out_ents)  *out_ents = drain_ents;
+        if (out_skips) *out_skips = skips;
+        ok = (drain_ents == pushed + 1ULL && skips > 0ULL);
     }
 
-    // Also push 600 items and verify >512 fast-forward logic skips stale backlog
-    for (int i = 0; i < 600; i++) {
-        scout_ring_push((uintptr_t)head, 0U, ep16);
-    }
-    wr = __atomic_load_n(&scout_ring_wr, __ATOMIC_ACQUIRE);
-    if ((wr - rd) > 512ULL) {
-        uint64_t target = wr - 64ULL;
-        skips += (target - rd);
-        rd = target;
-    }
-    (void)sink;
-    if (out_ents)  *out_ents = ents;
-    if (out_skips) *out_skips = skips;
-
+    __atomic_store_n(&scout2_shared.state, saved_s2_state, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout2_shared.shutdown, saved_s2_shut, __ATOMIC_RELEASE);
     munmap(tmp_ring, rbytes);
     scout_ring = saved_ring;
-    scout_ring_wr = saved_wr;
-    scout_ring_rd = saved_rd;
+    __atomic_store_n(&scout_ring_wr, saved_wr, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_ring_rd, saved_rd, __ATOMIC_RELEASE);
     scout_esg_plan_put(&saved_esg);
     scout_eol_plan_put(0, &saved_p0);
     cfg_scout = saved_mode;
-    return (ents == pushed + 1ULL && lines > 0U && skips > 0ULL);
+    return ok;
 }
+

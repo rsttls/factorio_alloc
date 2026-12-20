@@ -6,6 +6,7 @@ B       := build
 SRC     := ../factorio_alloc.c
 DEPS    := $(SRC) $(wildcard ../src/*.h ../src/*.c)
 TSRC    := lib/fa_testing.c
+TDEPS   := $(wildcard lib/*.c lib/*.h)
 
 LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread
 # Tests write the whole usable size, which fortified builds report as overflow
@@ -28,14 +29,14 @@ $(B)/libfa_release.so: $(DEPS) | $(B)
 $(B)/libfa_v%.so: $(DEPS) | $(B)
 	$(CC) $(subst native,x86-64-v$*,$(LIB_FLAGS)) $(SRC) -o $@
 
-$(B)/libfa_test.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
+$(B)/libfa_test.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 	$(CC) $(LIB_FLAGS) $< -o $@
 
-$(B)/libfa_ubsan.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
+$(B)/libfa_ubsan.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 	$(CC) -O1 -g -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread \
 	      -fsanitize=undefined -fno-sanitize-recover=all $< -o $@
 
-$(B)/libfa_clang.so: $(TSRC) $(DEPS) lib/fa_test_api.h | $(B)
+$(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 	$(CLANG) -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -Wno-unknown-attributes $< -o $@
 
 $(B)/%: cases/%.c $(HEADERS) | $(B)
