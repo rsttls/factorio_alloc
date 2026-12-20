@@ -81,6 +81,18 @@ FA_TEST_HOOK int    fa_test_tl_detour_run(int mode, int batch, int *out_visits, 
 FA_TEST_HOOK int    fa_test_scout_pick_second_cpu(int *out_cpu0, int *out_cpu2, int *out_reject_all);
 FA_TEST_HOOK int    fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents,
                                             unsigned long long *out_skips);
+FA_TEST_HOOK int    fa_test_sym_info(uint32_t *out_sym_count, char *out_bid, size_t bid_cap,
+                                     uintptr_t *out_x_start, uintptr_t *out_x_end);
+FA_TEST_HOOK int    fa_test_sym_lookup(uintptr_t pc, uint64_t *out_start, uint64_t *out_end,
+                                       char *out_name, size_t cap);
+FA_TEST_HOOK uint8_t fa_test_sym_classify(const char *mangled, uint32_t slot_size);
+FA_TEST_HOOK uint8_t fa_test_sym_tier_classify(const char *mangled, int tier_level, int target_proc);
+FA_TEST_HOOK void   fa_test_sym_format(const char *mangled, char *out, size_t cap);
+FA_TEST_HOOK void   fa_test_sym_parse_build_id(const uint8_t *note, size_t sz, char *out_bid, size_t cap);
+FA_TEST_HOOK int    fa_test_func_arena_ops(void);
+FA_TEST_HOOK int    fa_test_tier_alloc_check(void);
+FA_TEST_HOOK int    fa_test_unwrap_check(uintptr_t pc);
+FA_TEST_HOOK int32_t fa_test_unwrap_decode_buf(const uint8_t *buf, size_t len, size_t pc_off);
 
 #ifdef __cplusplus
 }

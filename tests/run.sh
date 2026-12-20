@@ -81,6 +81,7 @@ suite_quick() {
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
     run "universal"                           300 libfa_test.so $T -- $B/universal
     run "features"                            300 libfa_test.so $T -- $B/features
+    run "sym_tier_layout"                     300 libfa_test.so $T -- $B/sym_tier_layout
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
@@ -120,6 +121,7 @@ suite_full() {
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
         run "$lib universal"                      300 $lib $T -- $B/universal
         run "$lib features"                       300 $lib $T -- $B/features
+        run "$lib sym_tier_layout"                300 $lib $T -- $B/sym_tier_layout
     done
 }
 

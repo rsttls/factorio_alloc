@@ -1309,3 +1309,4 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
     return ok;
 }
 
+#include "fa_test_sym.c"

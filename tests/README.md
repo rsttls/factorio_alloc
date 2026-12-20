@@ -67,6 +67,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |
 | `universal` | Factorio symbol/code decoders (EOL, CBM, GOOCB, TLM, ENM, FFM), list/ptr-array calibrator, thunk decode, trampoline install |
 | `features` | huge text 2 MiB remap, PGSP E2E profile check, ENM/FFM record and scout walks, TL detour, dual-scout CPU picker and ring buffer |
+| `sym_tier_layout` | `fa_sym.c` 18 categories, tier 0..3 classification, name formatter, BuildID note parser, `fa_unwrap.c` Patterns A/B/C and rejection guards, `func_arena_table`, `FA_TIER`/`FA_PGSP_COLD_TIER` page split, `remap_range_2m`, `FA_INHERIT`/`FA_INHERIT_STATS`/`FA_STATS=2` |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two
