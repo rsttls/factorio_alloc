@@ -25,6 +25,9 @@
 #ifndef MAP_HUGE_1GB
 #define MAP_HUGE_1GB (30 << MAP_HUGE_SHIFT)
 #endif
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25
+#endif
 
 // ============================================================================
 // factorio_alloc — Custom Linux LD_PRELOAD Allocator for Factorio (1.1 & 2.0+)
@@ -308,6 +311,8 @@ static int            cfg_next_fit     = 1;  // keep filling the previous slab i
 static int            cfg_sym          = 1;  // resolve ELF .symtab enclosing function per caller
 static int            cfg_sym_cat      = 0;  // semantic cross-function Factorio categorization (0 = sym_fn)
 static int            cfg_tier         = 0;  // 0=off, 1=load-tmp only, 2=+passive/cold, 3=+ForceData chart
+static int            cfg_huge_text    = 0;  // 0=off, 1=.text only, 2=.text+.rodata+.data.rel.ro
+static size_t         huge_text_bytes  = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -1506,6 +1511,7 @@ static void ensure_init(void) {
         cfg_sym          = env_flag("FA_SYM",          1);
         cfg_sym_cat      = env_flag("FA_SYM_CAT",      0);
         cfg_tier         = env_flag("FA_TIER",         0);
+        cfg_huge_text    = env_flag("FA_HUGE_TEXT",    0);
         cfg_target_proc  = target_proc;
         cfg_stats        = target_proc ? env_flag("FA_STATS", 0) : 0;
 
@@ -1812,10 +1818,79 @@ static void atfork_child(void) {
     __atomic_store_n(&pc_lock, 0, __ATOMIC_RELEASE);
 }
 
+static size_t remap_range_2m(uintptr_t seg_start, uintptr_t seg_end, int prot) {
+    const uintptr_t align_2m = 2ULL << 20;
+    uintptr_t a_start = (seg_start + align_2m - 1ULL) & ~(align_2m - 1ULL);
+    uintptr_t a_end   = seg_end & ~(align_2m - 1ULL);
+    if (a_end <= a_start) return 0;
+
+    uintptr_t self_pc = (uintptr_t)&remap_range_2m;
+    if (self_pc >= a_start && self_pc < a_end) return 0;
+
+    size_t len = (size_t)(a_end - a_start);
+    void *tmp = mmap_2m_aligned(len, 1);
+    if (!tmp) return 0;
+
+    memcpy(tmp, (const void *)a_start, len);
+    if (madvise(tmp, len, MADV_COLLAPSE) != 0) {
+        if (cfg_stats) {
+            static const char msg[] = "[FA] warn: MADV_COLLAPSE failed, keeping original segment mapping\n";
+            fa_write_stderr(msg, sizeof(msg) - 1);
+        }
+        munmap(tmp, len);
+        return 0;
+    }
+    if (mprotect(tmp, len, prot) != 0) {
+        munmap(tmp, len);
+        return 0;
+    }
+    void *m = mremap(tmp, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, (void *)a_start);
+    if (m == MAP_FAILED) {
+        munmap(tmp, len);
+        return 0;
+    }
+    return len;
+}
+
+static void remap_exe_huge_segments(void) {
+    if (!cfg_target_proc || cfg_huge_text <= 0) return;
+    const Elf64_Phdr *phdr = (const Elf64_Phdr *)getauxval(AT_PHDR);
+    unsigned long phnum = getauxval(AT_PHNUM);
+    if (!phdr || phnum == 0) return;
+
+    int found_bias = 0;
+    for (unsigned long i = 0; i < phnum; i++) {
+        if (phdr[i].p_type == PT_PHDR) {
+            found_bias = 1;
+            break;
+        }
+    }
+    if (!found_bias) return;
+
+    size_t total = 0;
+    for (unsigned long i = 0; i < phnum; i++) {
+        uintptr_t s = exe_load_bias + (uintptr_t)phdr[i].p_vaddr;
+        uintptr_t e = s + (uintptr_t)phdr[i].p_memsz;
+        if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & (PF_R | PF_X)) == (PF_R | PF_X)) {
+            int prot = PROT_READ | PROT_EXEC | ((phdr[i].p_flags & PF_W) ? PROT_WRITE : 0);
+            total += remap_range_2m(s, e, prot);
+        } else if (cfg_huge_text >= 2) {
+            if (phdr[i].p_type == PT_LOAD && phdr[i].p_flags == PF_R) {
+                total += remap_range_2m(s, e, PROT_READ);
+            } else if (phdr[i].p_type == PT_GNU_RELRO) {
+                total += remap_range_2m(s, e, PROT_READ);
+            }
+        }
+    }
+    huge_text_bytes = total;
+}
+
+
 __attribute__((constructor))
 static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
+    remap_exe_huge_segments();
     if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
         __atomic_store_n(&wtls_key_ready, 1, __ATOMIC_RELEASE);
     }
@@ -1844,7 +1919,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -1858,6 +1933,7 @@ static void on_exit_stats(void) {
         cfg_lazy, cfg_align64, cfg_odd64, cfg_pc_shift, cfg_color_kb,
         cfg_even_color, cfg_recycle_hyst, cfg_wtls, cfg_next_fit,
         cfg_sym, sym_count, cfg_sym_cat, cfg_tier,
+        cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         exe_build_id[0] ? exe_build_id : "none");
     if (pos > 0) fa_write_stderr(buf, (size_t)pos);
 
