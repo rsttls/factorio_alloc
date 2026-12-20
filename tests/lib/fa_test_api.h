@@ -94,6 +94,42 @@ FA_TEST_HOOK int    fa_test_tier_alloc_check(void);
 FA_TEST_HOOK int    fa_test_unwrap_check(uintptr_t pc);
 FA_TEST_HOOK int32_t fa_test_unwrap_decode_buf(const uint8_t *buf, size_t len, size_t pc_off);
 
+typedef struct {
+    uint8_t len;
+    uint8_t op_class;
+    uint8_t op;
+    uint8_t has_modrm;
+    uint8_t has_sib;
+    uint8_t sib_scale;
+    uint8_t sib_index;
+    uint8_t sib_base;
+    int8_t  mem_base;
+    uint8_t is_rip_rel;
+    uint8_t has_disp;
+    uint8_t has_imm;
+    uint8_t is_branch;
+    uint8_t is_ret;
+    int32_t disp;
+    int64_t imm;
+} FaTestInsn;
+
+FA_TEST_HOOK int    fa_test_decode_insn(const uint8_t *code, size_t max_len, FaTestInsn *out);
+FA_TEST_HOOK int    fa_test_prologue_internal_target(const uint8_t *code, size_t n, size_t func_len);
+FA_TEST_HOOK int    fa_test_decode_eol(const uint8_t *code, size_t len, uint32_t *out_stride, uint32_t *out_cnt);
+FA_TEST_HOOK int    fa_test_decode_tlm11(const uint8_t *tlm_code, size_t tlm_len,
+                                         const uint8_t *st_code, size_t st_len,
+                                         uint32_t *out_fields4);
+FA_TEST_HOOK int    fa_test_safe_mem(const void *p, size_t sz);
+FA_TEST_HOOK int    fa_test_resolve_live_slot(const void *p, uint32_t max_inner_off,
+                                              uint16_t *out_aid, void **out_base,
+                                              uint32_t *out_ssz, uint32_t *out_inner);
+FA_TEST_HOOK const void *fa_test_rb_tree_next(const void *node, const void *hdr, int max_steps);
+FA_TEST_HOOK int    fa_test_calibrate_list_uniform(const void *head, const void *sent,
+                                                   int allow_same_arena_zero_off,
+                                                   int *out_uniform, uint16_t *out_node_off,
+                                                   uint16_t *out_body, uint8_t *out_nch);
+FA_TEST_HOOK int    fa_test_bm_retire_safety(void);
+
 #ifdef __cplusplus
 }
 #endif

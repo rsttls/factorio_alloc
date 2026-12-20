@@ -68,6 +68,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `universal` | Factorio symbol/code decoders (EOL, CBM, GOOCB, TLM, ENM, FFM), list/ptr-array calibrator, thunk decode, trampoline install |
 | `features` | huge text 2 MiB remap, PGSP E2E profile check, ENM/FFM record and scout walks, TL detour, dual-scout CPU picker and ring buffer |
 | `sym_tier_layout` | `fa_sym.c` 18 categories, tier 0..3 classification, name formatter, BuildID note parser, `fa_unwrap.c` Patterns A/B/C and rejection guards, `func_arena_table`, `FA_TIER`/`FA_PGSP_COLD_TIER` page split, `remap_range_2m`, `FA_INHERIT`/`FA_INHERIT_STATS`/`FA_STATS=2` |
+| `decoder_patch` | `x86_decode_insn` truncation/>15B/VEX/EVEX/SIB/RIP-rel edge cases, prologue and internal-target patching guards, all Factorio binary decoders (positive and negative), `fa_safe_mem`, `fa_resolve_live_slot_info`, `fa_rb_tree_next`, and calibrator error cases |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two

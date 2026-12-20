@@ -1310,3 +1310,4 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
 }
 
 #include "fa_test_sym.c"
+#include "fa_test_factorio.c"
