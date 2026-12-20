@@ -61,21 +61,67 @@ typedef struct {
 typedef struct {
     uintptr_t addr;
     size_t    func_len;
+    uintptr_t tl_update_addr;
+    uintptr_t finish_addr;
+    uintptr_t ctx_vtable_addr;
     uint32_t  state_ptr_off;
     uint32_t  groups_begin_off;
     uint32_t  groups_end_off;
     uint32_t  grp_sent_off;
+    uint32_t  mt_begin_off;
+    uint32_t  mt_end_off;
+    uint32_t  mt_stride;
+    uint32_t  map_ptr_off;
+    uint32_t  tick_in_map_off;
+    uint32_t  atomic_off;
+    uint32_t  grp_ctx_off;
+    uint32_t  grp_id_off;
+    uint32_t  grp_iter_off;
+    int32_t   node_delta;
     int       is_v11;
     int       valid;
+    int       detour_valid;
 } FaTlmInfo;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uint32_t  flag_off;
+    uint32_t  net_list_off;
+    uint32_t  sub_list_off;
+    uint32_t  esg_begin_off;
+    uint32_t  esg_end_off;
+    uint32_t  tree_hdr_off;
+    uint32_t  tree_left_off;
+    uint32_t  vec_begin_off;
+    uint32_t  vec_end_off;
+    int       mode;      // 1=ESG ptr vector (2.1+), 2=_Rb_tree of energy source vectors (1.1/2.0)
+    int       is_v11;
+    int       valid;
+} FaEnmInfo;
+
+typedef struct {
+    uintptr_t addr;
+    uintptr_t hook_addr;
+    size_t    func_len;
+    uint32_t  flag_off;
+    uint32_t  begin_off;
+    uint32_t  end_off;
+    uint32_t  seg_ptr_off;
+    int       pre_claimed;
+    int       valid;
+} FaFfmInfo;
 
 typedef struct {
     uint16_t off;
     uint16_t sub_off;
+    uint16_t sub2_off;
     uint8_t  lines;
     uint8_t  tail_line;
     uint8_t  has_sub;
     uint8_t  sub_lines;
+    uint8_t  has_sub2;
+    uint8_t  sub2_lines;
 } FaChildSpec;
 
 typedef struct {
@@ -92,6 +138,8 @@ typedef struct {
 static FaEolInfo fa_eol;
 static FaCbmInfo fa_cbm;
 static FaTlmInfo fa_tlm;
+static FaEnmInfo fa_enm;
+static FaFfmInfo fa_ffm;
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
@@ -640,6 +688,12 @@ static int     fa_calibrate_list_plan(const void *head, const void *sent,
                                       int allow_same_arena_zero_off,
                                       uintptr_t pbase, size_t hw_bytes,
                                       FaListPlan *plan);
+static int     fa_calibrate_ptr_array_plan(void *const *ptrs, size_t count,
+                                           int allow_same_arena_zero_off,
+                                           uintptr_t pbase, size_t hw_bytes,
+                                           FaListPlan *plan);
+static const void *fa_rb_tree_next(const void *node, const void *hdr,
+                                   uintptr_t pbase, size_t hw_bytes, int max_steps);
 static int     fa_resolve_live_slot_info(const void *p, uintptr_t pbase, size_t hw_bytes,
                                          uint32_t max_inner_off,
                                          uint16_t *out_aid, uint8_t **out_base,

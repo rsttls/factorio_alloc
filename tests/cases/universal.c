@@ -20,13 +20,18 @@ typedef struct ListNode {
 } ListNode;
 
 typedef struct {
-    void *data;
+    void *leaf;
     uint64_t pad[3];
+} Sub2Leaf;
+
+typedef struct {
+    Sub2Leaf *sub2;
+    uint64_t pad[7];
 } SubLeaf;
 
 typedef struct {
     SubLeaf *sub;
-    uint64_t pad[7];
+    uint64_t pad[15];
 } ChildWithSub;
 
 typedef struct {
@@ -94,12 +99,22 @@ int main(void) {
     int (*fn_dec_cbm)(const uint8_t *, size_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_cbm");
     int (*fn_dec_cbm_fin)(const uint8_t *, size_t, uintptr_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_cbm_fin");
     int (*fn_dec_goocb)(const uint8_t *, size_t, int32_t, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_decode_goocb");
+    int (*fn_dec_tlm_full)(const uint8_t *, size_t, uintptr_t, uintptr_t, uintptr_t,
+                           uint32_t *, int32_t *, uintptr_t *) =
+        dlsym(RTLD_DEFAULT, "fa_test_decode_tlm2x_full");
+    int (*fn_dec_enm)(const uint8_t *, size_t, int, uint32_t *, int *) =
+        dlsym(RTLD_DEFAULT, "fa_test_decode_enm");
+    int (*fn_dec_ffm)(const uint8_t *, size_t, uintptr_t, uint32_t *, int *) =
+        dlsym(RTLD_DEFAULT, "fa_test_decode_ffm");
     int (*fn_cal_list)(const void *, const void *, int, uint16_t *, uint16_t *, uint8_t *, uint16_t *, uint8_t *, uint16_t *) =
         dlsym(RTLD_DEFAULT, "fa_test_calibrate_list_ext");
+    int (*fn_cal_arr)(void *const *, size_t, int, uint16_t *, uint8_t *, uint16_t *, uint8_t *, uint8_t *) =
+        dlsym(RTLD_DEFAULT, "fa_test_calibrate_ptr_array");
     int (*fn_tramp)(uintptr_t, size_t, void *, void **) = dlsym(RTLD_DEFAULT, "fa_test_install_trampoline");
     int (*fn_detour)(uintptr_t, size_t, void *) = dlsym(RTLD_DEFAULT, "fa_test_install_detour");
     CHECK(fn_prologue && fn_dec_len && fn_parse_eol && fn_dec_cbm && fn_dec_cbm_fin &&
-          fn_dec_goocb && fn_cal_list && fn_tramp && fn_detour,
+          fn_dec_goocb && fn_dec_tlm_full && fn_dec_enm && fn_dec_ffm &&
+          fn_cal_list && fn_cal_arr && fn_tramp && fn_detour,
           "test hooks missing (load libfa_test.so)");
 
     // 1. Prologue decoder tests (1.1.110, 2.0.77/2.1.28, endbr64, RIP-rel reject, branch reject)
@@ -235,7 +250,7 @@ int main(void) {
           "install detour on C function");
     CHECK(detour_target(5) == 15 && detour_hook_calls == 1, "detour hook invoked cleanly");
 
-    // 5. Synthetic object-graph auto-calibration (node_off, 1-hop, 2-hop, hub rejection)
+    // 5. Synthetic object-graph auto-calibration (node_off, 1-hop, 2-hop, 3-hop, hub rejection)
     const int N = 32;
     SimpleChild *shared_hub = (SimpleChild *)calloc(1, sizeof(SimpleChild));
     SynthEnt *ents[N];
@@ -245,6 +260,8 @@ int main(void) {
         ents[i] = (SynthEnt *)calloc(1, sizeof(SynthEnt));
         ents[i]->ch1 = (ChildWithSub *)calloc(1, sizeof(ChildWithSub));
         ents[i]->ch1->sub = (SubLeaf *)calloc(1, sizeof(SubLeaf));
+        ents[i]->ch1->sub->sub2 = (Sub2Leaf *)calloc(1, sizeof(Sub2Leaf));
+        ents[i]->ch1->sub->sub2->leaf = ents[i]; // unique non-null leaf so Sub2Leaf isn't identical
         ents[i]->ch2 = (SimpleChild *)calloc(1, sizeof(SimpleChild));
         ents[i]->hub = shared_hub;
         void *vb = calloc(1, 64);
@@ -259,7 +276,7 @@ int main(void) {
     sent.prev = prev;
 
     uint16_t node_off = 0, body = 0;
-    uint8_t nch = 0, ch_sub[6] = {0};
+    uint8_t nch = 0, ch_sub[6] = {0}, ch_sub2[6] = {0};
     uint16_t ch_offs[6] = {0}, ch_sub_off[6] = {0};
     CHECK(sizeof(SynthEnt) >= 192, "SynthEnt >= 192B");
     CHECK(fn_cal_list(sent.next, &sent, 0, &node_off, &body, &nch, ch_offs, ch_sub, ch_sub_off) == 1,
@@ -281,8 +298,213 @@ int main(void) {
     CHECK(found_ch1 && found_ch2 && found_vbeg && !found_hub && !found_vtail,
           "found ch1+ch2+vbeg and rejected shared hub & vector tail");
 
+    // 6. Pointer-array auto-calibration + 3-hop detection
+    void **ent_ptrs = (void **)malloc((size_t)N * sizeof(void *));
+    CHECK(ent_ptrs != NULL, "malloc ent_ptrs");
+    for (int i = 0; i < N; i++) ent_ptrs[i] = ents[i];
+    memset(ch_offs, 0, sizeof(ch_offs));
+    memset(ch_sub, 0, sizeof(ch_sub));
+    memset(ch_sub2, 0, sizeof(ch_sub2));
+    CHECK(fn_cal_arr(ent_ptrs, N, 0, &body, &nch, ch_offs, ch_sub, ch_sub2) == 1,
+          "calibrate synthetic pointer array");
+    free(ent_ptrs);
+    int arr_ch1 = 0, arr_sub2 = 0, arr_hub = 0;
+    for (uint8_t i = 0; i < nch; i++) {
+        if (ch_offs[i] == __builtin_offsetof(SynthEnt, ch1)) {
+            arr_ch1 = 1;
+            if (ch_sub[i] == 1 && ch_sub2[i] == 1) arr_sub2 = 1;
+        }
+        if (ch_offs[i] == __builtin_offsetof(SynthEnt, hub)) arr_hub = 1;
+    }
+    CHECK(arr_ch1 && arr_sub2 && !arr_hub, "ptr-array 3-hop detected and hub rejected");
+
+    // 7. ENM 2.1.28 (Mode 1), 2.0.77 (Mode 2), and 1.1.110 (Mode 2) decoder tests
+    const uint8_t enm21[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x81, 0xec, 0x48, 0x01, 0x00, 0x00,
+        0xb0, 0x01, 0x86, 0x87, 0x90, 0x00, 0x00, 0x00,
+        0x49, 0x89, 0xfc,
+        0x49, 0x8d, 0x44, 0x24, 0x28,
+        0x49, 0x8b, 0x4c, 0x24, 0x28,
+        0x48, 0x8d, 0x41, 0x10,
+        0x4c, 0x8b, 0x71, 0x10,
+        0x4d, 0x8b, 0x6e, 0x38,
+        0x49, 0x8b, 0x46, 0x40,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    uint32_t ef[9] = {0};
+    int emode = 0;
+    CHECK(fn_dec_enm(enm21, sizeof(enm21), 0, ef, &emode) == 1 && emode == 1 &&
+          ef[0] == 0x90 && ef[1] == 0x28 && ef[2] == 0x10 && ef[3] == 0x38 && ef[4] == 0x40,
+          "decode 2.1.28 ENM Mode 1");
+
+    const uint8_t enm20[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x83, 0xec, 0x28,
+        0xb0, 0x01, 0x86, 0x47, 0x60,
+        0x48, 0x89, 0xfb,
+        0x4c, 0x8d, 0x73, 0x10,
+        0x48, 0x8b, 0x4b, 0x10,
+        0x4c, 0x8d, 0x69, 0x10,
+        0x4c, 0x8b, 0x71, 0x10,
+        0x49, 0x8b, 0x86, 0x70, 0x01, 0x00, 0x00,
+        0x4d, 0x8d, 0xbe, 0x60, 0x01, 0x00, 0x00,
+        0xe8, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x48, 0x28,
+        0x48, 0x8b, 0x50, 0x30,
+        0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    memset(ef, 0, sizeof(ef)); emode = 0;
+    CHECK(fn_dec_enm(enm20, sizeof(enm20), 0, ef, &emode) == 1 && emode == 2 &&
+          ef[0] == 0x60 && ef[1] == 0x10 && ef[2] == 0x10 &&
+          ef[5] == 0x160 && ef[6] == 0x170 && ef[7] == 0x28 && ef[8] == 0x30,
+          "decode 2.0.77 ENM Mode 2");
+
+    const uint8_t enm11[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x89, 0xfb, 0x48, 0x83, 0xec, 0x38,
+        0x4c, 0x8b, 0x3b,
+        0x4d, 0x8b, 0x67, 0x10,
+        0x4d, 0x8d, 0x6f, 0x10,
+        0x49, 0x8b, 0x84, 0x24, 0x70, 0x01, 0x00, 0x00,
+        0x49, 0x8d, 0x9c, 0x24, 0x60, 0x01, 0x00, 0x00,
+        0x48, 0x8b, 0x78, 0x30,
+        0x48, 0x8b, 0x50, 0x28,
+        0xe8, 0x00, 0x00, 0x00, 0x00,
+        0x90, 0x90, 0x90, 0x90
+    };
+    memset(ef, 0, sizeof(ef)); emode = 0;
+    CHECK(fn_dec_enm(enm11, sizeof(enm11), 1, ef, &emode) == 1 && emode == 2 &&
+          ef[0] == 0 && ef[1] == 0 && ef[2] == 0x10 &&
+          ef[5] == 0x160 && ef[6] == 0x170 && ef[7] == 0x28 && ef[8] == 0x30,
+          "decode 1.1.110 ENM Mode 2");
+
+    // 8. FFM 2.1.28 shrink-wrapped & 2.0.77 clean prologue decoder tests
+    const uint8_t ffm21[] = {
+        0xb0, 0x01, 0x86, 0x47, 0x18, 0xa8, 0x01, 0x0f, 0x85, 0x2f, 0x00, 0x00, 0x00,
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x83, 0xec, 0x38,
+        0x48, 0x89, 0xfb,
+        0x48, 0x8b, 0x53, 0x28,
+        0x48, 0x8b, 0x43, 0x20,
+        0x48, 0x8b, 0x1c, 0xf0,
+        0x48, 0x8b, 0x83, 0xa8, 0x00, 0x00, 0x00,
+        0x48, 0x85, 0xc0,
+        0x4c, 0x0f, 0x44, 0xf1,
+        0x90, 0xc3, 0x90, 0x90, 0x90
+    };
+    uint32_t ff[5] = {0};
+    int pre_cl = -1;
+    CHECK(fn_dec_ffm(ffm21, sizeof(ffm21), 0x100000ULL, ff, &pre_cl) == 1 && pre_cl == 1 &&
+          ff[0] == 0x0d && ff[1] == 0x18 && ff[2] == 0x20 && ff[3] == 0x28 && ff[4] == 0xa8,
+          "decode 2.1.28 shrink-wrapped FFM");
+
+    const uint8_t ffm20[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x83, 0xec, 0x18,
+        0xb0, 0x01, 0x86, 0x47, 0x18,
+        0x49, 0x89, 0xfd,
+        0x49, 0x8b, 0x75, 0x28,
+        0x49, 0x8b, 0x45, 0x20,
+        0x4c, 0x8b, 0x24, 0xd8,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    memset(ff, 0, sizeof(ff)); pre_cl = -1;
+    CHECK(fn_dec_ffm(ffm20, sizeof(ffm20), 0x200000ULL, ff, &pre_cl) == 1 && pre_cl == 0 &&
+          ff[0] == 0x00 && ff[1] == 0x18 && ff[2] == 0x20 && ff[3] == 0x28 && ff[4] == 0x00,
+          "decode 2.0.77 FFM");
+
+    // 9. TLM 2.1.28 full detour decoder test (epilogue before grp_reg load, matching real binary)
+    const uint8_t tlm21[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x83, 0xec, 0x18,
+        0x48, 0x8b, 0x9f, 0x88, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x8f, 0x90, 0x00, 0x00, 0x00,
+        0x48, 0x29, 0xd9,
+        0x48, 0x8b, 0x4f, 0x08,
+        0x4c, 0x8b, 0xb9, 0x90, 0x01, 0x00, 0x00,
+        0x48, 0x6b, 0xc0, 0x38,
+        0x48, 0x8d, 0x05, 0x00, 0x10, 0x00, 0x00, // lea 0x1000(%rip), %rax
+        0xb8, 0x01, 0x00, 0x00, 0x00,
+        0xf0, 0x48, 0x0f, 0xc1, 0x87, 0xc0, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x4f, 0x28,
+        0x48, 0x8b, 0x57, 0x30,
+        0x48, 0x29, 0xca,
+        0x48, 0xc1, 0xfa, 0x03,
+        0x49, 0xc7, 0x45, 0x58, 0x00, 0x00, 0x00, 0x00, // epilogue before grp_reg load
+        0x4d, 0x89, 0x65, 0x10,
+        0x41, 0x8b, 0x75, 0x38,
+        0xe8, 0x00, 0x01, 0x00, 0x00, // call finish
+        0x4c, 0x8b, 0x2c, 0xc1,       // mov (%rcx,%rax,8), %r13 (grp_reg)
+        0x4d, 0x8d, 0x75, 0x48,
+        0x48, 0x83, 0xc7, 0xe8,
+        0xe8, 0x00, 0x02, 0x00, 0x00, // call tl_upd
+        0xc3
+    };
+    uint32_t tf[12] = {0};
+    int32_t nd = 0;
+    uintptr_t cvt = 0;
+    uintptr_t tbase = 0x400000ULL;
+    size_t off_fin = 0, off_upd = 0, off_lea = 0;
+    for (size_t i = 0; i + 5 <= sizeof(tlm21); i++) {
+        if (tlm21[i] == 0x48 && tlm21[i+1] == 0x8d && tlm21[i+2] == 0x05) off_lea = i;
+        if (tlm21[i] == 0xe8 && tlm21[i+2] == 0x01) off_fin = i;
+        if (tlm21[i] == 0xe8 && tlm21[i+2] == 0x02) off_upd = i;
+    }
+    CHECK(fn_dec_tlm_full(tlm21, sizeof(tlm21), tbase,
+                          tbase + off_upd + 5 + 0x200, tbase + off_fin + 5 + 0x100,
+                          tf, &nd, &cvt) == 1 &&
+          tf[0] == 0x88 && tf[1] == 0x90 && tf[2] == 0x38 &&
+          tf[3] == 0x08 && tf[4] == 0x190 && tf[5] == 0xc0 &&
+          tf[6] == 0x28 && tf[7] == 0x30 && tf[8] == 0x10 &&
+          tf[9] == 0x38 && tf[10] == 0x48 && tf[11] == 0x58 &&
+          nd == -0x18 && cvt == tbase + off_lea + 7 + 0x1000,
+          "decode 2.1.28 full TLM detour");
+
+    // 9b. TLM H9 regression: earlier store to grp_iter_off (0x30) must NOT alias grp_ctx_off;
+    //     offset-0 mov %r12, (%r13) must be decoded as grp_ctx_off == 0.
+    const uint8_t tlm_alias[] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+        0x48, 0x83, 0xec, 0x18,
+        0x48, 0x8b, 0x9f, 0x88, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x8f, 0x90, 0x00, 0x00, 0x00,
+        0x48, 0x29, 0xd9,
+        0x48, 0x8b, 0x4f, 0x08,
+        0x4c, 0x8b, 0xb9, 0x90, 0x01, 0x00, 0x00,
+        0x48, 0x6b, 0xc0, 0x38,
+        0x48, 0x8d, 0x05, 0x00, 0x10, 0x00, 0x00,
+        0xb8, 0x01, 0x00, 0x00, 0x00,
+        0xf0, 0x48, 0x0f, 0xc1, 0x87, 0xc0, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x4f, 0x28,
+        0x48, 0x8b, 0x57, 0x30,
+        0x48, 0x29, 0xca,
+        0x48, 0xc1, 0xfa, 0x03,
+        0x49, 0x89, 0x65, 0x30,                   // decoy store to grp_iter_off (0x30) BEFORE movq $0
+        0x49, 0xc7, 0x45, 0x30, 0x00, 0x00, 0x00, 0x00, // movq $0, 0x30(%r13) -> grp_iter_off=0x30
+        0x4d, 0x89, 0x65, 0x00,                   // mov %r12, 0x00(%r13) -> grp_ctx_off=0
+        0x41, 0x8b, 0x75, 0x38,
+        0xe8, 0x00, 0x01, 0x00, 0x00,
+        0x4c, 0x8b, 0x2c, 0xc1,
+        0x4d, 0x8d, 0x75, 0x48,
+        0x48, 0x83, 0xc7, 0xe8,
+        0xe8, 0x00, 0x02, 0x00, 0x00,
+        0xc3
+    };
+    memset(tf, 0, sizeof(tf));
+    for (size_t i = 0; i + 5 <= sizeof(tlm_alias); i++) {
+        if (tlm_alias[i] == 0xe8 && tlm_alias[i+2] == 0x01) off_fin = i;
+        if (tlm_alias[i] == 0xe8 && tlm_alias[i+2] == 0x02) off_upd = i;
+    }
+    CHECK(fn_dec_tlm_full(tlm_alias, sizeof(tlm_alias), tbase,
+                          tbase + off_upd + 5 + 0x200, tbase + off_fin + 5 + 0x100,
+                          tf, &nd, &cvt) == 1 &&
+          tf[8] == 0x00 && tf[11] == 0x30 && tf[8] != tf[11],
+          "TLM H9: grp_ctx_off=0 does not alias grp_iter_off=0x30");
+
     for (int i = 0; i < N; i++) {
         free((void *)ents[i]->vec_beg);
+        free(ents[i]->ch1->sub->sub2);
         free(ents[i]->ch1->sub);
         free(ents[i]->ch1);
         free(ents[i]->ch2);

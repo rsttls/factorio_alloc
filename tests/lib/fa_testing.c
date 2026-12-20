@@ -339,13 +339,82 @@ int fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_
     return 1;
 }
 
-int fa_test_decode_tlm2x(const uint8_t *code, size_t len, uint32_t *out_beg_end_sent3) {
+int fa_test_decode_tlm2x_full(const uint8_t *code, size_t len, uintptr_t base_addr,
+                              uintptr_t tl_upd_addr, uintptr_t finish_addr,
+                              uint32_t *out_fields12, int32_t *out_node_delta,
+                              uintptr_t *out_ctx_vt) {
     FaTlmInfo info;
     memset(&info, 0, sizeof(info));
-    if (!fa_decode_tlm_2x_code(code, len, &info)) return 0;
-    out_beg_end_sent3[0] = info.groups_begin_off;
-    out_beg_end_sent3[1] = info.groups_end_off;
-    out_beg_end_sent3[2] = info.grp_sent_off;
+    if (!fa_decode_tlm_2x_code(code, len, base_addr, tl_upd_addr, finish_addr, &info)) return 0;
+    if (!info.detour_valid) return 0;
+    out_fields12[0]  = info.mt_begin_off;
+    out_fields12[1]  = info.mt_end_off;
+    out_fields12[2]  = info.mt_stride;
+    out_fields12[3]  = info.map_ptr_off;
+    out_fields12[4]  = info.tick_in_map_off;
+    out_fields12[5]  = info.atomic_off;
+    out_fields12[6]  = info.groups_begin_off;
+    out_fields12[7]  = info.groups_end_off;
+    out_fields12[8]  = info.grp_ctx_off;
+    out_fields12[9]  = info.grp_id_off;
+    out_fields12[10] = info.grp_sent_off;
+    out_fields12[11] = info.grp_iter_off;
+    *out_node_delta  = info.node_delta;
+    *out_ctx_vt      = info.ctx_vtable_addr;
+    return 1;
+}
+
+int fa_test_decode_enm(const uint8_t *code, size_t len, int is_v11,
+                       uint32_t *out_fields9, int *out_mode) {
+    FaEnmInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_enm_code(code, len, is_v11, &info)) return 0;
+    out_fields9[0] = info.flag_off;
+    out_fields9[1] = info.net_list_off;
+    out_fields9[2] = info.sub_list_off;
+    out_fields9[3] = info.esg_begin_off;
+    out_fields9[4] = info.esg_end_off;
+    out_fields9[5] = info.tree_hdr_off;
+    out_fields9[6] = info.tree_left_off;
+    out_fields9[7] = info.vec_begin_off;
+    out_fields9[8] = info.vec_end_off;
+    *out_mode = info.mode;
+    return 1;
+}
+
+int fa_test_decode_ffm(const uint8_t *code, size_t len, uintptr_t base_addr,
+                       uint32_t *out_fields5, int *out_pre_claimed) {
+    FaFfmInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_ffm_code(code, len, base_addr, &info)) return 0;
+    out_fields5[0] = (uint32_t)(info.hook_addr - info.addr);
+    out_fields5[1] = info.flag_off;
+    out_fields5[2] = info.begin_off;
+    out_fields5[3] = info.end_off;
+    out_fields5[4] = info.seg_ptr_off;
+    *out_pre_claimed = info.pre_claimed;
+    return 1;
+}
+
+int fa_test_calibrate_ptr_array(void *const *ptrs, size_t count,
+                                int allow_same_arena_zero_off,
+                                uint16_t *out_body, uint8_t *out_nch,
+                                uint16_t *out_ch_offs, uint8_t *out_ch_sub,
+                                uint8_t *out_ch_sub2) {
+    ensure_init();
+    FaListPlan pl;
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    if (hw > psz) hw = psz;
+    if (!fa_calibrate_ptr_array_plan(ptrs, count, allow_same_arena_zero_off, pbase, hw, &pl)) return 0;
+    *out_body = pl.body_bytes;
+    *out_nch  = pl.n_children;
+    for (uint8_t i = 0; i < pl.n_children; i++) {
+        out_ch_offs[i] = pl.ch[i].off;
+        out_ch_sub[i]  = pl.ch[i].has_sub;
+        out_ch_sub2[i] = pl.ch[i].has_sub2;
+    }
     return 1;
 }
 

@@ -474,7 +474,7 @@ static void on_exit_stats(void) {
             __atomic_load_n(&pgsp_replay_done, __ATOMIC_RELAXED));
         fa_write_stderr_sn(pbuf, sizeof(pbuf), pn);
     }
-    char dbuf[320];
+    char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
     char sbuf[256];

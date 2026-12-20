@@ -41,7 +41,14 @@ FA_TEST_HOOK int    fa_test_parse_eol_sym(const char *mangled, uint32_t *out_cou
 FA_TEST_HOOK int    fa_test_decode_cbm(const uint8_t *code, size_t len, uint32_t *out_fields7);
 FA_TEST_HOOK int    fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7);
 FA_TEST_HOOK int    fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_rg2);
-FA_TEST_HOOK int    fa_test_decode_tlm2x(const uint8_t *code, size_t len, uint32_t *out_beg_end_sent3);
+FA_TEST_HOOK int    fa_test_decode_tlm2x_full(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                              uintptr_t tl_upd_addr, uintptr_t finish_addr,
+                                              uint32_t *out_fields12, int32_t *out_node_delta,
+                                              uintptr_t *out_ctx_vt);
+FA_TEST_HOOK int    fa_test_decode_enm(const uint8_t *code, size_t len, int is_v11,
+                                       uint32_t *out_fields9, int *out_mode);
+FA_TEST_HOOK int    fa_test_decode_ffm(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                       uint32_t *out_fields5, int *out_pre_claimed);
 FA_TEST_HOOK int    fa_test_calibrate_list(const void *head, const void *sent,
                                            int allow_same_arena_zero_off,
                                            uint16_t *out_node_off, uint16_t *out_body,
@@ -52,6 +59,11 @@ FA_TEST_HOOK int    fa_test_calibrate_list_ext(const void *head, const void *sen
                                                uint16_t *out_node_off, uint16_t *out_body,
                                                uint8_t *out_nch, uint16_t *out_ch_offs,
                                                uint8_t *out_ch_sub, uint16_t *out_ch_sub_off);
+FA_TEST_HOOK int    fa_test_calibrate_ptr_array(void *const *ptrs, size_t count,
+                                                int allow_same_arena_zero_off,
+                                                uint16_t *out_body, uint8_t *out_nch,
+                                                uint16_t *out_ch_offs, uint8_t *out_ch_sub,
+                                                uint8_t *out_ch_sub2);
 FA_TEST_HOOK int    fa_test_install_trampoline(uintptr_t target, size_t func_len, void *hook, void **out_orig);
 FA_TEST_HOOK int    fa_test_install_detour(uintptr_t target, size_t func_len, void *hook);
 FA_TEST_HOOK int32_t fa_test_cb_decode_thunk(const uint8_t *fn);

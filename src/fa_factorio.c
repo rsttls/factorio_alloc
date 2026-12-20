@@ -862,16 +862,32 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
 // TransportLineManager::update Decoder (2.0/2.1+ and 1.1)
 // ============================================================================
 
-static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out) {
+static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                 uintptr_t tl_upd_addr, uintptr_t finish_addr, FaTlmInfo *out) {
     if (!code || len < 64U || !out) return 0;
     size_t scan = (len < 512U) ? len : 512U;
 
     int saw_xadd = 0;
     int32_t reg_off[16];
     for (int i = 0; i < 16; i++) reg_off[i] = -1;
-    int beg_reg = -1, grp_reg = -1;
+    int beg_reg = -1, grp_reg = -1, found_grp_reg = -1;
     int got_groups = 0, got_sent = 0;
 
+    // Extended detour fields
+    int mt_stride_val = 0;
+    int map_ptr_off = -1, tick_in_map = -1;
+    int atomic_off = -1;
+    uintptr_t ctx_vt = 0;
+    int grp_ctx_off = -1, grp_id_off = -1, grp_iter_off = -1;
+    int32_t node_delta = 0;
+    int got_tl_upd = 0, got_finish = 0;
+    int last_xadd_off = -1;
+    int got_mt_beg = 0, got_mt_end = 0;
+    int got_ctx_vt = 0, got_grp_ctx = 0, got_grp_id = 0, got_grp_iter = 0, got_node_delta = 0;
+    uint32_t tlm_mask = (1U << 7); // %rdi
+    size_t xadd_pos = 0;
+
+    // Pass 1: decode pre-xadd fields, atomic_off, groups_begin/end, grp_reg, and call targets
     size_t pos = 0;
     while (pos < scan) {
         X86Insn ins;
@@ -879,17 +895,81 @@ static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out
             pos++;
             continue;
         }
-        if (ins.has_lock && ins.op_class == 2 && ins.op == 0xc1 && ins.mem_base == 7) {
-            saw_xadd = 1;
-            for (int i = 0; i < 16; i++) reg_off[i] = -1;
+        // Track early mov %rdi, %rX (first 48B)
+        int pre_tracked = 0;
+        if (!saw_xadd && pos < 48U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
+            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+            tlm_mask |= (1U << ins.rm);
+            pre_tracked = 1;
+        }
+        // sub %rBeg, %rEnd -> mt_begin / mt_end pair
+        if (!saw_xadd && !got_mt_beg && ins.op_class == 1 && ins.op == 0x29 && ins.mod == 3 &&
+            (ins.rex & 8U) && reg_off[ins.reg] >= 0 && reg_off[ins.rm] == reg_off[ins.reg] + 8) {
+            out->mt_begin_off = (uint32_t)reg_off[ins.reg];
+            out->mt_end_off   = (uint32_t)reg_off[ins.rm];
+            got_mt_beg = 1;
+            got_mt_end = 1;
+        }
+        // mov disp(%rBase), %rDst where rBase came from mov disp(tlm), %rBase -> map_ptr_off & tick_in_map_off
+        if (!saw_xadd && tick_in_map < 0 && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 &&
+            (ins.rex & 8U) && ins.mem_base >= 0 && !((tlm_mask >> ins.mem_base) & 1U) &&
+            reg_off[ins.mem_base] >= 0 && ins.has_disp && ins.disp >= 0x40 && ins.disp < 0x800) {
+            map_ptr_off = reg_off[ins.mem_base];
+            tick_in_map = ins.disp;
+            out->map_ptr_off     = (uint32_t)map_ptr_off;
+            out->tick_in_map_off = (uint32_t)tick_in_map;
+        }
+        // Track mov disp(%rdi), %rX before lock xadd (mt_begin/mt_end/map_ptr)
+        if (!saw_xadd && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((tlm_mask >> ins.mem_base) & 1U)) {
+            int32_t disp = ins.has_disp ? ins.disp : 0;
+            if (disp >= 0 && disp < 512) {
+                reg_off[ins.reg] = disp;
+                pre_tracked = 1;
+            }
+        }
+        // imul $imm8/$imm32, %rax, %rax -> mt_stride
+        if (!saw_xadd && mt_stride_val == 0 && ins.op_class == 1 &&
+            (ins.op == 0x6b || ins.op == 0x69) &&
+            ins.mod == 3 && (ins.rex & 8U) && ins.has_imm &&
+            ins.imm >= 16 && ins.imm <= 256 && (ins.imm & 7) == 0) {
+            mt_stride_val = (int)ins.imm;
+            out->mt_stride = (uint32_t)mt_stride_val;
+        }
+        // lea disp(%rip), %rax -> ctx_vtable_addr (before lock xadd)
+        if (!saw_xadd && !got_ctx_vt && ins.op_class == 1 && ins.op == 0x8d && ins.is_rip_rel &&
+            (ins.rex & 8U) && ins.has_disp && base_addr != 0) {
+            ctx_vt = base_addr + pos + ins.len + (uintptr_t)(int64_t)ins.disp;
+            out->ctx_vtable_addr = ctx_vt;
+            got_ctx_vt = 1;
+        }
+        // lock xadd %rax, disp(%rdi) -> atomic_off
+        if (ins.has_lock && ins.op_class == 2 && ins.op == 0xc1 &&
+            ins.mem_base >= 0 && ((tlm_mask >> ins.mem_base) & 1U) &&
+            ins.has_disp && ins.disp >= 0 && ins.disp < 512) {
+            if (!saw_xadd) {
+                atomic_off = ins.disp;
+                out->atomic_off = (uint32_t)atomic_off;
+                saw_xadd = 1;
+                xadd_pos = pos + ins.len;
+                for (int i = 0; i < 16; i++) reg_off[i] = -1;
+            }
+            last_xadd_off = ins.disp;
             pos += ins.len;
             continue;
+        }
+        if (!saw_xadd && !pre_tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                reg_off[w] = -1;
+                tlm_mask &= ~(1U << w);
+            }
         }
         if (saw_xadd) {
             int tracked = 0;
             // mov disp(%rdi), %rX
             if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-                !ins.is_rip_rel && ins.mem_base == 7) {
+                !ins.is_rip_rel && ins.mem_base >= 0 && ((tlm_mask >> ins.mem_base) & 1U)) {
                 int32_t disp = ins.has_disp ? ins.disp : 0;
                 if (disp >= 0 && disp < 512) {
                     reg_off[ins.reg] = disp;
@@ -912,21 +992,18 @@ static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out
                 }
             }
             // mov (%rBeg, %rIdx, 8), %rGrp
-            if (got_groups && grp_reg < 0 && ins.op_class == 1 && ins.op == 0x8b &&
+            if (got_groups && found_grp_reg < 0 && ins.op_class == 1 && ins.op == 0x8b &&
                 ins.mod == 0 && (ins.rex & 8U) && ins.has_sib && ins.sib_scale == 8U &&
                 ins.sib_base == (uint8_t)beg_reg) {
                 grp_reg = ins.reg;
+                found_grp_reg = ins.reg;
                 tracked = 1;
             }
-            // lea disp(%rGrp), %rSent
-            if (grp_reg >= 0 && !got_sent && ins.op_class == 1 && ins.op == 0x8d &&
-                ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg) {
-                int32_t disp = ins.has_disp ? ins.disp : 0;
-                if (disp >= 0x10 && disp <= 0x100) {
-                    out->grp_sent_off = (uint32_t)disp;
-                    got_sent = 1;
-                    break;
-                }
+            // Check call rel32 targets (MultithreadingOutput::finish & TransportLine::update)
+            if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm && base_addr != 0) {
+                uintptr_t tgt = base_addr + pos + ins.len + (uintptr_t)(int64_t)ins.imm;
+                if (finish_addr != 0 && tgt == finish_addr) got_finish = 1;
+                if (tl_upd_addr != 0 && tgt == tl_upd_addr) got_tl_upd = 1;
             }
             if (!tracked) {
                 int w = x86_written_gpr(&ins);
@@ -940,10 +1017,92 @@ static int fa_decode_tlm_2x_code(const uint8_t *code, size_t len, FaTlmInfo *out
         pos += ins.len;
     }
 
+    // Pass 2: knowing grp_reg, scan [xadd_pos, scan) so epilogue blocks placed before grp_reg load are decoded
+    if (got_groups && found_grp_reg >= 0) {
+        grp_reg = found_grp_reg;
+        int32_t grp_ctx_cands[8];
+        int n_grp_ctx_cands = 0;
+        pos = xadd_pos;
+        while (pos < scan) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+                pos++;
+                continue;
+            }
+            // movq $0, disp(%rGrp) -> grp_iter_off (before finish)
+            if (!got_grp_iter && ins.op_class == 1 && ins.op == 0xc7 && (ins.reg & 7U) == 0U &&
+                (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg &&
+                ins.has_imm && ins.imm == 0) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0x10 && disp <= 0x100) {
+                    grp_iter_off = disp;
+                    out->grp_iter_off = (uint32_t)grp_iter_off;
+                    got_grp_iter = 1;
+                }
+            }
+            // mov %r12, disp(%rGrp) (restore saved ctx) -> collect candidates, filter after pass
+            if (n_grp_ctx_cands < 8 && ins.op_class == 1 && ins.op == 0x89 && ins.mod != 3 &&
+                (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0 && disp <= 0x40) {
+                    grp_ctx_cands[n_grp_ctx_cands++] = disp;
+                }
+            }
+            // mov disp(%rGrp), %esi (32-bit group id before finish call)
+            if (!got_grp_id && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 &&
+                !(ins.rex & 8U) && !ins.pfx66 && ins.reg == 6 &&
+                !ins.is_rip_rel && ins.mem_base == grp_reg) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0x10 && disp <= 0x80) {
+                    grp_id_off = disp;
+                    out->grp_id_off = (uint32_t)grp_id_off;
+                    got_grp_id = 1;
+                }
+            }
+            // lea disp(%rGrp), %rSent
+            if (!got_sent && ins.op_class == 1 && ins.op == 0x8d &&
+                ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base == grp_reg) {
+                int32_t disp = ins.has_disp ? ins.disp : 0;
+                if (disp >= 0x10 && disp <= 0x100) {
+                    out->grp_sent_off = (uint32_t)disp;
+                    got_sent = 1;
+                }
+            }
+            // add $imm8/$imm32, %rdi right before call TransportLine::update -> node_delta
+            if (!got_node_delta && ins.op_class == 1 && (ins.op == 0x83 || ins.op == 0x81) &&
+                (ins.reg & 7U) == 0U && ins.mod == 3 && ins.rm == 7 && (ins.rex & 8U) &&
+                ins.has_imm && ins.imm < 0 && ins.imm >= -1024) {
+                node_delta = (int32_t)ins.imm;
+                out->node_delta = node_delta;
+                got_node_delta = 1;
+            }
+            pos += ins.len;
+        }
+        for (int i = 0; i < n_grp_ctx_cands; i++) {
+            int32_t d = grp_ctx_cands[i];
+            if (d != grp_iter_off && d != grp_id_off && (uint32_t)d != out->grp_sent_off) {
+                grp_ctx_off = d;
+                out->grp_ctx_off = (uint32_t)grp_ctx_off;
+                got_grp_ctx = 1;
+                break;
+            }
+        }
+    }
+
     if (got_groups && got_sent) {
         out->state_ptr_off = 0;
         out->is_v11 = 0;
         out->valid  = 1;
+        if (got_mt_beg && got_mt_end && mt_stride_val > 0 && map_ptr_off >= 0 && tick_in_map >= 0 &&
+            atomic_off >= 0 && last_xadd_off == atomic_off && got_ctx_vt &&
+            got_grp_ctx && got_grp_id && got_grp_iter && got_node_delta &&
+            grp_ctx_off != grp_iter_off && grp_ctx_off != grp_id_off &&
+            (uint32_t)grp_ctx_off != out->grp_sent_off && grp_iter_off != grp_id_off &&
+            tl_upd_addr != 0 && finish_addr != 0 && got_tl_upd && got_finish) {
+            out->tl_update_addr = tl_upd_addr;
+            out->finish_addr    = finish_addr;
+            out->detour_valid   = 1;
+        }
         return 1;
     }
     return 0;
@@ -1085,6 +1244,360 @@ static int fa_decode_tlm_11_code(const uint8_t *tlm_code, size_t tlm_len,
 }
 
 // ============================================================================
+// ElectricNetworkManager::update Decoder (1.1, 2.0, and 2.1+)
+// ============================================================================
+
+static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnmInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    size_t scan = (len < 768U) ? len : 768U;
+
+    uint32_t enm_mask = (1U << 7); // %rdi
+    int32_t  flag_off = -1;
+    int32_t  net_list_off = is_v11 ? 0 : -1;
+    int32_t  sub_list_off = -1;
+    int32_t  esg_beg = -1, esg_end = -1;
+    int32_t  tree_hdr = -1, tree_left = -1;
+    int32_t  vec_beg = -1, vec_end = -1;
+
+    int32_t  lea_off[16];
+    int32_t  mov_off[16];
+    int32_t  net_reg = -1;
+    int32_t  sub_reg = -1;
+    int32_t  node_reg = -1;
+    int32_t  node_mov_off[16];
+    for (int i = 0; i < 16; i++) {
+        lea_off[i] = -1;
+        mov_off[i] = -1;
+        node_mov_off[i] = -1;
+    }
+    int saw_tree_inc = 0;
+    int got_net_list = is_v11 ? 1 : 0;
+    int got_sub_list = 0;
+    int sub_saw_lea = 0;
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        int tracked = 0;
+        // Alias %rdi -> %rX in first 48B
+        if (pos < 48U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
+            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+            enm_mask |= (1U << ins.rm);
+            tracked = 1;
+        }
+        // xchg %al, disp(%rdi) -> flag_off (2.0/2.1+)
+        if (!is_v11 && flag_off < 0 && ins.op_class == 1 && ins.op == 0x86 &&
+            ins.mod != 3 && !ins.is_rip_rel && ins.mem_base >= 0 && ((enm_mask >> ins.mem_base) & 1U) &&
+            ins.has_disp && ins.disp >= 0x10 && ins.disp < 0x200) {
+            flag_off = ins.disp;
+        }
+        // lea disp(enm), %rX -> candidate net_list_off (2.0/2.1+)
+        if (!is_v11 && !got_net_list && ins.op_class == 1 && ins.op == 0x8d &&
+            ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+            ((enm_mask >> ins.mem_base) & 1U)) {
+            int32_t d = ins.has_disp ? ins.disp : 0;
+            if (d >= 0 && d < 0x100) {
+                lea_off[ins.reg] = d;
+                tracked = 1;
+                if (mov_off[ins.reg] == d) {
+                    net_list_off = d;
+                    net_reg = ins.reg;
+                    got_net_list = 1;
+                }
+            }
+        }
+        // mov disp(enm), %rX -> pair with lea disp(enm) (2.0/2.1+) or head of list (1.1)
+        if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((enm_mask >> ins.mem_base) & 1U)) {
+            int32_t d = ins.has_disp ? ins.disp : 0;
+            if (!got_net_list && d >= 0 && d < 0x100) {
+                mov_off[ins.reg] = d;
+                tracked = 1;
+                for (int r = 0; r < 16; r++) {
+                    if (lea_off[r] == d) {
+                        net_list_off = d;
+                        net_reg = ins.reg;
+                        got_net_list = 1;
+                        break;
+                    }
+                }
+            } else if (is_v11 && net_reg < 0 && d == 0 && !ins.has_sib) {
+                net_reg = ins.reg;
+                tracked = 1;
+            }
+        }
+        // On 2.x, handle mov disp(enm) before lea disp(enm)
+        if (!is_v11 && !got_net_list && ins.op_class == 1 && ins.op == 0x8d &&
+            ins.mod != 3 && (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+            ((enm_mask >> ins.mem_base) & 1U)) {
+            int32_t d = ins.has_disp ? ins.disp : 0;
+            if (d >= 0 && d < 0x100) {
+                for (int r = 0; r < 16; r++) {
+                    if (mov_off[r] == d) {
+                        net_list_off = d;
+                        net_reg = r;
+                        got_net_list = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        // Detect sub_list_off from net_reg: pair of lea/mov at same disp (0x08..0x40), in either order
+        if (got_net_list && !got_sub_list && net_reg >= 0 && ins.mem_base == net_reg &&
+            ins.has_disp && ins.disp >= 0x08 && ins.disp <= 0x40 && (ins.rex & 8U)) {
+            if (ins.op_class == 1 && ins.op == 0x8d) {
+                if (sub_list_off == ins.disp && sub_reg >= 0) {
+                    got_sub_list = 1;
+                } else {
+                    sub_list_off = ins.disp;
+                    sub_saw_lea = 1;
+                }
+            } else if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3) {
+                if (sub_saw_lea && sub_list_off == ins.disp) {
+                    sub_reg = ins.reg;
+                    got_sub_list = 1;
+                } else {
+                    sub_list_off = ins.disp;
+                    sub_reg = ins.reg;
+                    sub_saw_lea = 0;
+                }
+            }
+        }
+        // Inside sub_reg: distinguish Mode 1 (ESG ptr vector, 2.1+) vs Mode 2 (_Rb_tree, 1.1/2.0)
+        if (got_sub_list && sub_reg >= 0) {
+            if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                ins.mem_base == sub_reg && ins.has_disp && ins.disp >= 0x20 && ins.disp <= 0x200) {
+                int32_t d = ins.disp;
+                if (d >= 0x100 && tree_left < 0) {
+                    tree_left = d;
+                    node_reg = ins.reg;
+                } else if (d >= 0x20 && d < 0x100) {
+                    if (esg_beg < 0) {
+                        esg_beg = d;
+                    } else if (esg_end < 0 && d == esg_beg + 8) {
+                        esg_end = d;
+                    } else if (esg_end < 0 && esg_beg == d + 8) {
+                        esg_end = esg_beg;
+                        esg_beg = d;
+                    }
+                }
+            }
+            if (ins.op_class == 1 && ins.op == 0x8d && ins.mod != 3 && (ins.rex & 8U) &&
+                ins.mem_base == sub_reg && ins.has_disp && ins.disp >= 0x100 && ins.disp <= 0x200) {
+                if (tree_hdr < 0) tree_hdr = ins.disp;
+            }
+            // Look for mov 0x28(%node), %r / mov 0x30(%node), %r in Mode 2
+            if (tree_left >= 0 && tree_hdr >= 0 && node_reg >= 0 &&
+                ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                ins.mem_base == node_reg && ins.has_disp && ins.disp >= 0x18 && ins.disp <= 0x60) {
+                node_mov_off[ins.reg] = ins.disp;
+                tracked = 1;
+                int32_t d = ins.disp;
+                for (int r = 0; r < 16; r++) {
+                    if (node_mov_off[r] == d + 8) {
+                        vec_beg = d;
+                        vec_end = d + 8;
+                        break;
+                    } else if (node_mov_off[r] == d - 8) {
+                        vec_beg = d - 8;
+                        vec_end = d;
+                        break;
+                    }
+                }
+            }
+            if (tree_left >= 0 && tree_hdr >= 0 && ins.op_class == 1 && ins.op == 0xe8) {
+                saw_tree_inc = 1;
+            }
+            if (saw_tree_inc && vec_beg >= 0 && vec_end >= 0) {
+                break;
+            }
+            if (esg_beg >= 0 && esg_end >= 0 && tree_left < 0 && pos > 0x250U) {
+                break;
+            }
+        }
+        if (!tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                enm_mask &= ~(1U << w);
+                lea_off[w] = -1;
+                mov_off[w] = -1;
+                node_mov_off[w] = -1;
+            }
+        }
+        pos += ins.len;
+    }
+
+    if (!got_net_list || !got_sub_list) return 0;
+    if (!is_v11 && flag_off < 0) return 0;
+
+    if (tree_hdr >= 0 && tree_left >= 0 && tree_left == tree_hdr + 0x10 &&
+        vec_beg >= 0 && vec_end == vec_beg + 8 && saw_tree_inc) {
+        out->flag_off      = (uint32_t)(is_v11 ? 0 : flag_off);
+        out->net_list_off  = (uint32_t)net_list_off;
+        out->sub_list_off  = (uint32_t)sub_list_off;
+        out->tree_hdr_off  = (uint32_t)tree_hdr;
+        out->tree_left_off = (uint32_t)tree_left;
+        out->vec_begin_off = (uint32_t)vec_beg;
+        out->vec_end_off   = (uint32_t)vec_end;
+        out->mode          = 2;
+        out->is_v11        = is_v11;
+        out->valid         = 1;
+        return 1;
+    }
+    if (esg_beg >= 0 && esg_end == esg_beg + 8 && !is_v11) {
+        out->flag_off      = (uint32_t)flag_off;
+        out->net_list_off  = (uint32_t)net_list_off;
+        out->sub_list_off  = (uint32_t)sub_list_off;
+        out->esg_begin_off = (uint32_t)esg_beg;
+        out->esg_end_off   = (uint32_t)esg_end;
+        out->mode          = 1;
+        out->is_v11        = 0;
+        out->valid         = 1;
+        return 1;
+    }
+    return 0;
+}
+
+// ============================================================================
+// FluidFlowManager::update Decoder (2.0 & 2.1+, including shrink-wrapped 2.1)
+// ============================================================================
+
+static int fa_decode_ffm_code(const uint8_t *code, size_t len, uintptr_t base_addr, FaFfmInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    size_t scan = (len < 320U) ? len : 320U;
+
+    size_t hook_off = 0;
+    int pre_claimed = 0;
+    int32_t flag_off = -1;
+
+    // Detect 2.1.28 shrink-wrapped fast-return guard:
+    //   mov $1, %al; xchg %al, disp(%rdi); test $1, %al; jne <ret>
+    X86Insn g0, g1, g2, g3;
+    size_t p = 0;
+    if (x86_decode_insn(code + p, scan - p, &g0) &&
+        g0.op_class == 1 && g0.op == 0xb0 && g0.has_imm && g0.imm == 1) {
+        size_t p1 = p + g0.len;
+        if (x86_decode_insn(code + p1, scan - p1, &g1) &&
+            g1.op_class == 1 && g1.op == 0x86 && g1.mod != 3 && g1.mem_base == 7 &&
+            g1.has_disp && g1.disp >= 0x08 && g1.disp < 0x100) {
+            size_t p2 = p1 + g1.len;
+            if (x86_decode_insn(code + p2, scan - p2, &g2) &&
+                g2.op_class == 1 && g2.op == 0xa8 && g2.has_imm && g2.imm == 1) {
+                size_t p3 = p2 + g2.len;
+                if (x86_decode_insn(code + p3, scan - p3, &g3) &&
+                    g3.is_branch && ((g3.op_class == 1 && g3.op == 0x75) ||
+                                     (g3.op_class == 2 && g3.op == 0x85))) {
+                    int64_t tgt_off = (int64_t)(p3 + g3.len) + g3.imm;
+                    if (tgt_off > 0 && (size_t)tgt_off < len && code[tgt_off] == 0xc3) {
+                        size_t candidate = p3 + g3.len;
+                        if (fa_decode_prologue_len(code + candidate, len - candidate) >= 14U) {
+                            hook_off    = candidate;
+                            pre_claimed = 1;
+                            flag_off    = g1.disp;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!pre_claimed) {
+        if (fa_decode_prologue_len(code, len) < 14U) return 0;
+    }
+
+    uint32_t ffm_mask = (1U << 7); // %rdi
+    int32_t  ffm_mov[16];
+    for (int i = 0; i < 16; i++) ffm_mov[i] = -1;
+    int32_t  begin_off = -1, end_off = -1;
+    int32_t  seg_ptr_off = 0;
+    int      fb_reg = -1;
+    int      last_seg_cand = -1;
+    int      saw_test_rax = 0;
+
+    size_t pos = hook_off;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        int tracked = 0;
+        if (pos < hook_off + 48U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
+            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+            ffm_mask |= (1U << ins.rm);
+            tracked = 1;
+        }
+        if (!pre_claimed && flag_off < 0 && ins.op_class == 1 && ins.op == 0x86 &&
+            ins.mod != 3 && !ins.is_rip_rel && ins.mem_base >= 0 && ((ffm_mask >> ins.mem_base) & 1U) &&
+            ins.has_disp && ins.disp >= 0x08 && ins.disp < 0x100) {
+            flag_off = ins.disp;
+        }
+        if (begin_off < 0 && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+            !ins.is_rip_rel && ins.mem_base >= 0 && ((ffm_mask >> ins.mem_base) & 1U) &&
+            ins.has_disp && ins.disp >= 0x10 && ins.disp < 0x100) {
+            ffm_mov[ins.reg] = ins.disp;
+            tracked = 1;
+            for (int r = 0; r < 16; r++) {
+                if (ffm_mov[r] == ins.disp + 8) {
+                    begin_off = ins.disp;
+                    end_off   = ins.disp + 8;
+                    break;
+                } else if (ffm_mov[r] == ins.disp - 8) {
+                    begin_off = ins.disp - 8;
+                    end_off   = ins.disp;
+                    break;
+                }
+            }
+        }
+        // Track load of FluidBox* from begin vector: mov (%rVec, %rIdx, 8), %rFb
+        if (begin_off >= 0 && fb_reg < 0 && ins.op_class == 1 && ins.op == 0x8b &&
+            ins.mod == 0 && (ins.rex & 8U) && ins.has_sib && ins.sib_scale == 8U &&
+            ins.sib_index != 4U) {
+            fb_reg = ins.reg;
+        }
+        // Detect optional seg_ptr_off (2.1+): mov disp(%rFb), %rax; ... test %rax,%rax; cmove
+        if (fb_reg >= 0 && seg_ptr_off == 0) {
+            if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                ins.reg == 0 && ins.mem_base == fb_reg && ins.has_disp &&
+                ins.disp >= 0x40 && ins.disp < 0x200) {
+                last_seg_cand = ins.disp;
+                saw_test_rax = 0;
+            } else if (last_seg_cand > 0 && ins.op_class == 1 && ins.op == 0x85 &&
+                       ins.mod == 3 && (ins.rex & 8U) && ins.reg == 0 && ins.rm == 0) {
+                saw_test_rax = 1;
+            } else if (saw_test_rax && ins.op_class == 2 && ins.op == 0x44) {
+                seg_ptr_off = last_seg_cand;
+                break;
+            }
+        }
+        if (!tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                ffm_mask &= ~(1U << w);
+                ffm_mov[w] = -1;
+            }
+        }
+        pos += ins.len;
+    }
+
+    if (flag_off < 0 || begin_off < 0 || end_off != begin_off + 8) return 0;
+    out->addr        = base_addr;
+    out->hook_addr   = base_addr + hook_off;
+    out->func_len    = len;
+    out->flag_off    = (uint32_t)flag_off;
+    out->begin_off   = (uint32_t)begin_off;
+    out->end_off     = (uint32_t)end_off;
+    out->seg_ptr_off = (uint32_t)seg_ptr_off;
+    out->pre_claimed = pre_claimed;
+    out->valid       = 1;
+    return 1;
+}
+
+// ============================================================================
 // Startup Symbol Discovery Driver
 // ============================================================================
 
@@ -1092,6 +1605,8 @@ static void fa_factorio_discover(void) {
     memset(&fa_eol, 0, sizeof(fa_eol));
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_tlm, 0, sizeof(fa_tlm));
+    memset(&fa_enm, 0, sizeof(fa_enm));
+    memset(&fa_ffm, 0, sizeof(fa_ffm));
 
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
@@ -1103,6 +1618,10 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_tlm_2x = NULL;
     const SymEntry *s_tlm_11 = NULL;
     const SymEntry *s_tl_state = NULL;
+    const SymEntry *s_tl_upd = NULL;
+    const SymEntry *s_enm_2x = NULL;
+    const SymEntry *s_enm_11 = NULL;
+    const SymEntry *s_ffm = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
 
@@ -1128,6 +1647,14 @@ static void fa_factorio_discover(void) {
             s_tlm_11 = &sym_table[i];
         } else if (!s_tl_state && strcmp(name, "_ZN24TransportLineUpdateState6updateEv") == 0) {
             s_tl_state = &sym_table[i];
+        } else if (!s_tl_upd && strcmp(name, "_ZN13TransportLine6updateE7MapTickj") == 0) {
+            s_tl_upd = &sym_table[i];
+        } else if (!s_enm_2x && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
+            s_enm_2x = &sym_table[i];
+        } else if (!s_enm_11 && strcmp(name, "_ZN22ElectricNetworkManager6updateE11MapTickType") == 0) {
+            s_enm_11 = &sym_table[i];
+        } else if (!s_ffm && strcmp(name, "_ZN16FluidFlowManager6updateEj") == 0) {
+            s_ffm = &sym_table[i];
         }
     }
 
@@ -1167,9 +1694,12 @@ static void fa_factorio_discover(void) {
     if (s_tlm_2x) {
         uintptr_t addr = exe_load_bias + (uintptr_t)s_tlm_2x->start;
         size_t flen = (size_t)(s_tlm_2x->end - s_tlm_2x->start);
+        uintptr_t tl_upd_addr = s_tl_upd ? (exe_load_bias + (uintptr_t)s_tl_upd->start) : 0;
+        uintptr_t fin_addr    = s_fin ? (exe_load_bias + (uintptr_t)s_fin->start) : 0;
         fa_tlm.addr     = addr;
         fa_tlm.func_len = flen;
-        (void)fa_decode_tlm_2x_code((const uint8_t *)addr, flen, &fa_tlm);
+        (void)fa_decode_tlm_2x_code((const uint8_t *)addr, flen, addr,
+                                    tl_upd_addr, fin_addr, &fa_tlm);
     } else if (s_tlm_11 && s_tl_state) {
         uintptr_t addr = exe_load_bias + (uintptr_t)s_tlm_11->start;
         size_t flen = (size_t)(s_tlm_11->end - s_tlm_11->start);
@@ -1179,6 +1709,26 @@ static void fa_factorio_discover(void) {
         fa_tlm.func_len = flen;
         (void)fa_decode_tlm_11_code((const uint8_t *)addr, flen,
                                     (const uint8_t *)saddr, sflen, &fa_tlm);
+    }
+
+    if (s_enm_2x) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_enm_2x->start;
+        size_t flen = (size_t)(s_enm_2x->end - s_enm_2x->start);
+        fa_enm.addr     = addr;
+        fa_enm.func_len = flen;
+        (void)fa_decode_enm_code((const uint8_t *)addr, flen, 0, &fa_enm);
+    } else if (s_enm_11) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_enm_11->start;
+        size_t flen = (size_t)(s_enm_11->end - s_enm_11->start);
+        fa_enm.addr     = addr;
+        fa_enm.func_len = flen;
+        (void)fa_decode_enm_code((const uint8_t *)addr, flen, 1, &fa_enm);
+    }
+
+    if (s_ffm) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_ffm->start;
+        size_t flen = (size_t)(s_ffm->end - s_ffm->start);
+        (void)fa_decode_ffm_code((const uint8_t *)addr, flen, addr, &fa_ffm);
     }
 }
 
@@ -1215,17 +1765,46 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         if (fa_tlm.valid) {
             if (fa_tlm.is_v11) {
                 pos += snprintf(buf + pos, cap - (size_t)pos,
-                                "tlm:v11,st=0x%x,beg=0x%x,end=0x%x,sent=0x%x\n",
+                                "tlm:v11,st=0x%x,beg=0x%x,end=0x%x,sent=0x%x | ",
                                 fa_tlm.state_ptr_off, fa_tlm.groups_begin_off,
                                 fa_tlm.groups_end_off, fa_tlm.grp_sent_off);
             } else {
                 pos += snprintf(buf + pos, cap - (size_t)pos,
-                                "tlm:beg=0x%x,end=0x%x,sent=0x%x\n",
+                                "tlm:beg=0x%x,end=0x%x,sent=0x%x(det=%d) | ",
                                 fa_tlm.groups_begin_off, fa_tlm.groups_end_off,
-                                fa_tlm.grp_sent_off);
+                                fa_tlm.grp_sent_off, fa_tlm.detour_valid);
             }
         } else {
-            pos += snprintf(buf + pos, cap - (size_t)pos, "tlm:off\n");
+            pos += snprintf(buf + pos, cap - (size_t)pos, "tlm:off | ");
+        }
+    }
+    if ((size_t)pos < cap) {
+        if (fa_enm.valid) {
+            if (fa_enm.mode == 1) {
+                pos += snprintf(buf + pos, cap - (size_t)pos,
+                                "enm:m1,fl=0x%x,nl=0x%x,sl=0x%x,esg=0x%x/0x%x | ",
+                                fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                fa_enm.esg_begin_off, fa_enm.esg_end_off);
+            } else {
+                pos += snprintf(buf + pos, cap - (size_t)pos,
+                                "enm:m2%s,fl=0x%x,nl=0x%x,sl=0x%x,tr=0x%x/0x%x,v=0x%x/0x%x | ",
+                                fa_enm.is_v11 ? "(v11)" : "",
+                                fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                fa_enm.tree_hdr_off, fa_enm.tree_left_off,
+                                fa_enm.vec_begin_off, fa_enm.vec_end_off);
+            }
+        } else {
+            pos += snprintf(buf + pos, cap - (size_t)pos, "enm:off | ");
+        }
+    }
+    if ((size_t)pos < cap) {
+        if (fa_ffm.valid) {
+            pos += snprintf(buf + pos, cap - (size_t)pos,
+                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d\n",
+                            fa_ffm.flag_off, fa_ffm.begin_off, fa_ffm.end_off,
+                            fa_ffm.seg_ptr_off, fa_ffm.pre_claimed);
+        } else {
+            pos += snprintf(buf + pos, cap - (size_t)pos, "ffm:off\n");
         }
     }
 }
@@ -1292,37 +1871,41 @@ typedef struct {
     uint8_t  ch_base_idx;
 } FaCalCand;
 
-static int fa_calibrate_list_plan(const void *head, const void *sent,
-                                  int allow_same_arena_zero_off,
-                                  uintptr_t pbase, size_t hw_bytes,
-                                  FaListPlan *plan) {
-    memset(plan, 0, sizeof(*plan));
-    if (!head || head == sent) return 0;
+__attribute__((unused))
+static const void *fa_rb_tree_next(const void *node, const void *hdr,
+                                   uintptr_t pbase, size_t hw_bytes, int max_steps) {
+    if (!node || node == hdr) return hdr;
+    const uint8_t *cur = (const uint8_t *)node;
+    if (!fa_safe_mem(cur, 0x20, pbase, hw_bytes)) return hdr;
 
-    const int MAX_S = 64;
-    uint8_t  *objs[64];
-    uint16_t  aids[64];
-    uint32_t  sszs[64];
-    uint32_t  inners[64];
-    int n = 0;
-
-    const void *cur = head;
-    while (cur && cur != sent && n < MAX_S) {
-        uint16_t aid = 0;
-        uint8_t *base = NULL;
-        uint32_t ssz = 0, inner = 0;
-        if (!fa_resolve_live_slot_info(cur, pbase, hw_bytes, 1024U, &aid, &base, &ssz, &inner)) {
-            break;
+    const uint8_t *right = *(const uint8_t *const *)(cur + 0x18);
+    if (right) {
+        cur = right;
+        for (int s = 0; s < max_steps; s++) {
+            if (!fa_safe_mem(cur, 0x20, pbase, hw_bytes)) return hdr;
+            const uint8_t *left = *(const uint8_t *const *)(cur + 0x10);
+            if (!left) return cur;
+            cur = left;
         }
-        objs[n]   = base;
-        aids[n]   = aid;
-        sszs[n]   = ssz;
-        inners[n] = inner;
-        n++;
-        if (!fa_safe_mem(cur, 8, pbase, hw_bytes)) break;
-        cur = *(const void *const *)cur;
+        return hdr;
     }
 
+    const uint8_t *parent = *(const uint8_t *const *)(cur + 0x08);
+    for (int s = 0; s < max_steps; s++) {
+        if (!parent || parent == (const uint8_t *)hdr) return hdr;
+        if (!fa_safe_mem(parent, 0x20, pbase, hw_bytes)) return hdr;
+        const uint8_t *pright = *(const uint8_t *const *)(parent + 0x18);
+        if (cur != pright) return parent;
+        cur = parent;
+        parent = *(const uint8_t *const *)(parent + 0x08);
+    }
+    return hdr;
+}
+
+static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
+                                const uint32_t *sszs, const uint32_t *inners,
+                                int n, int allow_same_arena_zero_off, int is_list,
+                                uintptr_t pbase, size_t hw_bytes, FaListPlan *plan) {
     if (n < 8) return 0;
 
     // Find mode (node_off, primary_aid) and min slot size among matching nodes
@@ -1377,7 +1960,7 @@ static int fa_calibrate_list_plan(const void *head, const void *sent,
     uint32_t cand_sszs[16][32];
 
     for (uint32_t off = 8U; off + 8U <= scan_lim; off += 8U) {
-        if (off == mode_inner || off == mode_inner + 8U) {
+        if (is_list && (off == mode_inner || off == mode_inner + 8U)) {
             memset(prev_cand, 0, sizeof(prev_cand));
             memset(prev_tssz, 0, sizeof(prev_tssz));
             continue;
@@ -1566,10 +2149,138 @@ static int fa_calibrate_list_plan(const void *head, const void *sent,
                 cs->has_sub   = 1U;
                 cs->sub_off   = (uint16_t)best_off2;
                 cs->sub_lines = (best_ssz2 <= 64U) ? 1U : 2U;
+
+                // 3-hop probe on sampled 2-hop targets
+                uint8_t  *sub2_ptrs[16];
+                uint16_t  sub2_aids[16];
+                uint32_t  sub2_sszs[16];
+                int ns2 = 0;
+                for (int t = 0; t < nc && ns2 < 16; t++) {
+                    if (best_off2 + 8U > cand_sszs[cbi][t]) continue;
+                    uintptr_t r2 = *(const uintptr_t *)(cand_ptrs[cbi][t] + best_off2);
+                    if ((r2 & 7ULL) != 0ULL || (r2 - pbase) >= hw_bytes) continue;
+                    uint16_t a2 = 0;
+                    uint8_t *b2 = NULL;
+                    uint32_t s2 = 0, in2 = 0;
+                    if (!fa_resolve_live_slot_info((const void *)r2, pbase, hw_bytes, 0U,
+                                                   &a2, &b2, &s2, &in2)) continue;
+                    if (s2 >= 4096U || s2 < 16U || a2 == mode_aid || a2 == cand_aids[cbi][t]) continue;
+                    sub2_ptrs[ns2] = b2;
+                    sub2_aids[ns2] = a2;
+                    sub2_sszs[ns2] = s2;
+                    ns2++;
+                }
+                if (ns2 >= 4) {
+                    uint32_t slim3 = (best_ssz2 > 128U) ? 128U : (best_ssz2 & ~7U);
+                    uint32_t best_sc3 = 0, best_off3 = 0, best_ssz3 = 0;
+                    for (uint32_t off3 = 0U; off3 + 8U <= slim3; off3 += 8U) {
+                        int v3 = 0, d3 = 0;
+                        uint64_t sum3 = 0;
+                        uintptr_t seen3[16];
+                        for (int t = 0; t < ns2; t++) {
+                            if (off3 + 8U > sub2_sszs[t]) continue;
+                            uintptr_t r3 = *(const uintptr_t *)(sub2_ptrs[t] + off3);
+                            if ((r3 & 7ULL) != 0ULL || (r3 - pbase) >= hw_bytes) continue;
+                            uint16_t a3 = 0;
+                            uint8_t *b3 = NULL;
+                            uint32_t s3 = 0, in3 = 0;
+                            if (!fa_resolve_live_slot_info((const void *)r3, pbase, hw_bytes, 0U,
+                                                           &a3, &b3, &s3, &in3)) continue;
+                            if (s3 >= 4096U || a3 == mode_aid || a3 == sub2_aids[t]) continue;
+                            int dup3 = 0;
+                            for (int dd = 0; dd < d3; dd++) {
+                                if (seen3[dd] == (uintptr_t)b3) { dup3 = 1; break; }
+                            }
+                            if (!dup3 && d3 < 16) seen3[d3++] = (uintptr_t)b3;
+                            sum3 += s3;
+                            v3++;
+                        }
+                        if (v3 >= 4 && v3 * 4 >= ns2 && d3 * 4 >= v3) {
+                            uint32_t sc3 = (uint32_t)(v3 * 2 + d3);
+                            if (sc3 > best_sc3) {
+                                best_sc3  = sc3;
+                                best_off3 = off3;
+                                best_ssz3 = (uint32_t)(sum3 / (uint64_t)v3);
+                            }
+                        }
+                    }
+                    if (best_sc3 > 0) {
+                        cs->has_sub2   = 1U;
+                        cs->sub2_off   = (uint16_t)best_off3;
+                        cs->sub2_lines = (best_ssz3 <= 64U) ? 1U : 2U;
+                    }
+                }
             }
         }
     }
 
     plan->state = 1;
     return 1;
+}
+
+static int fa_calibrate_list_plan(const void *head, const void *sent,
+                                  int allow_same_arena_zero_off,
+                                  uintptr_t pbase, size_t hw_bytes,
+                                  FaListPlan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    if (!head || head == sent) return 0;
+
+    uint8_t  *objs[64];
+    uint16_t  aids[64];
+    uint32_t  sszs[64];
+    uint32_t  inners[64];
+    int n = 0;
+
+    const void *cur = head;
+    while (cur && cur != sent && n < 64) {
+        uint16_t aid = 0;
+        uint8_t *base = NULL;
+        uint32_t ssz = 0, inner = 0;
+        if (!fa_resolve_live_slot_info(cur, pbase, hw_bytes, 1024U, &aid, &base, &ssz, &inner)) {
+            break;
+        }
+        objs[n]   = base;
+        aids[n]   = aid;
+        sszs[n]   = ssz;
+        inners[n] = inner;
+        n++;
+        cur = *(const void *const *)cur;
+    }
+
+    return fa_calibrate_samples(objs, aids, sszs, inners, n,
+                                allow_same_arena_zero_off, 1, pbase, hw_bytes, plan);
+}
+
+__attribute__((unused))
+static int fa_calibrate_ptr_array_plan(void *const *ptrs, size_t count,
+                                       int allow_same_arena_zero_off,
+                                       uintptr_t pbase, size_t hw_bytes,
+                                       FaListPlan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    if (!ptrs || count < 8U) return 0;
+
+    uint8_t  *objs[64];
+    uint16_t  aids[64];
+    uint32_t  sszs[64];
+    uint32_t  inners[64];
+    int n = 0;
+
+    size_t step = (count > 64U) ? (count / 64U) : 1U;
+    for (size_t i = 0; i < count && n < 64; i += step) {
+        if (!fa_safe_mem(&ptrs[i], 8, pbase, hw_bytes)) continue;
+        uint16_t aid = 0;
+        uint8_t *base = NULL;
+        uint32_t ssz = 0, inner = 0;
+        if (!fa_resolve_live_slot_info(ptrs[i], pbase, hw_bytes, 0U, &aid, &base, &ssz, &inner)) {
+            continue;
+        }
+        objs[n]   = base;
+        aids[n]   = aid;
+        sszs[n]   = ssz;
+        inners[n] = inner;
+        n++;
+    }
+
+    return fa_calibrate_samples(objs, aids, sszs, inners, n,
+                                allow_same_arena_zero_off, 0, pbase, hw_bytes, plan);
 }
