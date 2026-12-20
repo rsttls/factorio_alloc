@@ -239,7 +239,7 @@ static void ensure_init(void) {
         pool_hot_hw = 0;
         if (cfg_tier > 0 && target_proc) {
             if (cfg_pool_gb > 0) {
-                uint32_t hot_gb = ((uint32_t)cfg_pool_gb <= 8U) ? (uint32_t)cfg_pool_gb : 8U;
+                uint32_t hot_gb = (uint32_t)cfg_pool_gb;
                 uint32_t cp = hot_gb << 14;
                 if (cp < pool_total_pages) cold_start_page = cp;
             } else if (pool_total_pages >= (32U << 14)) {
@@ -247,7 +247,7 @@ static void ensure_init(void) {
             }
         }
         if (cfg_pgsp_cold_tier > 0 && target_proc && cfg_pool_gb > 0) {
-            uint32_t hot_gb = ((uint32_t)cfg_pool_gb <= 8U) ? (uint32_t)cfg_pool_gb : 8U;
+            uint32_t hot_gb = (uint32_t)cfg_pool_gb;
             uint32_t cp = hot_gb << 14;
             if (cp < pool_total_pages) pgsp_cold_start_page = cp;
         }
