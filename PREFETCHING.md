@@ -2,8 +2,9 @@
 
 `factorio_alloc` includes two opt-in software-prefetching accelerators that run **universally across Factorio 1.1, 2.0, 2.1+, and future matching builds** with zero BuildID gates, zero hardcoded addresses, and zero hardcoded struct offsets.
 
-- **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` (replaces `FA_EOL_OPT` / `FA_TL_OPT`).
+- **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` with optional `ElectricNetworkManager` / `FluidFlowManager` (`FA_SCOUT_MGR`) and dual-scout split pipeline (`FA_SCOUT_THREADS=2`).
 - **`FA_CB_OPT`** — batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` (kept alongside `FA_SCOUT`).
+- **`FA_TL_OPT`** — universal `TransportLineManager::update` batched 2-ahead AMAC child-prefetch detour (Factorio `2.0` / `2.1+`, eliminating the old synchronous `n3` stall).
 
 Both default to `0` (off) and silently remain inactive (`on=0`) on stripped binaries, non-Factorio processes, or unsupported functions. See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for slot-placement profiles, and [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
 
@@ -18,18 +19,20 @@ At startup (only when `FA_SCOUT`, `FA_CB_OPT`, or `FA_PGSP_RECORD` is enabled on
 - **Auto-decoded targets:**
   - `EntityOrderList::update` — parses list count `N` (`ELm<N>EE`) and argument signature (`2`-arg on 1.1 vs `3`-arg on 2.0/2.1+) from the mangled symbol (ignoring `.cold` clones), then decodes `ActiveEntitiesEntry` stride and `count` offset from instructions.
   - `ControlBehaviorManager::update` — decodes `begin`, `end`, `map_tick`, `mt_out` base & stride, `atomic_idx`, virtual-table call slot `vt_idx` (`vt[2]` `prepare` on 2.0, `vt[1]` `update` on 2.1), `MultithreadingOutput::finish`, and `GenericOnOffControlBehavior` thunk delta + `red`/`green` `CircuitNetwork` offsets.
-  - `TransportLineManager::update` — decodes group vector and sentinel offsets for both `2.0`/`2.1+` and `1.1` (`TransportLineUpdateState::update`).
+  - `TransportLineManager::update` — decodes group vector and sentinel offsets for `1.1` (`TransportLineUpdateState::update`), plus all 12 detour offsets, `node_delta`, and `ThreadContext` vtable pointer for `2.0`/`2.1+` (`FA_TL_OPT`).
+  - `ElectricNetworkManager::update` — decodes Mode 1 `ElectricSourceGroup*` vector + `ESG::members` vector (`stride=0x30`) on `2.1+`, and Mode 2 `_Rb_tree` on `1.1` / `2.0`.
+  - `FluidFlowManager::update` — handles both the shrink-wrapped `2.1+` fast-return guard (`pre=1`) and direct `2.0` prologue (`pre=0`), decoding `flag`, `begin`/`end`, and `2.1+` `seg_ptr_off`.
 
 Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was decoded:
 ```text
 # Factorio 2.1.28
-[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x10,end=0x18,tk=0x28,mt=0x30/0x38,atm=0x80,vt=1,goocb=-512(0xb8/0x140) | tlm:beg=0x28,end=0x30,sent=0x48
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x10,end=0x18,tk=0x28,mt=0x30/0x38,atm=0x80,vt=1,goocb=-512(0xb8/0x140) | tlm:beg=0x28,end=0x30,sent=0x48(det=1) | enm:m1,fl=0x90,nl=0x28,sl=0x10,esg=0x38/0x40,mem=0x28/0x30(s=0x30) | ffm:fl=0x18,b=0x20/0x28,seg=0xa8,pre=1
 
 # Factorio 2.0.77
-[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48(det=1) | enm:m2,fl=0x60,nl=0x10,sl=0x10,tr=0x160/0x170,v=0x28/0x30 | ffm:fl=0x18,b=0x20/0x28,seg=0x0,pre=0
 
 # Factorio 1.1.110 SE
-[FA DISCOVER] eol:N=60,stride=0x20,cnt=0x18,2arg | cbm:off | tlm:v11,st=0x78,beg=0x18,end=0x20,sent=0x48
+[FA DISCOVER] eol:N=60,stride=0x20,cnt=0x18,2arg | cbm:off | tlm:v11,st=0x78,beg=0x18,end=0x20,sent=0x48 | enm:m2(v11),fl=0x0,nl=0x0,sl=0x10,tr=0x160/0x170,v=0x28/0x30 | ffm:off
 ```
 
 ---
@@ -103,6 +106,15 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT_LEAD_KB` | `0` *(auto)* | Scout lead window in KiB (`0`=auto `L3/16`, clamped `[256, 4096]` KiB; `1024 KiB` on 16 MiB L3). |
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
 | `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread). |
+| `FA_SCOUT_MGR` | `0` | Opt-in bitmask for time-paced manager prefetching (`bit 0`=`ElectricNetworkManager`, `bit 1`=`FluidFlowManager`; `0..3`). |
+| `FA_SCOUT_THREADS` | `1` | `1`=single scout thread; `2`=dual-scout split pipeline (Scout 0 prefetches bodies, Scout 1 chases 1/2/3-hop children via 4096-entry SPSC ring or handles `FluidFlowManager`). Recommended mainly for `1.1 SE` or `8C+`/large-L3 CPUs (`-0.7%` to `-2.1%` on 6C/12T `2.1.28`). |
+| `FA_SCOUT_CPU2` | `-1` *(auto)* | Pin second scout thread to a specific logical CPU (`-1`=auto second distinct non-sibling physical core sharing L3). |
+
+### `FA_TL_OPT` (`TransportLineManager` Detour, Factorio `2.0`/`2.1+`)
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_TL_OPT` | `0` | Universal `TransportLineManager::update` detour (`0`=off, `1`=2-ahead `t0` body + 1-ahead auto-calibrated children, `2`=`nta` body + `t0` children, `3`=group batching + native 1-ahead body only). |
+| `FA_TL_BATCH` | `1` | Groups claimed per `lock xadd` (`1`–`16`). `FA_TL_OPT=3 FA_TL_BATCH=4` eliminated the old Round 3 regression (`-0.03%` to `-0.63%` vs `univ_r5` on 6C/12T). |
 
 ### `FA_CB_OPT` (`ControlBehaviorManager` Pipeline)
 | Variable | Default | Description |

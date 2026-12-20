@@ -104,6 +104,7 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_HUB_CAP` | `32` | Per-sample fan-in threshold above which shared hubs are skipped during BFS expansion (`wave >= 2`). |
 | `FA_PGSP_INNER_MAX` | `0` | Maximum inner-object byte offset accepted by the BFS slot resolver (`0`=exact slot starts only). |
 | `FA_PGSP_SCAN_MAX` | `4096` | Maximum slot size (bytes) scanned by BFS during `FA_PGSP_RECORD` (`64`–`65528`). |
+| `FA_PGSP_EXT` | `0` | Opt-in Wave-0 recording for `ElectricNetworkManager::update` (incl. `2.1+` `ESG::members`) and `FluidFlowManager::update`. Recommended on saves that fit in `1 GiB` HugeTLB pages (e.g., `+0.55%–+0.68%` on Factorio `1.1.110 SE`); left `0` by default because saves spilling past `6 GiB` HugeTLB (`2.1.28` megabases) lost `-0.88%` to `-1.31%` when extra electric/fluid arenas displaced hotter EOL/CBM slabs. |
 | `FA_PGSP_COLD_TIER` | `0` | Place unranked/cold PGSP slabs in a separate region behind hot pages (`0`=off, `1`=on; note: caused `-0.27%` regression on 2.1.28 when spilling past 1 GiB HugeTLB). |
 
 ---

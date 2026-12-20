@@ -32,6 +32,14 @@ Changes since public release `22b329b`.
 - **Wave-0 PGSP protection (`pgsp_has_w0`):** Always emits primary Wave-0 arenas (e.g. `TransportLine` at 1.9%–3.7% active on 297–517 MiB maps) while filtering sparse dead Wave-1+ child arenas. Multi-sample `CircuitNetwork` child-offset auto-discovery captures `loadFlatMap` signal arrays automatically.
 - **Portable build & hot-tier scaling:** Added `make portable` (`-march=x86-64-v3`), removed the `8 GiB` `hot_gb` clamp so large-HugeTLB servers use their full 1 GiB pool for hot allocations, and added `tests/cases/universal.c` covering the x86 decoder, symbol parsers, 2.0/2.1 decoders, and synthetic object-graph auto-calibrator.
 
+### Round 6: Extended Prefetching & PGSP (`ENM` / `FFM` / `TLM` / Dual-Scout)
+- **Universal `ENM`/`FFM`/`TLM` decoders & 3-hop calibrator (`src/fa_factorio.c`):** Added `fa_decode_enm_code` (Mode 1 `2.1+` ESG + `ESG::members` vector; Mode 2 `1.1`/`2.0` `_Rb_tree`), `fa_decode_ffm_code` (shrink-wrapped `2.1+` fast-return guard + `2.0` direct prologue), 2-pass `fa_decode_tlm_2x_code` (all 12 detour offsets, `node_delta`, `ThreadContext` vtable), and 3-hop `fa_calibrate_ptr_array_plan`.
+- **Extended PGSP Wave-0 recording (`FA_PGSP_EXT`, default `0` opt-in):** Extends Wave-0 recording to `ElectricNetworkManager::update` (incl. `2.1+` `ESG::members`) and `FluidFlowManager::update`, allowing any winning worker to record once per tick. Defaults to `0` because `2.1.28` megabases spilling past `6 GiB` HugeTLB prefer keeping hot slots for EOL/CBM/TLM (`+0.55%–+0.68%` on `1.1.110 SE` saves that fit inside `6 GiB`).
+- **Manager scout prefetching (`FA_SCOUT_MGR=0..3`, default `0`):** Adds `rdtsc` time-paced prefetching for ENM/FFM with atomic CAS ownership across parallel threads and `scout_safe_mem()` support for `KIND_LARGE_HEAD` spans.
+- **Universal `TransportLineManager::update` detour (`FA_TL_OPT=0..3`, `FA_TL_BATCH=1..16`, defaults `0`/`1`):** New `src/fa_tl.c` replaces the old synchronous `n3` detour with 2-ahead body + 1-ahead calibrated children (`=1`/`=2`) or group batching + native 1-ahead body (`=3`), eliminating the Round 3 `+2.89%` regression.
+- **Dual-scout split pipeline (`FA_SCOUT_THREADS=1..2`, `FA_SCOUT_CPU2`, defaults `1`/`-1`):** Optional second L3-peer physical core running a 4096-entry lock-free SPSC ring to offload 1/2/3-hop child chasing (or handle `FluidFlowManager` concurrently). Reached `+1.09%` over Round 5 on `1.1.110 SE` `fse.zip` (`7.274 ms`, `+37.59%` vs `glibc`); opt-in on 6C/12T CPUs where `2.1.28` lost `-0.73%` to `-2.08%`.
+- **Contributor benchmarks integrated:** Added Ryzen 9 9950X3D (Zen 5 V-Cache CCD0/CCD1) and Intel i7-12700KF results (from earlier commit `6d9b28d`) to `BENCHMARKS.md`.
+
 ## Round 5 Verified Universal Benchmarks (`192.168.1.130`, `free_hugepages == 6`, identical checksums)
 
 ### Factorio 2.1.28 (2,000 ticks, 3 reps shuffled)

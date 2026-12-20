@@ -6,6 +6,128 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Round 6: Extended Prefetching & PGSP Ablation (`ENM` / `FFM` / `TLM` / Dual-Scout)
+
+All Round 6 server benchmarks were run sequentially on `rsttls@192.168.1.130` (Ryzen 5 5500, 6C/12T, 16 MiB L3, `6 × 1 GiB` HugeTLB) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums.
+
+### Factorio 1.1.110 Space Exploration (1,000 ticks, 2 reps shuffled, `ck=2476048929`)
+
+Both saves fit comfortably inside the `6 × 1 GiB` HugeTLB pool (`fse`: `4,254 MiB`, `fse_latest`: `4,969 MiB`):
+
+| Config | `fse.zip` (ms) | vs `base` / vs `r5` | `fse_latest.zip` (ms) | vs `base` / vs `r5` |
+| :--- | :---: | :---: | :---: | :---: |
+| `base` (default, no hooks) | `10.008` | — | `12.895` | — |
+| `univ_r5` (`pgsp_univ11_v3` + `FA_SCOUT=1`) | `7.353` | `+36.11%` / — | `9.544` | `+35.10%` / — |
+| **`r6_pgsp`** (`FA_PGSP_EXT=1` + `FA_SCOUT=1`) | `7.303` | `+37.04%` / **`+0.68%`** | **`9.492`** | **`+35.84%`** / **`+0.55%`** |
+| `r6_mgr1` (`r6_pgsp` + `FA_SCOUT_MGR=1`) | `7.321` | `+36.70%` / `+0.43%` | `9.538` | `+35.19%` / `+0.07%` |
+| **`r6_s2`** (`r6_pgsp` + `FA_SCOUT_THREADS=2`) | **`7.274`** | **`+37.59%`** / **`+1.09%`** | `9.554` | `+34.96%` / `-0.10%` |
+| `r6_s2_mgr1` (`r6_pgsp` + `THR=2 MGR=1`) | `7.304` | `+37.00%` / `+0.66%` | `9.547` | `+35.06%` / `-0.03%` |
+
+*(On Factorio 1.1.110 SE, disassembly of `ElectricNetworkManager::update` at `0x92ba20` confirmed the decoded `_Rb_tree` at `0x160/0x170` is the `AccumulatorGroupManager` tree, while the bulk energy-source loop resides in `ElectricNetwork::update`.)*
+
+### Factorio 2.1.28 Ablation (`abucnasty` & `prom`, 2,000 ticks, 2 reps shuffled, `ck=4281504388`)
+
+| Config | `abucnasty` (ms) | vs `base` | vs `r5` | vs `r6` | `prom` (ms) | vs `base` | vs `r5` | vs `r6` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `base` (default, no hooks) | `13.902` | — | `-25.30%` | `-24.64%` | `31.855` | — | `-28.27%` | `-27.32%` |
+| **`univ_r5`** (`v3` + `CB=2` + `SCOUT=1`) | **`10.385`** | **`+33.87%`** | — | **`+0.89%`** | **`22.848`** | **`+39.42%`** | — | **`+1.33%`** |
+| `r6_pgsp` (`FA_PGSP_EXT=1` + `CB=2` + `SCOUT=1`) | `10.477` | `+32.69%` | `-0.88%` | — | `23.151` | `+37.59%` | `-1.31%` | — |
+| `r6_mgr1` (`+ FA_SCOUT_MGR=1`) | `10.503` | `+32.37%` | `-1.12%` | `-0.24%` | `23.092` | `+37.95%` | `-1.05%` | `+0.26%` |
+| `r6_mgr3` (`+ FA_SCOUT_MGR=3`) | `10.512` | `+32.25%` | `-1.21%` | `-0.33%` | `23.129` | `+37.73%` | `-1.21%` | `+0.10%` |
+| `r6_tl1` (`+ FA_TL_OPT=1 FA_TL_BATCH=1`) | `10.454` | `+32.98%` | `-0.66%` | `+0.22%` | `23.213` | `+37.23%` | `-1.57%` | `-0.27%` |
+| `r6_tl1_b4` (`+ FA_TL_OPT=1 FA_TL_BATCH=4`) | `10.518` | `+32.17%` | `-1.27%` | `-0.39%` | `22.932` | `+38.91%` | `-0.37%` | `+0.95%` |
+| `r6_tl2` (`+ FA_TL_OPT=2 FA_TL_BATCH=1`) | `10.511` | `+32.26%` | `-1.20%` | `-0.32%` | `23.142` | `+37.65%` | `-1.27%` | `+0.04%` |
+| `r6_tl3_b4` (`+ FA_TL_OPT=3 FA_TL_BATCH=4`) | `10.422` | `+33.40%` | `-0.36%` | **`+0.53%`** | `22.938` | `+38.88%` | `-0.39%` | **`+0.93%`** |
+| `r6_s2` (`+ FA_SCOUT_THREADS=2`) | `10.589` | `+31.29%` | `-1.93%` | `-1.05%` | `23.321` | `+36.59%` | `-2.03%` | `-0.73%` |
+| `r6_s2_mgr3` (`+ THR=2 MGR=3`) | `10.700` | `+29.92%` | `-2.95%` | `-2.08%` | `23.341` | `+36.48%` | `-2.11%` | `-0.81%` |
+
+### Factorio 2.1.28 Full 4-Save Validation (`FA_TL_OPT` on `univ_r5`, 2,000 ticks, 3 reps shuffled, `ck=4281504388`)
+
+| Save | `base` (ms) | **`univ_r5`** (ms) | `r5_tl3_b4` (ms) | `r5_tl1_b4` (ms) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`mrx8024-8M-ammo_no_mods.zip`** | `12.819` | **`9.224` (+38.98%)** | `9.245` (-0.23% vs `r5`) | `9.306` (-0.88% vs `r5`) |
+| **`clux-5M-prom-106_no_mods.zip`** | `20.313` | **`15.011` (+35.32%)** | `15.016` (-0.03% vs `r5`) | `15.069` (-0.38% vs `r5`) |
+| **`mrx8024-8M-prom_no_mods.zip`** | `31.611` | **`22.965` (+37.65%)** | `23.109` (-0.63% vs `r5`) | `23.137` (-0.74% vs `r5`) |
+| **`dmb_abucnasty_2026_08_28_no_mods.zip`** | `13.923` | **`10.440` (+33.36%)** | `10.476` (-0.34% vs `r5`) | `10.564` (-1.17% vs `r5`) |
+
+*Takeaways from Round 6:*
+- **`FA_PGSP_EXT` defaults to `0` (opt-in):** On saves that fit completely in `1 GiB` HugeTLB pages (Factorio `1.1.110 SE`), `FA_PGSP_EXT=1` gained `+0.55%–+0.68%` over `univ_r5`. On `2.1.28` megabases that spill past `6 GiB` HugeTLB (`8.4–9.5 GiB` high-water), adding ENM/FFM Wave-0 arenas pushed hotter EOL/CBM slabs past the `1 GiB` HugeTLB boundary (`-0.88%` to `-1.31%`).
+- **`FA_TL_OPT=3 FA_TL_BATCH=4` eliminated the old Round 3 `FA_TL_OPT=1` regression** (`+2.89%` slower on `transportLinesUpdate`), improving `+0.53%`–`+0.93%` over `r6_pgsp` and landing within `-0.03%` to `-0.63%` of `univ_r5` across all 4 megabases.
+- **`FA_SCOUT_MGR` and `FA_SCOUT_THREADS=2` remain opt-in:** On the 6C/12T Ryzen 5 5500, dedicating a 2nd physical core to Scout 1 stole a worker core from Factorio's parallel `entityUpdate`/`transportLinesUpdate` pool (`-0.73%` to `-2.08%` on `2.1.28`), whereas on `1.1.110 SE` `fse.zip` it reached `7.274 ms` (`+1.09%` vs `r5`, `+37.59%` vs `base`).
+
+### Round 6 Multi-Version & Dual-Scout Topology Verification
+- **Factorio 2.0.77 (`test20.zip`, 200t, `ck=3841123232`):** All 5 decoders verified (`eol`, `cbm`, `tlm det=1`, `enm:m2`, `ffm pre=0`), PGSP record hooks `eol=1 cbm=1 tlm=1 enm=1 ffm=1`, replay with `tl=1(b=1,on=1)` and `scout=1(on=1,mgr=3,thr=2) cpu=5 cpu2=4`.
+- **Factorio 2.1.28 (`mrx8024-8M-ammo_no_mods.zip`, 100t, `ck=3114357159`):** Decoded `enm:m1,fl=0x90,nl=0x28,sl=0x10,esg=0x38/0x40,mem=0x28/0x30(s=0x30)` and `ffm:fl=0x18,b=0x20/0x28,seg=0xa8,pre=1`; walked `mgr_runs=199 mgr_objs=12,170,427` (ENM + FFM).
+  - `taskset -c 0`: `cpu=-1 cpu2=-1` (graceful 0-scout fallback)
+  - `taskset -c 0,6` (SMT siblings): `cpu=-1 cpu2=-1` (refused sibling cleanly)
+  - `taskset -c 0,1` (2 physical cores): `cpu=0 cpu2=-1` (graceful 1-scout fallback)
+  - `taskset -c 0,1,2` (3 physical cores): `cpu=2 cpu2=1` (`ch2=883,489`, `mgr_objs=10,021,258`)
+
+---
+
+## Contributor Benchmarks: Ryzen 9 9950X3D & Intel i7-12700KF (`6d9b28d`)
+
+*Contributed community results testing the earlier hardcoded PGSP build (`6d9b28d`, prior to universal `FA_SCOUT`) on Factorio 2.1.28 headless, `5,000` ticks, `3` rotated rounds, PGSP profiles recorded ticks `50–2050` stride `10`.*
+
+### 1. Ryzen 9 9950X3D vs. Intel i7-12700KF (`mrx8024-8M-prom`)
+
+| Config | 9950X3D CCD0 (96 MB L3, 8C) | 9950X3D CCD1 (32 MB L3, 7C) | i7-12700KF (25 MB L3, 8P) |
+| :--- | :---: | :---: | :---: |
+| `base (patch defaults)` | `12.205` (`-`) | `15.680` (`-`) | `16.816` (`-`) |
+| `PGSP replay (children=1)` | `11.395` (`-6.6%`) | `14.546` (`-7.2%`) | `16.127` (`-4.1%`) |
+| `PGSP replay (children=0)` | `11.716` (`-4.0%`) | `15.000` (`-4.3%`) | `16.339` (`-2.8%`) |
+| `FA_CB_OPT=2` | `11.516` (`-5.6%`) | `15.303` (`-2.4%`) | `16.614` (`-1.2%`) |
+| `FA_EOL_OPT=1 (mask 0x01)` | `12.182` (`-0.2% ~`) | `15.646` (`-0.2% ~`) | `16.713` (`-0.6% ~`) |
+| `FA_EOL_OPT=1 FA_EOL_MASK=63` | `11.998` (`-1.7%`) | `15.194` (`-3.1%`) | `16.575` (`-1.4%`) |
+| `FA_EOL_OPT=2` | `12.107` (`-0.8%`) | `15.636` (`-0.3% ~`) | `16.897` (`+0.5%`) |
+| `FA_HUGE_TEXT=2` | `12.182` (`-0.2%`) | `15.696` (`+0.1% ~`) | `16.837` (`+0.1% ~`) |
+| `r3_all_2k (HT2+CB2+EOL1+PGSP)` | `10.767` (`-11.8%`) | `13.928` (`-11.2%`) | `15.855` (`-5.7%`) |
+| `r3_all_2k + FA_EOL_MASK=63` | `10.731` (`-12.1%`) | `13.785` (`-12.1%`) | `15.815` (`-6.0% *`) |
+| **UPS gain, best vs base** | **+13.7%** | **+13.7%** | **+6.3%** |
+
+*\* 12700KF mask 63 row comes from a separate 4-round run (`-0.3%` vs `r3_all_2k` there).*
+
+**Per Category (`r3_all_2k + mask 63` vs `base`):**
+
+| Metric | CCD0 | CCD1 |
+| :--- | :---: | :---: |
+| Inserter | `-14.6%` | `-13.5%` |
+| AssemblingMachine | `-27.6%` | `-27.3%` |
+| Lab | `-33.4%` | `-41.1%` |
+| Furnace | `-8.4%` | `-6.7%` |
+| Asteroid | `-14.5%` | `-25.5%` |
+| Projectile | `-1.4%` | `-2.1%` |
+
+### 2. i7-12700KF Detailed Breakdown (`6d9b28d` vs. `main` `22b329b`)
+
+| Config | `mrx8024-8M-prom` | `clux-5M-prom-106` |
+| :--- | :---: | :---: |
+| `main (22b329b)` | `16.827` (`+0.1% ~`) | `10.899` (`+0.4%`) |
+| `base (patch defaults, SYM=1)` | `16.816` (`-`) | `10.854` (`-`) |
+| `FA_SYM=0` | `16.866` (`+0.3%`) | `10.895` (`+0.4%`) |
+| `FA_SYM_CAT=1` | `16.863` (`+0.3%`) | `10.861` (`+0.1% ~`) |
+| `FA_TIER=1` / `2` / `3` | `16.861` / `16.858` / `16.844` | `10.865` / `10.873` / `10.856` |
+| `FA_HUGE_TEXT=1` / `2` | `16.842` / `16.837` | `10.846` / `10.849` |
+| `FA_CB_OPT=1` / `2` / `3` | `16.642` / `16.614` / `16.738` | `10.739` / `10.687` / `10.825` |
+| `FA_EOL_OPT=1 (mask 0x01)` | `16.713` (`-0.6% ~`) | `10.734` (`-1.1%`) |
+| `FA_EOL_OPT=2` | `16.897` (`+0.5%`) | `10.899` (`+0.4%`) |
+| `FA_EOL_OPT=1 FA_EOL_MASK=63` | `16.575` (`-1.4%`) | `10.612` (`-2.2%`) |
+| `FA_TL_OPT=1` (old synchronous `n3`) | `16.884` (`+0.4%`) | `10.890` (`+0.3%`) |
+| `PGSP replay (children=1)` / `(children=0)` | `16.127` / `16.339` | `10.381` / `10.498` |
+| `PGSP replay + COLD_TIER=1` | `16.097` (`-4.3%`) | `10.352` (`-4.6%`) |
+| `r3_all_2k` (`HT2+CB2+EOL1+PGSP`) | `15.855` (`-5.7%`) | `10.184` (`-6.2%`) |
+| `r3_all_2k + mask 63` (4-round) | `15.815` | `10.122` (`+COLD_TIER`: `10.102`) |
+| `mimalloc 3.7, 16 x 1 GiB` | `17.729` (`+5.4%`) | `11.447` (`+5.5%`) |
+
+**Key Takeaways:**
+- Simulation checksums identical for every config on both 9950X3D CCDs (`4088558632`) and i7-12700KF.
+- On Zen 5 (9950X3D), the full configuration gains roughly **2×** as much as on i7-12700KF (**+13.7%** UPS on both CCD0 96 MB L3 and CCD1 32 MB L3 vs **+6.3%** / **+7.9%** vs `main` and **+12.1%** / **+13.3%** vs `mimalloc` on 12700KF).
+- `FA_CB_OPT=2` shows the largest architecture delta: `-5.6%` on Zen 5 CCD0 vs `-1.2%` on Intel.
+- `PGSP` delivers `-6.6%` to `-7.2%` on Zen 5 even with 96 MB V-Cache L3 (and `-4.1%` to `-4.4%` on Intel).
+- `FA_EOL_MASK=63` beat the narrow default mask on every CPU, directly validating the shift to universal, all-list `FA_SCOUT`.
+
+---
+
 ## Universal Architecture Benchmarks (Round 5 — Zero Hardcoded Offsets)
 
 ### Factorio 2.1.28 (2,000 ticks, 3 reps shuffled)
