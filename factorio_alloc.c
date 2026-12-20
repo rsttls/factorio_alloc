@@ -10,9 +10,14 @@
 #include <pthread.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #include <linux/mman.h>
+
+#ifndef NT_GNU_BUILD_ID
+#define NT_GNU_BUILD_ID 3
+#endif
 
 #ifndef MAP_HUGE_SHIFT
 #define MAP_HUGE_SHIFT 26
@@ -194,6 +199,79 @@ static uint8_t        class_8b = 0xFF;
 static PcSite        *pc_table;
 static int            pc_lock;
 
+// ============================================================================
+// ELF .symtab Symbol Resolver, Semantic Categorizer & Caller Monitor (Cold)
+// ============================================================================
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint32_t name_off;
+} SymEntry;
+
+#define FUNC_ARENA_SIZE 32768U
+typedef struct {
+    uint64_t key;      // ((uint64_t)(bclass + 1) << 48) | (func_start & 0xFFFFFFFFFFFFULL)
+    uint16_t arena_id;
+} FuncArenaEntry;
+
+enum FaCategory {
+    CAT_NONE = 0,
+    CAT_TRANSPORT_LINE,
+    CAT_TRANSPORT_BELT,
+    CAT_UNDERGROUND_BELT,
+    CAT_SPLITTER,
+    CAT_LOADER,
+    CAT_LINKED_BELT,
+    CAT_LANE_SPLITTER,
+    CAT_BELT_ITEMS,
+    CAT_INSERTER,
+    CAT_ASSEMBLER,
+    CAT_ELECTRIC_POLE,
+    CAT_PIPE,
+    CAT_FLUID_BOX,
+    CAT_CHUNK,
+    CAT_DESERIALISER_TMP,
+    CAT_LUA,
+    CAT_SPRITE_COLD,
+    CAT_PROPTREE_COLD,
+    CAT_COUNT
+};
+
+static const char *const cat_names[CAT_COUNT] = {
+    "-",
+    "TransportLine",
+    "TransportBelt",
+    "UndergroundBelt",
+    "Splitter",
+    "Loader",
+    "LinkedBelt",
+    "LaneSplitter",
+    "BeltItems",
+    "Inserter",
+    "AssemblingMachine",
+    "ElectricPole",
+    "Pipe",
+    "FluidBox",
+    "SurfaceChunk",
+    "Tmp:Deserialiser",
+    "Lua",
+    "Cold:Sprite",
+    "Cold:PropTree"
+};
+
+static SymEntry       *sym_table;
+static uint32_t        sym_count;
+static const char     *sym_strtab;
+static size_t          sym_strtab_size;
+static char            exe_build_id[65];
+
+static FuncArenaEntry *func_arena_table;
+static uint16_t        cat_arena[CAT_COUNT][MAX_CLASSES];
+static uint8_t         arena_cat[MAX_ARENAS];
+static uint32_t        arena_sym_off[MAX_ARENAS];
+static uint64_t        arena_sym_start[MAX_ARENAS];
+static uint32_t        arena_site_count[MAX_ARENAS];
+
 static OsAllocEntry  *os_table;
 static uint32_t       os_cap;
 static uint32_t       os_count;
@@ -222,6 +300,9 @@ static int            cfg_a600         = 1;
 static int            cfg_allow_8b     = 0;
 static int            cfg_tight_big    = 0;
 static int            cfg_next_fit     = 1;  // keep filling the previous slab in slot order
+static int            cfg_sym          = 1;  // resolve ELF .symtab enclosing function per caller
+static int            cfg_sym_cat      = 0;  // semantic cross-function Factorio categorization (0 = sym_fn)
+static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
 
@@ -279,6 +360,11 @@ static inline uint64_t hash64(uint64_t k) {
     k *= 0xff51afd7ed558ccdULL;
     k ^= k >> 33;
     return k;
+}
+
+static inline void fa_write_stderr(const void *buf, size_t len) {
+    ssize_t r = write(2, buf, len);
+    (void)r;
 }
 
 static int env_flag(const char *name, int def) {
@@ -821,6 +907,398 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
     a->is_nursery     = is_nursery;
     a->no_color       = 0;
+    arena_cat[aid]        = CAT_NONE;
+    arena_sym_off[aid]    = 0xFFFFFFFFU;
+    arena_sym_start[aid]  = 0;
+    arena_site_count[aid] = is_nursery ? 0U : 1U;
+}
+
+static void sym_sort(SymEntry *arr, uint32_t n) {
+    if (n < 2U) return;
+    for (uint32_t start = n >> 1; start > 0; ) {
+        start--;
+        uint32_t root = start;
+        for (;;) {
+            uint32_t child = (root << 1) + 1U;
+            if (child >= n) break;
+            if (child + 1U < n && arr[child].start < arr[child + 1U].start) {
+                child++;
+            }
+            if (arr[root].start >= arr[child].start) break;
+            SymEntry tmp = arr[root];
+            arr[root] = arr[child];
+            arr[child] = tmp;
+            root = child;
+        }
+    }
+    for (uint32_t end = n; end > 1U; ) {
+        end--;
+        SymEntry tmp = arr[end];
+        arr[end] = arr[0];
+        arr[0] = tmp;
+        uint32_t root = 0;
+        for (;;) {
+            uint32_t child = (root << 1) + 1U;
+            if (child >= end) break;
+            if (child + 1U < end && arr[child].start < arr[child + 1U].start) {
+                child++;
+            }
+            if (arr[root].start >= arr[child].start) break;
+            SymEntry t2 = arr[root];
+            arr[root] = arr[child];
+            arr[child] = t2;
+            root = child;
+        }
+    }
+}
+
+static void sym_parse_build_id(const uint8_t *base, size_t off, size_t sz) {
+    size_t pos = 0;
+    while (pos + sizeof(Elf64_Nhdr) <= sz) {
+        const Elf64_Nhdr *nh = (const Elf64_Nhdr *)(base + off + pos);
+        size_t name_off = pos + sizeof(Elf64_Nhdr);
+        size_t name_aln = ((size_t)nh->n_namesz + 3ULL) & ~3ULL;
+        size_t desc_off = name_off + name_aln;
+        size_t desc_aln = ((size_t)nh->n_descsz + 3ULL) & ~3ULL;
+        if (desc_off > sz || desc_aln > sz - desc_off) break;
+        if (nh->n_type == NT_GNU_BUILD_ID && nh->n_namesz == 4 &&
+            memcmp(base + off + name_off, "GNU", 4) == 0 && nh->n_descsz > 0) {
+            static const char hex[] = "0123456789abcdef";
+            size_t n = nh->n_descsz;
+            if (n > 32U) n = 32U;
+            const uint8_t *d = base + off + desc_off;
+            for (size_t i = 0; i < n; i++) {
+                exe_build_id[i * 2U]     = hex[d[i] >> 4];
+                exe_build_id[i * 2U + 1] = hex[d[i] & 0xFU];
+            }
+            exe_build_id[n * 2U] = '\0';
+            return;
+        }
+        pos = desc_off + desc_aln;
+    }
+}
+
+static void sym_init(void) {
+    if (!cfg_sym || exe_x_count == 0) return;
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(Elf64_Ehdr)) {
+        close(fd);
+        return;
+    }
+    size_t fsz = (size_t)st.st_size;
+    void *fmap = mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (fmap == MAP_FAILED) {
+        close(fd);
+        return;
+    }
+    const uint8_t *base = (const uint8_t *)fmap;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)base;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+        eh->e_ident[EI_CLASS] != ELFCLASS64 ||
+        eh->e_shoff == 0 ||
+        eh->e_shentsize != sizeof(Elf64_Shdr) ||
+        eh->e_shnum == 0 ||
+        eh->e_shoff > fsz ||
+        (size_t)eh->e_shnum * sizeof(Elf64_Shdr) > fsz - eh->e_shoff) {
+        munmap(fmap, fsz);
+        close(fd);
+        return;
+    }
+
+    const Elf64_Shdr *shdr = (const Elf64_Shdr *)(base + eh->e_shoff);
+    const Elf64_Shdr *sym_sh = NULL;
+    for (uint16_t i = 0; i < eh->e_shnum; i++) {
+        if (shdr[i].sh_type == SHT_NOTE && exe_build_id[0] == '\0' &&
+            shdr[i].sh_offset <= fsz && shdr[i].sh_size <= fsz - shdr[i].sh_offset) {
+            sym_parse_build_id(base, (size_t)shdr[i].sh_offset, (size_t)shdr[i].sh_size);
+        } else if (shdr[i].sh_type == SHT_SYMTAB && !sym_sh) {
+            sym_sh = &shdr[i];
+        }
+    }
+    if (exe_build_id[0] == '\0') {
+        snprintf(exe_build_id, sizeof(exe_build_id), "nobid-%016llx-%016llx",
+                 (unsigned long long)eh->e_entry, (unsigned long long)fsz);
+    }
+
+    if (!sym_sh || sym_sh->sh_entsize != sizeof(Elf64_Sym) ||
+        sym_sh->sh_link >= eh->e_shnum ||
+        sym_sh->sh_offset > fsz || sym_sh->sh_size > fsz - sym_sh->sh_offset) {
+        munmap(fmap, fsz);
+        close(fd);
+        return;
+    }
+
+    const Elf64_Shdr *str_sh = &shdr[sym_sh->sh_link];
+    if (str_sh->sh_type != SHT_STRTAB ||
+        str_sh->sh_offset > fsz || str_sh->sh_size > fsz - str_sh->sh_offset ||
+        str_sh->sh_size == 0 ||
+        base[str_sh->sh_offset + str_sh->sh_size - 1U] != '\0') {
+        munmap(fmap, fsz);
+        close(fd);
+        return;
+    }
+
+    const Elf64_Sym *syms = (const Elf64_Sym *)(base + sym_sh->sh_offset);
+    size_t nsyms = (size_t)(sym_sh->sh_size / sizeof(Elf64_Sym));
+    uint32_t nvalid = 0;
+    for (size_t i = 0; i < nsyms; i++) {
+        if (ELF64_ST_TYPE(syms[i].st_info) == STT_FUNC &&
+            syms[i].st_size > 0 && syms[i].st_value != 0 &&
+            syms[i].st_name < str_sh->sh_size) {
+            nvalid++;
+        }
+    }
+    if (nvalid == 0) {
+        munmap(fmap, fsz);
+        close(fd);
+        return;
+    }
+
+    size_t tab_bytes = (size_t)nvalid * sizeof(SymEntry);
+    SymEntry *tab = (SymEntry *)mmap(NULL, tab_bytes, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tab == MAP_FAILED) {
+        munmap(fmap, fsz);
+        close(fd);
+        return;
+    }
+
+    uint32_t out_i = 0;
+    for (size_t i = 0; i < nsyms; i++) {
+        if (ELF64_ST_TYPE(syms[i].st_info) == STT_FUNC &&
+            syms[i].st_size > 0 && syms[i].st_value != 0 &&
+            syms[i].st_name < str_sh->sh_size) {
+            tab[out_i].start    = syms[i].st_value;
+            tab[out_i].end      = syms[i].st_value + syms[i].st_size;
+            tab[out_i].name_off = syms[i].st_name;
+            out_i++;
+        }
+    }
+
+    size_t pg = 4096ULL;
+    size_t str_off = (size_t)str_sh->sh_offset;
+    size_t str_sz  = (size_t)str_sh->sh_size;
+    size_t map_off = str_off & ~(pg - 1ULL);
+    size_t delta   = str_off - map_off;
+    void *smap = mmap(NULL, delta + str_sz, PROT_READ, MAP_PRIVATE, fd, (off_t)map_off);
+    munmap(fmap, fsz);
+    close(fd);
+    if (smap == MAP_FAILED) {
+        munmap(tab, tab_bytes);
+        return;
+    }
+
+    sym_sort(tab, nvalid);
+    sym_strtab      = (const char *)smap + delta;
+    sym_strtab_size = str_sz;
+    sym_table       = tab;
+    sym_count       = nvalid;
+}
+
+static inline const SymEntry *sym_lookup(uintptr_t caller) {
+    if (!sym_table || sym_count == 0) return NULL;
+    int in_exe = 0;
+    for (int i = 0; i < exe_x_count; i++) {
+        if (caller >= exe_x_start[i] && caller < exe_x_end[i]) {
+            in_exe = 1;
+            break;
+        }
+    }
+    if (!in_exe) return NULL;
+    uint64_t rel = (uint64_t)(caller - exe_load_bias);
+    uint32_t lo = 0, hi = sym_count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        if (sym_table[mid].start <= rel) lo = mid + 1U;
+        else hi = mid;
+    }
+    if (lo == 0) return NULL;
+    uint32_t idx = lo - 1U;
+    if (rel < sym_table[idx].end) return &sym_table[idx];
+    // Handle duplicate/overlapping outer symbol sharing an earlier start
+    while (idx > 0 && sym_table[idx - 1U].start == sym_table[lo - 1U].start) {
+        idx--;
+        if (rel < sym_table[idx].end) return &sym_table[idx];
+    }
+    return NULL;
+}
+
+static inline const char *sym_name_at(uint32_t off) {
+    if (!sym_strtab || off >= sym_strtab_size) return NULL;
+    return sym_strtab + off;
+}
+
+static uint8_t sym_classify(const char *mangled, uint32_t slot_size) {
+    if (!mangled) return CAT_NONE;
+    // Keep load-time TransportLineDeserialiser strictly isolated from steady-state TransportLine
+    if (strstr(mangled, "25TransportLineDeserialiser")) {
+        return CAT_DESERIALISER_TMP;
+    }
+    if (slot_size == 320U) {
+        if (strstr(mangled, "24TransportBeltConnectableC") ||
+            strstr(mangled, "15UndergroundBelt") ||
+            strstr(mangled, "24UndergroundBeltPrototype") ||
+            strstr(mangled, "8Splitter") ||
+            strstr(mangled, "17SplitterPrototype") ||
+            strstr(mangled, "12LaneSplitter") ||
+            strstr(mangled, "21LaneSplitterPrototype") ||
+            strstr(mangled, "13TransportLine20unmergeTransportLine")) {
+            return CAT_TRANSPORT_LINE;
+        }
+        if (strstr(mangled, "registerLoaderI13TransportBelt") ||
+            strstr(mangled, "22TransportBeltPrototype14createInternal")) {
+            return CAT_TRANSPORT_BELT;
+        }
+    }
+    if (slot_size >= 384U &&
+        (strstr(mangled, "registerLoaderI15UndergroundBelt") ||
+         strstr(mangled, "24UndergroundBeltPrototype14createInternal"))) {
+        return CAT_UNDERGROUND_BELT;
+    }
+    if (slot_size >= 704U &&
+        (strstr(mangled, "registerLoaderI8Splitter") ||
+         strstr(mangled, "17SplitterPrototype14createInternal"))) {
+        return CAT_SPLITTER;
+    }
+    if (slot_size >= 576U &&
+        (strstr(mangled, "registerLoaderI6Loader") ||
+         strstr(mangled, "15LoaderPrototype14createInternal"))) {
+        return CAT_LOADER;
+    }
+    if (slot_size >= 320U &&
+        (strstr(mangled, "registerLoaderI10LinkedBelt") ||
+         strstr(mangled, "19LinkedBeltPrototype14createInternal"))) {
+        return CAT_LINKED_BELT;
+    }
+    if (slot_size >= 448U &&
+        (strstr(mangled, "registerLoaderI12LaneSplitter") ||
+         strstr(mangled, "21LaneSplitterPrototype14createInternal"))) {
+        return CAT_LANE_SPLITTER;
+    }
+    if (strstr(mangled, "CompactDequeI19ItemOnTransportLine")) {
+        return CAT_BELT_ITEMS;
+    }
+    if (slot_size >= 576U &&
+        (strstr(mangled, "registerLoaderI8Inserter") ||
+         strstr(mangled, "17InserterPrototype14createInternal"))) {
+        return CAT_INSERTER;
+    }
+    if (slot_size >= 576U &&
+        (strstr(mangled, "registerLoaderI17AssemblingMachine") ||
+         strstr(mangled, "26AssemblingMachinePrototype14createInternal"))) {
+        return CAT_ASSEMBLER;
+    }
+    if (slot_size >= 320U &&
+        (strstr(mangled, "registerLoaderI12ElectricPole") ||
+         strstr(mangled, "21ElectricPolePrototype14createInternal"))) {
+        return CAT_ELECTRIC_POLE;
+    }
+    if (slot_size >= 320U &&
+        (strstr(mangled, "registerLoaderI4Pipe") ||
+         strstr(mangled, "13PipePrototype14createInternal") ||
+         strstr(mangled, "registerLoaderI12PipeToGround") ||
+         strstr(mangled, "21PipeToGroundPrototype14createInternal"))) {
+        return CAT_PIPE;
+    }
+    if (strstr(mangled, "8FluidBox")) {
+        return CAT_FLUID_BOX;
+    }
+    if (slot_size >= 4096U && strstr(mangled, "5Chunk")) {
+        return CAT_CHUNK;
+    }
+    if (strstr(mangled, "luaM_realloc_") || strstr(mangled, "luaD_") ||
+        strstr(mangled, "luaH_") || strstr(mangled, "luaS_")) {
+        return CAT_LUA;
+    }
+    if (strstr(mangled, "6Sprite") || strstr(mangled, "13RotatedSprite")) {
+        return CAT_SPRITE_COLD;
+    }
+    if (strncmp(mangled, "_ZN12PropertyTree", 17) == 0 ||
+        strncmp(mangled, "_ZNK12PropertyTree", 18) == 0 ||
+        strstr(mangled, "St6vectorI12PropertyTree") != NULL) {
+        return CAT_PROPTREE_COLD;
+    }
+    return CAT_NONE;
+}
+
+
+static uint16_t func_arena_find(uint64_t fkey) {
+    if (!func_arena_table) return 0xFFFFU;
+    uint32_t idx = (uint32_t)(hash64(fkey) & (FUNC_ARENA_SIZE - 1U));
+    for (uint32_t pr = 0; pr < 256U; pr++) {
+        uint64_t k = func_arena_table[idx].key;
+        if (k == fkey) return func_arena_table[idx].arena_id;
+        if (k == 0) return 0xFFFFU;
+        idx = (idx + 1U) & (FUNC_ARENA_SIZE - 1U);
+    }
+    return 0xFFFFU;
+}
+
+static void func_arena_insert(uint64_t fkey, uint16_t aid) {
+    if (!func_arena_table) return;
+    uint32_t idx = (uint32_t)(hash64(fkey) & (FUNC_ARENA_SIZE - 1U));
+    for (uint32_t pr = 0; pr < 256U; pr++) {
+        uint64_t k = func_arena_table[idx].key;
+        if (k == 0 || k == fkey) {
+            func_arena_table[idx].key      = fkey;
+            func_arena_table[idx].arena_id = aid;
+            return;
+        }
+        idx = (idx + 1U) & (FUNC_ARENA_SIZE - 1U);
+    }
+}
+
+static void format_sym_name(const char *mangled, char *out, size_t cap) {
+    if (!mangled || !*mangled || cap < 4) {
+        if (cap > 0) out[0] = '\0';
+        return;
+    }
+    // Extract compact readable name from Itanium C++ mangled symbol without allocating
+    const char *p = mangled;
+    size_t pos = 0;
+    if (p[0] == '_' && p[1] == 'Z') {
+        p += 2;
+        if (*p == 'N') {
+            p++;
+            while (*p >= '0' && *p <= '9') {
+                size_t len = 0;
+                while (*p >= '0' && *p <= '9') {
+                    len = len * 10U + (size_t)(*p - '0');
+                    p++;
+                }
+                if (len == 0 || strlen(p) < len) break;
+                if (pos > 0 && pos + 2 < cap) {
+                    out[pos++] = ':';
+                    out[pos++] = ':';
+                }
+                size_t copy = len;
+                if (pos + copy >= cap) copy = cap - pos - 1U;
+                memcpy(out + pos, p, copy);
+                pos += copy;
+                p += len;
+                if (pos + 1 >= cap) break;
+                if (*p == 'C' || *p == 'D') {
+                    if (pos + 5 < cap) {
+                        memcpy(out + pos, "::", 2); pos += 2;
+                        if (*p == 'D') out[pos++] = '~';
+                        out[pos++] = 'c'; out[pos++] = 't';
+                    }
+                    break;
+                }
+                if (*p == 'I') {
+                    // Append raw remaining hint up to cap if space remains
+                    break;
+                }
+            }
+        }
+    }
+    if (pos == 0) {
+        snprintf(out, cap, "%s", mangled);
+    } else {
+        out[pos] = '\0';
+    }
 }
 
 static int is_target_process(void) {
@@ -954,7 +1432,14 @@ static void ensure_init(void) {
         cfg_allow_8b     = env_flag("FA_ALLOW_8B",     0);
         cfg_tight_big    = env_flag("FA_TIGHT",        0);
         cfg_next_fit     = env_flag("FA_NEXT_FIT",     1);
+        cfg_sym          = env_flag("FA_SYM",          1);
+        cfg_sym_cat      = env_flag("FA_SYM_CAT",      0);
+        cfg_target_proc  = target_proc;
         cfg_stats        = target_proc ? env_flag("FA_STATS", 0) : 0;
+
+        for (int c = 0; c < CAT_COUNT; c++) {
+            for (int k = 0; k < MAX_CLASSES; k++) cat_arena[c][k] = 0xFFFFU;
+        }
 
         if (cfg_pc_shift < 0) cfg_pc_shift = 0;
         if (cfg_pc_shift > 16) cfg_pc_shift = 16;
@@ -970,6 +1455,9 @@ static void ensure_init(void) {
 
         meta_pool = (uint8_t *)mmap_2m_aligned(META_POOL_BYTES, target_proc);
         pc_table  = (PcSite *)mmap_2m_aligned(PC_TABLE_SIZE * sizeof(PcSite), target_proc);
+        if (cfg_sym) {
+            func_arena_table = (FuncArenaEntry *)mmap_2m_aligned(FUNC_ARENA_SIZE * sizeof(FuncArenaEntry), target_proc);
+        }
         if (!pc_table) cfg_promote = 0;
 
         // Detect PIE ASLR load bias and executable PT_LOAD text segments from AT_PHDR
@@ -995,6 +1483,7 @@ static void ensure_init(void) {
                 }
             }
         }
+        sym_init();
 
         size_t test_pool_bytes = 0;
 #ifdef FA_TESTING
@@ -1270,7 +1759,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -1280,17 +1769,55 @@ static void on_exit_stats(void) {
         na, MAX_ARENAS,
         __atomic_load_n(&stat_wrap_misses, __ATOMIC_RELAXED),
         cfg_lazy, cfg_align64, cfg_odd64, cfg_pc_shift, cfg_color_kb,
-        cfg_even_color, cfg_recycle_hyst, cfg_wtls, cfg_next_fit);
+        cfg_even_color, cfg_recycle_hyst, cfg_wtls, cfg_next_fit,
+        cfg_sym, sym_count, cfg_sym_cat,
+        exe_build_id[0] ? exe_build_id : "none");
+    if (pos > 0) fa_write_stderr(buf, (size_t)pos);
 
-    uint16_t top[15];
+
+    // Category summary
+    if (cfg_sym && sym_count > 0) {
+        uint32_t cat_arenas[CAT_COUNT] = {0};
+        uint32_t cat_sites[CAT_COUNT]  = {0};
+        uint64_t cat_pk[CAT_COUNT]     = {0};
+        uint64_t cat_lv[CAT_COUNT]     = {0};
+        for (uint16_t a = 0; a < na; a++) {
+            uint32_t pk = __atomic_load_n(&arenas[a].peak_pages, __ATOMIC_RELAXED);
+            if (pk == 0) continue;
+            uint8_t c = arena_cat[a];
+            if (c >= CAT_COUNT) c = CAT_NONE;
+            cat_arenas[c]++;
+            cat_sites[c] += arena_site_count[a];
+            cat_pk[c]    += pk;
+            cat_lv[c]    += __atomic_load_n(&arenas[a].live_pages, __ATOMIC_RELAXED);
+        }
+        int printed_hdr = 0;
+        for (int c = 1; c < CAT_COUNT; c++) {
+            if (cat_pk[c] == 0) continue;
+            if (!printed_hdr) {
+                const char *hdr = "  [FA categories]\n";
+                fa_write_stderr(hdr, strlen(hdr));
+                printed_hdr = 1;
+            }
+            int n = snprintf(buf, sizeof(buf),
+                "    %-18s | arenas=%3u sites=%3u | peak=%6.1f MiB (end=%5.1f MiB)\n",
+                cat_names[c], cat_arenas[c], cat_sites[c],
+                (double)cat_pk[c] * 0.0625, (double)cat_lv[c] * 0.0625);
+            if (n > 0) fa_write_stderr(buf, (size_t)n);
+        }
+    }
+
+    int max_show = (cfg_stats >= 2) ? 128 : 25;
+    uint16_t top[128];
     int top_n = 0;
     for (uint16_t a = 0; a < na; a++) {
         uint32_t pk_pages = __atomic_load_n(&arenas[a].peak_pages, __ATOMIC_RELAXED);
         if (pk_pages == 0) continue;
+        if (cfg_stats >= 2 && pk_pages < 4U) continue;
         int ins;
-        if (top_n == 15) {
-            if (pk_pages <= __atomic_load_n(&arenas[top[14]].peak_pages, __ATOMIC_RELAXED)) continue;
-            ins = 14;
+        if (top_n == max_show) {
+            if (pk_pages <= __atomic_load_n(&arenas[top[max_show - 1]].peak_pages, __ATOMIC_RELAXED)) continue;
+            ins = max_show - 1;
         } else {
             ins = top_n++;
         }
@@ -1300,7 +1827,7 @@ static void on_exit_stats(void) {
         }
         top[ins] = a;
     }
-    for (int i = 0; i < top_n && pos < (int)sizeof(buf) - 120; i++) {
+    for (int i = 0; i < top_n; i++) {
         Arena *a = &arenas[top[i]];
         double pk_mib   = (double)__atomic_load_n(&a->peak_pages, __ATOMIC_RELAXED) * 0.0625;
         double live_mib = (double)__atomic_load_n(&a->live_pages, __ATOMIC_RELAXED) * 0.0625;
@@ -1308,21 +1835,34 @@ static void on_exit_stats(void) {
         if (exe_load_bias && rel_pc >= exe_load_bias && rel_pc < exe_load_bias + (256ULL << 20)) {
             rel_pc -= exe_load_bias;
         }
-        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
-            "  #%2d slot=%5u B | peak=%6.1f MiB (end=%5.1f MiB) | %s pc=0x%lx\n",
+        uint8_t c = arena_cat[top[i]];
+        if (c >= CAT_COUNT) c = CAT_NONE;
+        char sym_buf[96];
+        sym_buf[0] = '\0';
+        const char *sname = sym_name_at(arena_sym_off[top[i]]);
+        if (sname) format_sym_name(sname, sym_buf, sizeof(sym_buf));
+        int n = snprintf(buf, sizeof(buf),
+            "  #%2d slot=%5u B | peak=%6.1f MiB (end=%5.1f MiB) | %s sites=%3u [%-14s] pc=0x%lx%s%s\n",
             i + 1, a->slot_size, pk_mib, live_mib,
-            a->is_nursery ? "nursery" : "dedic  ", (unsigned long)rel_pc);
+            a->is_nursery ? "nursery" : "dedic  ",
+            arena_site_count[top[i]],
+            cat_names[c], (unsigned long)rel_pc,
+            sym_buf[0] ? " " : "", sym_buf);
+        if (n > 0) fa_write_stderr(buf, (size_t)n);
     }
-    if (pos > 0) (void)write(2, buf, (size_t)pos);
 }
 
+// ============================================================================
+// Call-Site Lookup & Automatic Promotion
+// ============================================================================
 // ============================================================================
 // Call-Site Lookup & Automatic Promotion
 // ============================================================================
 static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
     if (cfg_promote <= 0 || !pc_table) return nursery_arena[bclass];
 
-    uintptr_t bucket_pc = cfg_pc_shift ? (caller >> cfg_pc_shift) : caller;
+    int use_sym = (cfg_sym && sym_count > 0);
+    uintptr_t bucket_pc = use_sym ? caller : (cfg_pc_shift ? (caller >> cfg_pc_shift) : caller);
     uint64_t key = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
                    ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL);
     uint64_t h64 = hash64(key);
@@ -1374,15 +1914,57 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
             uint32_t h = hit_counted
                              ? __atomic_load_n(&pc_table[idx].hits, __ATOMIC_RELAXED)
                              : __atomic_add_fetch(&pc_table[idx].hits, 1U, __ATOMIC_RELAXED);
-            if (h >= thresh && next_arena < MAX_ARENAS) {
-                uint16_t aid = next_arena;
-                init_arena(aid, (uint8_t)bclass, class_slots[bclass], caller, 0);
-                __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
-                __atomic_store_n(&pc_table[idx].arena_id, aid, __ATOMIC_RELEASE);
-                futex_unlock(&pc_lock);
-                tls_pc_cache[tidx].key = key;
-                tls_pc_cache[tidx].arena_id = aid;
-                return aid;
+            if (h >= thresh) {
+                uint16_t aid = 0xFFFFU;
+                const SymEntry *se = use_sym ? sym_lookup(caller) : NULL;
+                uint8_t disp_cat = CAT_NONE;
+                uint8_t cat = CAT_NONE;
+                uint64_t fkey = 0;
+
+                if (se) {
+                    const char *mangled = sym_name_at(se->name_off);
+                    if (cfg_target_proc && mangled) {
+                        disp_cat = sym_classify(mangled, class_slots[bclass]);
+                        if (cfg_sym_cat) cat = disp_cat;
+                    }
+                    if (cat != CAT_NONE) {
+                        aid = cat_arena[cat][bclass];
+                    } else {
+                        fkey = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
+                               (se->start & 0x0000FFFFFFFFFFFFULL);
+                        aid = func_arena_find(fkey);
+                    }
+                }
+
+                if (aid != 0xFFFFU) {
+                    arena_site_count[aid]++;
+                    __atomic_store_n(&pc_table[idx].arena_id, aid, __ATOMIC_RELEASE);
+                    futex_unlock(&pc_lock);
+                    tls_pc_cache[tidx].key = key;
+                    tls_pc_cache[tidx].arena_id = aid;
+                    return aid;
+                }
+
+                if (next_arena < MAX_ARENAS) {
+                    aid = next_arena;
+                    init_arena(aid, (uint8_t)bclass, class_slots[bclass], caller, 0);
+                    if (se) {
+                        arena_cat[aid]       = disp_cat;
+                        arena_sym_off[aid]   = se->name_off;
+                        arena_sym_start[aid] = se->start;
+                        if (cat != CAT_NONE) {
+                            cat_arena[cat][bclass] = aid;
+                        } else if (fkey != 0) {
+                            func_arena_insert(fkey, aid);
+                        }
+                    }
+                    __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
+                    __atomic_store_n(&pc_table[idx].arena_id, aid, __ATOMIC_RELEASE);
+                    futex_unlock(&pc_lock);
+                    tls_pc_cache[tidx].key = key;
+                    tls_pc_cache[tidx].arena_id = aid;
+                    return aid;
+                }
             }
             // If MAX_ARENAS exhausted, pin to nursery so we stop taking pc_lock
             if (next_arena >= MAX_ARENAS) {
