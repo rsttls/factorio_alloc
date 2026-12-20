@@ -2,13 +2,17 @@
 
 A standalone, zero-dependency Linux `LD_PRELOAD` memory allocator engineered to maximize **Factorio UPS** on large megabases and overhaul mods (Space Exploration, Space Age, Krastorio 2, Pyanodons) while remaining a safe, universal allocator for general programs (`gcc`, `z3`, `python3`, etc.) and older or newer Factorio versions (1.1, 2.0, 2.1.x).
 
-In large Factorio saves, steady-state simulation ticks spend very little time inside `malloc`/`free`—they are overwhelmingly **L3/DRAM latency bound** (often ~0.3–0.4 IPC during pointer-chasing across gigabytes of entities, fluid boxes, belts, and electric networks). `factorio_alloc` reduces TLB pressure, isolates hot entity types from passive map objects and load-time churn, eliminates cache-set aliasing, and optionally supports two-pass profile-guided deterministic slot placement and opt-in prefetch acceleration.
+In large Factorio saves, steady-state simulation ticks spend very little time inside `malloc`/`free`—they are overwhelmingly **L3/DRAM latency bound** (often ~0.3–0.4 IPC during pointer-chasing across gigabytes of entities, fluid boxes, belts, and electric networks). `factorio_alloc` reduces TLB pressure, isolates hot entity types from passive map objects and load-time churn, eliminates cache-set aliasing, and pairs cleanly with optional profile-guided slot placement and prefetching accelerators.
 
 > **Disclaimer:** Everything in this repository has been "vibe coded" using **Google's Gemini Carbon and Gemini Neon**. Treat this as an experimental prototype and proof of concept rather than battle-tested production software. I put this together because AI has recently made huge advancements in math and reasoning—not just in headline releases from Anthropic and other AI companies, but also in what I've seen commercially available models pull off at my university. This might be the fastest allocator for Factorio yet, or there might still be plenty of room to push it even further—nobody really knows, but it turns out modern AI is pretty great at this kind of low-level systems optimization.
 
-See [BENCHMARKS.md](BENCHMARKS.md) for current benchmark results and [CHANGELOG.md](CHANGELOG.md) for optimization history and experiment notes.
+## Documentation
+- **[PGSP.md](PGSP.md)** — Profile-Guided Deterministic Slot Placement (`FA_PGSP_RECORD` / `FA_PGSP_REPLAY`, universal across 1.1 / 2.0 / 2.1+)
+- **[PREFETCHING.md](PREFETCHING.md)** — Universal auto-discovered prefetch accelerators (`FA_SCOUT` helper thread & `FA_CB_OPT` AMAC pipeline)
+- **[BENCHMARKS.md](BENCHMARKS.md)** — Round 5 universal benchmarks (2.1.28, 1.1.110 SE, 2.0.77, topology) and extended `10k→36k` steady-state deep dive
+- **[CHANGELOG.md](CHANGELOG.md)** — Chronological optimization history and pruned experiments
 
-## How It Works
+## How It Works (Core Allocator)
 
 1. **Unified 128 GiB Virtual Window + Lazy 1 GiB HugeTLB Fronting (Zero Dependencies):**
    Reserves a 1 GiB-aligned 128 GiB contiguous virtual address range (`MAX_POOL_GB=128`) backed by `2 MiB` THP, automatically reads `/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages`, and lazily overlays `1 GiB` HugeTLB slices (`MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED`, `FA_LAZY=1`) at the front on demand. Factorio only claims the `1 GiB` huge pages it actually touches, spilling seamlessly into `2 MiB` THP for even larger saves. Hot allocator metadata (`meta_pool`, `page_metas`, `pc_table`, and `func_arena_table`) is also `2 MiB`-aligned and backed by `MADV_HUGEPAGE`.
@@ -24,16 +28,13 @@ See [BENCHMARKS.md](BENCHMARKS.md) for current benchmark results and [CHANGELOG.
    All size classes `>= 240 B` are 64-byte aligned (`FA_ALIGN64=1`), and classes `>= 512 B` use odd multiples of 64 bytes (`FA_ODD64=1`: `576`, `704`, `832`, `960`, `1088`, ...) to prevent power-of-two cache-set aliasing. Even-64B and small (`<= 160 B`) `>= 512 KiB` slabs reserve `4 KiB` of coloring slack (`FA_COLOR_KB=4`, `FA_EVEN_COLOR=1`) to stagger slab bases across L1d sets without wasting slots on naturally odd-64B classes.
 7. **Huge-Page Code & Read-Only Data Remapping (`FA_HUGE_TEXT=1/2`, Opt-In):**
    Uses `AT_PHDR` to universally remap executable `PT_LOAD` `.text` pages (`=1`) or `.text` + read-only `PF_R` / `PT_GNU_RELRO` segments (`=2`) onto anonymous `2 MiB` THP pages via `MADV_HUGEPAGE` + `MADV_COLLAPSE`. This cuts iTLB misses on both non-PIE (Factorio 1.1) and PIE (Factorio 2.0/2.1) binaries without requiring file-backed 2 MiB alignment.
-8. **Two-Pass Profile-Guided Deterministic Slot Placement (`PGSP` v2, Opt-In):**
-   - **Pass 1 (`FA_PGSP_RECORD`):** Records the exact steady-state update traversal order and hit frequency of active entities, `ControlBehavior`s, and `TransportLine`s using a **two-pass primary-then-children** collector (so secondary pointers such as owned inventories, `EnergySource`s, `FluidBoxes`, `CompactDeque` item buffers, splitters, and passive neighbor lines are co-packed without scrambling primary list order). Profiles include the binary's `NT_GNU_BUILD_ID` (or a synthesized `nobid-<entry>-<size>` fingerprint when absent) and are strictly validated on replay.
-   - **Pass 2 (`FA_PGSP_REPLAY`):** **Pure `LD_PRELOAD` with zero binary patching.** Pre-sizes matching arenas and deterministically places each loaded object directly into its profiled hot-then-warm-then-cold slot during save load, turning linked-list traversal into nearly sequential DRAM streaming.
-9. **BuildID-Gated Prefetch Accelerators (`FA_CB_OPT`, `FA_EOL_OPT`, Opt-In):**
-   Optional, strictly opt-in (`0` by default) software-prefetch pipelines gated on both exact ELF `BuildID` and machine-code prologue verification for Factorio 2.1.28 (`8e96f86fca72e243949cba5b637b309aee0c84dd`):
-   - `FA_CB_OPT=2`: Batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` using `prefetchnta` on streaming behavior bodies and branchless `prefetcht0` on shared `CircuitNetwork` pointers.
-   - `FA_EOL_OPT=1`: ABI-safe inner-loop prefetch bridge(s) for `EntityOrderList::update` (curated default `FA_EOL_MASK=1`: `Inserter` with 3-step entity + `EnergySource` + `ControlBehavior` + pickup/drop target prefetching; additional entity loops selectable via bitmask).
-   - `FA_TL_OPT=1`: Experimental `TransportLineManager::update` prefetch bridge (off by default; kept configurable for testing).
-10. **Universal & Wrapper-Process Safe:**
-    Automatically detects non-Factorio process names (`gcc`, `z3`, `python3`, `perf`, shells, etc.) and skips 1 GiB HugeTLB reservation, code remapping, and Factorio-specific detours. Even with `FA_FORCE_INIT=1` or Factorio 2.1.28 flags passed to another program or Factorio version (such as 1.1), BuildID/prologue checks guarantee safe, silent fallback to the universal allocator.
+8. **Universal & Wrapper-Process Safe:**
+   Automatically detects non-Factorio process names (`gcc`, `z3`, `python3`, `perf`, shells, etc.) and skips 1 GiB HugeTLB reservation, code remapping, and Factorio-specific hooks.
+
+### Optional Accelerators
+For maximum UPS on top of the core allocator, see:
+- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching).
+- **[PREFETCHING.md](PREFETCHING.md)** — Auto-discovered `FA_SCOUT` helper thread (`+4.8%–6.0%` standalone, Tick 1 with no PGSP profile) and `FA_CB_OPT` batched AMAC pipeline.
 
 ## Prerequisites: 1 GiB Huge Pages (Recommended)
 
@@ -52,13 +53,16 @@ See [BENCHMARKS.md](BENCHMARKS.md) for current benchmark results and [CHANGELOG.
 
 ## Building & Testing
 
-Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers):
+Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers). The codebase is organized under `src/` (`fa_types.h`, `fa_unwrap.c`, `fa_sym.c`, `fa_pool.c`, `fa_factorio.c`, `fa_cb.c`, `fa_pgsp.c`, `fa_scout.c`, `fa_alloc.c`) and unified through `factorio_alloc.c`:
 
 ```bash
-gcc -O3 -march=native -fno-plt -Wall -Wextra -shared -fPIC factorio_alloc.c -o libfactorio_alloc.so
+make            # native build (-march=native)
+make portable   # builds libfactorio_alloc_portable.so (-march=x86-64-v3, override with PORTABLE_ARCH=...)
+# or directly:
+gcc -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC factorio_alloc.c -o libfactorio_alloc.so
 ```
 
-To run the test suite (requires `g++`/`clang` for the full matrix; C cases and prologue checks run with `gcc` alone):
+To run the test suite (requires `g++`/`clang` for the full matrix; C cases — including `universal` — and prologue checks run with `gcc` alone):
 
 ```bash
 make -C tests test
@@ -78,37 +82,13 @@ FA_HUGE_TEXT=2 LD_PRELOAD=/path/to/libfactorio_alloc.so \
 ```
 *(On Factorio 1.1, `FA_HUGE_TEXT=1` and `=2` both remap `.text` + `.rodata` together since they share a single `R E` segment.)*
 
-### Two-Pass Profile-Guided Slot Placement (PGSP v2)
-
-**Pass 1 — Record a profile (Factorio 2.1.28, ~1,000 ticks recommended):**
-```bash
-FA_PGSP_RECORD=/path/to/save.pgsp \
-FA_PGSP_START=50 FA_PGSP_END=1050 FA_PGSP_STRIDE=10 FA_PGSP_CHILDREN=1 \
-LD_PRELOAD=/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1100 --benchmark-runs 1
-```
-
-**Pass 2a — Replay as pure `LD_PRELOAD` (zero binary patching):**
-```bash
-FA_PGSP_REPLAY=/path/to/save.pgsp \
-LD_PRELOAD=/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000 --benchmark-runs 3
-```
-
-**Pass 2b — Replay with full opt-in acceleration (Factorio 2.1.28):**
-```bash
-FA_PGSP_REPLAY=/path/to/save.pgsp \
-FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_EOL_OPT=1 \
-LD_PRELOAD=/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000 --benchmark-runs 3
-```
-*(PGSP profiles are verified against the executable's `BuildID` and silently ignored if mismatched.)*
+For **PGSP v2 recording/replay**, see [PGSP.md](PGSP.md). For **zero-profile Tick-1 prefetching (`FA_SCOUT=1`) and `FA_CB_OPT=2`**, see [PREFETCHING.md](PREFETCHING.md).
 
 ### Steam Launch Options
 ```bash
 LD_PRELOAD=/path/to/libfactorio_alloc.so %command%
 ```
-*(For Factorio 2.0/2.1 under Steam Linux Runtime, place `libfactorio_alloc.so` in a path accessible inside the container such as `$HOME`, and compile against an equal-or-older `glibc` if needed.)*
+*(For Factorio 2.0/2.1 under Steam Linux Runtime, place `libfactorio_alloc.so` (or `libfactorio_alloc_portable.so` from `make portable`) in a path accessible inside the container such as `$HOME`, and compile with `make portable` against an equal-or-older `glibc` if redistributing.)*
 
 ### General Non-Factorio Programs (`gcc`, `z3`, `python3`, etc.)
 By default, `factorio_alloc` leaves non-Factorio process names on safe `2 MiB` THP mode without touching 1 GiB HugeTLB pages. To explicitly force pool initialization on another program:
@@ -126,7 +106,8 @@ FA_FORCE_INIT=1 FA_POOL_GB=-1 LD_PRELOAD=/path/to/libfactorio_alloc.so your_prog
 | `FA_FORCE_INIT` | `0` | Force pool initialization even for non-Factorio process names. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` set for child processes (`0` unsets it after init for target processes). |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` set for child processes (`0` unsets it after init for target processes). |
-| `FA_STATS` | `0` | `1` prints pool peak-live, high-water, `meta`, `wrap-misses`, active flags/BuildID, and top 25 arenas on exit; `2` prints top 128 arenas. |
+| `FA_STATS` | `0` | `1` prints pool peak-live, high-water, `meta`, `wrap-misses`, active flags/BuildID, `[FA DISCOVER]`, and top 25 arenas on exit; `2` prints top 128 arenas and calibrated scout lists. |
+| `FA_HUGE_TEXT` | `0` | Remap executable/read-only segments onto anonymous `2 MiB` THP pages (`0`=off, `1`=`.text`, `2`=`.text` + `.rodata` + `.data.rel.ro`). Universal via `AT_PHDR`. |
 
 ### Grouping, Slabs & Cache Alignment
 | Variable | Default | Description |
@@ -153,30 +134,10 @@ FA_FORCE_INIT=1 FA_POOL_GB=-1 LD_PRELOAD=/path/to/libfactorio_alloc.so your_prog
 | `FA_ALLOW_8B` | `0` | Pack `1..8 B` allocations into `8 B` slots (`0` uses `16 B`). |
 | `FA_TIGHT` | `0` | Use uncolored tight slots for `2120 B` (`2128 B`) and `4640 B` (`4640 B`). |
 
-### Huge-Page Code Remapping & PGSP v2 (Opt-In)
-| Variable | Default | Description |
-| :--- | :---: | :--- |
-| `FA_HUGE_TEXT` | `0` | Remap executable/read-only segments onto anonymous `2 MiB` THP pages (`0`=off, `1`=`.text`, `2`=`.text` + `.rodata` + `.data.rel.ro`). Universal via `AT_PHDR`. |
-| `FA_PGSP_RECORD` | *(unset)* | Output path for Pass-1 PGSP v2 recording (BuildID-gated to Factorio 2.1.28 hooks). |
-| `FA_PGSP_REPLAY` | *(unset)* | Input path for Pass-2 PGSP v2 replay (pure `LD_PRELOAD`, zero binary patching, strictly BuildID-verified). |
-| `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
-| `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
-| `FA_PGSP_STRIDE` | `10` | Tick interval between PGSP samples. |
-| `FA_PGSP_CHILDREN` | `1` | Enable Pass-2 child-pointer chasing for owned inventories, `EnergySource`s, `FluidBoxes`, `CompactDeque` item buffers, splitters, and passive neighbor lines. |
-| `FA_PGSP_COLD_TIER` | `0` | Place unranked/cold PGSP slabs in a separate cold region behind hot pages (`0`=off, `1`=on). |
-
-### Prefetch Accelerators — Factorio 2.1.28 BuildID-Gated (Opt-In)
-| Variable | Default | Description |
-| :--- | :---: | :--- |
-| `FA_CB_OPT` | `0` | `ControlBehaviorManager::update` batched AMAC prefetch detour (`0`=off, `1`=`prefetcht0`, `2`=`prefetchnta` + `prefetcht0`, `3`=batch only). |
-| `FA_CB_BATCH` | `64` | Work batch size per worker thread (`8`–`128`) for `FA_CB_OPT`. |
-| `FA_CB_D1`..`FA_CB_D4` | `16`/`10`/`4`/`0` | Pipeline lookahead distances for Stages 0–3 in `FA_CB_OPT`. |
-| `FA_EOL_OPT` | `0` | `EntityOrderList::update` prefetch bridge(s) (`0`=off, `1`=`prefetcht0`, `2`=`prefetchnta` on `Inserter`). |
-| `FA_EOL_MASK` | `0` *(→ `0x01`)* | Bitmask selecting `EntityOrderList` bridges when `FA_EOL_OPT>0`: bit `0` (`1`)=`Inserter`, `1` (`2`)=`AssemblingMachine`, `2` (`4`)=`Furnace`, `3` (`8`)=`Lab`, `4` (`16`)=`Asteroid`, `5` (`32`)=`Projectile`. `0` uses the curated default (`0x01`, `Inserter` only). |
-| `FA_TL_OPT` | `0` | Experimental `TransportLineManager::update` prefetch bridge (`0`=off, `1`=on). |
+For `FA_PGSP_*` options see [PGSP.md](PGSP.md). For `FA_SCOUT_*` and `FA_CB_*` options see [PREFETCHING.md](PREFETCHING.md).
 
 ## Compatibility & Notes
 
-* **Factorio 1.1, 2.0, and 2.1:** The core engine—128 GiB virtual pool with lazy 1 GiB HugeTLB fronting, portable `operator new` epilogue unwrapper, `.symtab` enclosing-function grouping (`sym_fn`), geometric slabs, tail-slack coloring, and `FA_HUGE_TEXT`—is version-independent and works across all three releases.
-* **Fallback guarantee:** Factorio 2.1.28-specific hooks (`FA_PGSP_RECORD`, `FA_CB_OPT`, `FA_EOL_OPT`, `FA_TL_OPT`) are strictly opt-in, BuildID-checked, and prologue-verified. On any other binary or Factorio version they remain completely inactive with zero risk of patching foreign code.
+* **Factorio 1.1, 2.0, and 2.1+:** Both the core allocator and the optional accelerators (`FA_PGSP_RECORD`, `FA_SCOUT`, `FA_CB_OPT`) use `.symtab` symbol resolution and machine-code auto-decoding with zero BuildID gates and zero hardcoded addresses or struct offsets. Verified on Factorio `1.1.110 SE`, `2.0.77`, and `2.1.28`.
+* **Safe fallback guarantee:** All optional hooks default to `0` (off), validate safe non-RIP-relative / non-branching prologues before patching, and silently stay inactive (`on=0`) on stripped binaries, non-Factorio programs, or missing symbols (e.g., `FA_CB_OPT` on Factorio 1.1).
 * **Checking memory footprint:** On large Space Age or Space Exploration saves, run once with `FA_STATS=1` to inspect `high-water` and `peak-live` memory usage and confirm how many `1 GiB` huge pages the save uses.

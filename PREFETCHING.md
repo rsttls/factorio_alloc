@@ -1,0 +1,120 @@
+# Prefetching Accelerators (`FA_SCOUT` & `FA_CB_OPT`)
+
+`factorio_alloc` includes two opt-in software-prefetching accelerators that run **universally across Factorio 1.1, 2.0, 2.1+, and future matching builds** with zero BuildID gates, zero hardcoded addresses, and zero hardcoded struct offsets.
+
+- **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` (replaces `FA_EOL_OPT` / `FA_TL_OPT`).
+- **`FA_CB_OPT`** — batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` (kept alongside `FA_SCOUT`).
+
+Both default to `0` (off) and silently remain inactive (`on=0`) on stripped binaries, non-Factorio processes, or unsupported functions. See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for slot-placement profiles, and [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
+
+---
+
+## Universal Binary Discovery (`src/fa_factorio.c`)
+
+At startup (only when `FA_SCOUT`, `FA_CB_OPT`, or `FA_PGSP_RECORD` is enabled on a Factorio process), `fa_factorio_discover()` resolves symbols from `.symtab` and decodes exact ABI & struct layouts from machine code:
+
+- **Bounds-checked x86-64 instruction decoder:** Handles legacy prefixes, REX, `0f` / `0f 38` / `0f 3a` opcodes, ModRM, SIB (including `%r12` `0x24` encodings), displacements, and immediates.
+- **Safe variable-length auto-trampolines:** `fa_decode_prologue_len()` decodes instructions until `len >= 14` bytes (`<= 32`), rejecting any prologue containing RIP-relative addressing, branches, `ret`, or `int3`.
+- **Auto-decoded targets:**
+  - `EntityOrderList::update` — parses list count `N` (`ELm<N>EE`) and argument signature (`2`-arg on 1.1 vs `3`-arg on 2.0/2.1+) from the mangled symbol (ignoring `.cold` clones), then decodes `ActiveEntitiesEntry` stride and `count` offset from instructions.
+  - `ControlBehaviorManager::update` — decodes `begin`, `end`, `map_tick`, `mt_out` base & stride, `atomic_idx`, virtual-table call slot `vt_idx` (`vt[2]` `prepare` on 2.0, `vt[1]` `update` on 2.1), `MultithreadingOutput::finish`, and `GenericOnOffControlBehavior` thunk delta + `red`/`green` `CircuitNetwork` offsets.
+  - `TransportLineManager::update` — decodes group vector and sentinel offsets for both `2.0`/`2.1+` and `1.1` (`TransportLineUpdateState::update`).
+
+Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was decoded:
+```text
+# Factorio 2.1.28
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x10,end=0x18,tk=0x28,mt=0x30/0x38,atm=0x80,vt=1,goocb=-512(0xb8/0x140) | tlm:beg=0x28,end=0x30,sent=0x48
+
+# Factorio 2.0.77
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48
+
+# Factorio 1.1.110 SE
+[FA DISCOVER] eol:N=60,stride=0x20,cnt=0x18,2arg | cbm:off | tlm:v11,st=0x78,beg=0x18,end=0x20,sent=0x48
+```
+
+---
+
+## `FA_SCOUT` — Dedicated Self-Calibrating Scout Thread (`src/fa_scout.c`)
+
+Single-threaded `entityUpdate` is often `47%–63%` of a megabase tick while other physical cores sharing the same L3 cache sit idle. `FA_SCOUT` spawns one helper thread that walks ahead of Factorio's `EntityOrderList::update` loop using its own core's MSHRs/load buffers and **zero main-thread inner-loop instructions**.
+
+### Key Properties
+- **Tick-1 speedup without PGSP:** `+4.75%–5.96%` over `base` on Factorio 2.1.28 and `+0.97%–3.01%` over `base` on Factorio 1.1.110 SE with no profile recording needed.
+- **Stacks synergistically with PGSP:** Beats hardcoded `r3_all` (`FA_EOL_OPT=1`) on all 4 Factorio 2.1.28 megabases (`+0.58%` to `+3.46%`).
+- **Auto-calibrated per-list child prefetching:** On first sight of each list `k`, `fa_calibrate_list_plan()` samples up to 64 live entities via `page_metas` to discover exact `node_off` (e.g., `+0xb8`, `+0x88` for `Projectile`, `+0xc8` for `CargoPod`, `+0xb0`/`+0x90` on 1.1), `body_bytes`, up to 6 high-cardinality child pointer offsets, and 2-hop sub-pointers. After 16 runs it re-calibrates once and locks.
+- **Hardware-agnostic CPU & cache adaptation:**
+  - Scans `/sys/devices/system/cpu/cpu<N>/cache/index{0..7}/level` dynamically to find L2 and L3 sizes and `shared_cpu_list` (never hardcodes `index3`).
+  - Pins to a **strict non-sibling physical core sharing the same L3** as the main thread, preferring highest `cpuinfo_max_freq` (P-cores on hybrid Intel CPUs) and primary SMT threads. Gracefully disables (`cpu=-1, runs=0`) if no valid peer exists (e.g., 1-core VMs or `taskset -c 0` / SMT-sibling-only `taskset -c 0,6`).
+  - Checks main-thread CPU migration every 64 calls and dynamically re-pins if the OS moves the main thread to another CCD/L3 or onto the scout's physical core.
+  - Sizes its 2-way LRU `*iter_ptr` pacing hash table (`scout_ht`) dynamically to fit `<= L2 / 2` (e.g., `256 KiB` on Zen 3 512 KiB L2 / 16 MiB L3).
+  - Calibrates its `~30 µs` grace spin via `clock_gettime(CLOCK_MONOTONIC)` on startup before sleeping via `futex` during multi-threaded phases.
+  - Skips tiny surfaces (`< 128` total entities) for 63 of 64 ticks using a race-free sum of Factorio's own per-list counts after each `EntityOrderList::update` returns.
+
+---
+
+## `FA_CB_OPT` — Batched AMAC Pipeline (`src/fa_cb.c`)
+
+Replaces `ControlBehaviorManager::update` on Factorio `2.0` and `2.1+` with a batched, 3-stage software-prefetch pipeline:
+
+- **Atomic batching (`FA_CB_BATCH=64`):** Cuts cross-core `lock xadd` contention by 8× vs Factorio's default batch size of `8`.
+- **Lock-free vtable thunk cache (`cb_vt_cache`, 128 entries):** Decodes the multiple-inheritance `this`-pointer adjustment delta dynamically from `vt[fa_cbm.vt_idx]` (handling both frame-pointer and frame-pointer-less thunks).
+- **3-stage AMAC lookahead (`D1=16, D2=10, D3=4`):**
+  - Stage 0: prefetches the behavior pointer.
+  - Stage 1: prefetches the behavior body (`prefetchnta` in recommended mode `2` to avoid polluting L1/L2 with streaming bodies, or `prefetcht0` in mode `1`).
+  - Stage 2: branchless `prefetcht0` on the decoded `red`/`green` `CircuitNetwork` pointers for `GenericOnOffControlBehavior`.
+
+On Factorio `1.1` (which has no `ControlBehaviorManager::update`), `FA_CB_OPT` automatically stays `on=0`.
+
+---
+
+## Usage
+
+### Zero-Profile Tick-1 Mode (No PGSP Recording Needed)
+```bash
+FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT=1 \
+LD_PRELOAD=/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000 --benchmark-runs 3
+```
+
+### Full Stacked Mode (with PGSP v2 Profile)
+```bash
+FA_PGSP_REPLAY=/path/to/save.pgsp \
+FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT=1 \
+LD_PRELOAD=/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000 --benchmark-runs 3
+```
+
+### Auditing Auto-Discovery & Calibrated Lists
+Run once with `FA_STATS=2` to see `[FA DISCOVER]`, `[FA SCOUT]` (`cpu`, `l2`, `l3`, `ht`, `lead`, `cal`, `runs`, `ents`, `waits`, `resyncs`, `repins`), and per-list `[scout k=...]` discovered offsets:
+```bash
+FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT=1 FA_STATS=2 \
+LD_PRELOAD=/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 200 --benchmark-runs 1
+```
+
+---
+
+## Environment Variables
+
+### `FA_SCOUT` (Entity Prefetch Thread)
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_SCOUT` | `0` | Dedicated L3-pinned scout prefetch thread on `EntityOrderList::update` (`0`=off, `1`=`prefetcht0`, `2`=`prefetcht2`, `3`=demand load). |
+| `FA_SCOUT_LEAD_KB` | `0` *(auto)* | Scout lead window in KiB (`0`=auto `L3/16`, clamped `[256, 4096]` KiB; `1024 KiB` on 16 MiB L3). |
+| `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
+| `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread). |
+
+### `FA_CB_OPT` (`ControlBehaviorManager` Pipeline)
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_CB_OPT` | `0` | `ControlBehaviorManager::update` batched AMAC prefetch detour (`0`=off, `1`=`prefetcht0`, `2`=`prefetchnta` + `prefetcht0`, `3`=batch only). |
+| `FA_CB_BATCH` | `64` | Work batch size per worker thread (`8`–`128`) for `FA_CB_OPT`. |
+| `FA_CB_D1`..`FA_CB_D3` | `16`/`10`/`4` | Pipeline lookahead distances for Stages 0–2 in `FA_CB_OPT`. |
+
+---
+
+## See Also
+- [README.md](README.md) — Core allocator architecture, build/test instructions, and base environment variables
+- [PGSP.md](PGSP.md) — Profile-Guided Deterministic Slot Placement (`FA_PGSP_*`)
+- [BENCHMARKS.md](BENCHMARKS.md) — Round 5 universal benchmarks and `10k→36k` steady-state deep dive
+- [CHANGELOG.md](CHANGELOG.md) — Optimization history and pruned experiments

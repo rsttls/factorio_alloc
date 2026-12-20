@@ -18,9 +18,55 @@ Changes since public release `22b329b`.
 - **Pass-2 replay (`FA_PGSP_REPLAY`):** **Pure `LD_PRELOAD` with zero binary patching.** Pre-sizes matched arenas and places objects deterministically into their profiled slots during save load.
 
 ### Prefetch Accelerators (Factorio 2.1.28 BuildID- & prologue-gated, opt-in)
-- **`FA_CB_OPT=0/1/2/3` (`FA_CB_BATCH`, `FA_CB_D1..D4`):** Batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` with a lock-free 128-entry `cb_vt_cache`, `prefetchnta` on streaming behavior bodies (`=2`), and branchless `prefetcht0` on shared `CircuitNetwork` pointers.
-- **`FA_EOL_OPT=0/1/2` (`FA_EOL_MASK`):** ABI-safe inner-loop prefetch bridge(s) for `EntityOrderList::update`. Curated default `FA_EOL_MASK=0x01` enables `Inserter` only (3-step entity + `energySource +0x00/+0x40` + `controlBehavior` + pickup/drop target prefetching). Additional bridges (`AssemblingMachine`, `Furnace`, `Lab`, `Asteroid`, `Projectile`) remain selectable via `FA_EOL_MASK`.
-- **`FA_TL_OPT=0/1`:** Experimental `TransportLineManager::update` prefetch bridge (off by default).
+- **`FA_SCOUT=0/1/2/3` (`FA_SCOUT_LEAD_KB`, `FA_SCOUT_CHILDREN`, `FA_SCOUT_CPU`):** Dedicated L3-pinned helper/scout prefetch thread triggered at `EntityOrderList::update` entry and sleeping via `futex` during multi-threaded phases. Replaces `FA_EOL_OPT` / `FA_EOL_MASK` / `FA_TL_OPT` with zero main-thread inner-loop instructions and Tick-1 speedup even with no PGSP profile. Auto-detects L3 size and topology via sysfs (`lead = L3/16`, `1024 KiB` on 16 MiB L3).
+- **`FA_CB_OPT=0/1/2/3` (`FA_CB_BATCH`, `FA_CB_D1..D4`):** Batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` with a lock-free 128-entry `cb_vt_cache`, `prefetchnta` on streaming behavior bodies (`=2`), and branchless `prefetcht0` on shared `CircuitNetwork` pointers (kept alongside `FA_SCOUT`).
+
+### Modular Codebase Split & Generic N-Hop PGSP BFS Scanner
+- **Modular `src/` layout + `Makefile`:** Split `factorio_alloc.c` (unity entry point) into `src/{fa_types.h,fa_unwrap.c,fa_sym.c,fa_pool.c,fa_cb.c,fa_pgsp.c,fa_scout.c,fa_alloc.c}` while preserving zero-warning `-Werror` builds, unity `FA_TESTING` support, and `tests/check_prologue.sh` compatibility.
+- **Generic N-hop BFS PGSP (`FA_PGSP_HOPS=0..6`, `FA_PGSP_HUB_CAP`, `FA_PGSP_INNER_MAX`, `FA_PGSP_SCAN_MAX`):** Added an opt-in struct-offset-free wave-by-wave BFS live-slot pointer scanner with `std::vector` pointer-pair filtering, fan-in hub capping, and built-in RAM-aware sparsity filtering (`pgsp_arena_should_emit`). `FA_PGSP_HOPS=0` keeps the faster targeted Round 3 child-chaser.
+
+### Universal Factorio (1.1 / 2.0 / 2.1+) & Hardware-Agnostic Architecture
+- **Zero-hardcode binary discovery (`src/fa_factorio.c`):** Bounds-checked x86-64 instruction decoder (handling `%r12` SIB encodings), safe variable-length auto-trampolines (`install_trampoline_auto` / `install_detour_replace`), `.symtab` symbol parsing (`EntityOrderList::update` list count `N`, 2-arg vs 3-arg ABI), and machine-code struct-offset decoding for `EntityOrderList::update`, `ControlBehaviorManager::update` (`vt_idx`, `MultithreadingOutput::finish`, `GenericOnOffControlBehavior` delta/red/green), and `TransportLineManager::update` (both 2.0/2.1 and 1.1 `TransportLineUpdateState`). Removes all `FA_FACTORIO_2128_BUILD_ID` gates.
+- **Object-graph auto-calibrator (`fa_calibrate_list_plan`):** Shared 64-entity sampler that discovers exact `node_off`, `body_bytes`, up to 6 high-cardinality owned/target child pointer offsets (rejecting `std::vector` trailing pointers and shared hubs), and 2-hop sub-pointers at runtime — used by both `FA_SCOUT` and `FA_PGSP_RECORD` (`FA_PGSP_HOPS=0`).
+- **Hardware-agnostic `FA_SCOUT` (`src/fa_scout.c`):** Dynamic `cache/index{0..7}` L2/L3 sysfs discovery, strict non-sibling L3-peer pinning (gracefully disables on 1-core VMs / SMT-sibling-only `taskset`), `cpuinfo_max_freq` preference for hybrid P+E CPUs, dynamic main-thread migration repinning, L2-sized `scout_ht`, and `clock_gettime`-calibrated `~30 µs` grace spin.
+- **Wave-0 PGSP protection (`pgsp_has_w0`):** Always emits primary Wave-0 arenas (e.g. `TransportLine` at 1.9%–3.7% active on 297–517 MiB maps) while filtering sparse dead Wave-1+ child arenas. Multi-sample `CircuitNetwork` child-offset auto-discovery captures `loadFlatMap` signal arrays automatically.
+- **Portable build & hot-tier scaling:** Added `make portable` (`-march=x86-64-v3`), removed the `8 GiB` `hot_gb` clamp so large-HugeTLB servers use their full 1 GiB pool for hot allocations, and added `tests/cases/universal.c` covering the x86 decoder, symbol parsers, 2.0/2.1 decoders, and synthetic object-graph auto-calibrator.
+
+## Round 5 Verified Universal Benchmarks (`192.168.1.130`, `free_hugepages == 6`, identical checksums)
+
+### Factorio 2.1.28 (2,000 ticks, 3 reps shuffled)
+
+| Save | `base` | `r3_all` (hardcoded) | `univ_nopgsp` | `univ_r3pgsp` | `univ_all_v3` (zero offsets) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`mrx8024-8M-ammo`** | `9.958 ms` | `9.105 ms` | `9.507 ms` | **`9.034 ms`** (+0.78% vs `r3_all`) | `9.191 ms` (-0.94% vs `r3_all`) |
+| **`clux-5M-prom-106`** | `16.211 ms` | `15.314 ms` | `15.311 ms` | **`14.802 ms`** (+3.46% vs `r3_all`) | `14.900 ms` (+2.78% vs `r3_all`) |
+| **`mrx8024-8M-prom`** | `25.123 ms` | `23.424 ms` | `23.710 ms` | **`22.835 ms`** (+2.58% vs `r3_all`) | `22.973 ms` (+1.96% vs `r3_all`) |
+| **`dmb_abucnasty`** | `11.422 ms` | `10.309 ms` | `10.783 ms` | **`10.250 ms`** (+0.58% vs `r3_all`) | `10.395 ms` (-0.83% vs `r3_all`) |
+
+### Factorio 1.1.110 SE (1,000 ticks, 3 reps shuffled)
+
+| Save | `stock` (glibc) | `base` | `univ_nopgsp` | `univ_all_v3` (zero offsets) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`fse.zip`** | `10.046 ms` | `7.678 ms` (+30.84%) | `7.604 ms` (+32.11%) | **`7.302 ms` (+37.58% vs stock, +5.14% vs base)** |
+| **`fse_latest.zip`** | `12.907 ms` | `10.170 ms` (+26.91%) | `9.873 ms` (+30.73%) | **`9.455 ms` (+36.51% vs stock, +7.56% vs base)** |
+
+### Factorio 2.0.77 (`test20.zip`, 200 ticks)
+- Auto-decoded `eol:N=68,stride=0x58,cnt=0x50,3arg`, `cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150)`, and `tlm:beg=0x20,end=0x28,sent=0x48` with `cb=2(on=1)`, `scout=1(on=1)`, PGSP record+replay hooks `eol=1 cbm=1 tlm=1`, and identical checksum `3841123232`.
+
+## Round 4 Verified Benchmarks (`192.168.1.130`, 2,000 ticks, 3 reps shuffled)
+
+| Save | `base` | `base_scout` (no PGSP) | `r3_all` (`FA_EOL_OPT=1`) | `new_all` (`FA_SCOUT=1`) | vs `base` | vs `r3_all` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`mrx8024-8M-ammo`** | `9.968 ms` (100.32 UPS) | `9.455 ms` (+5.43%) | `9.062 ms` (+10.00%) | **`9.031 ms` (110.73 UPS)** | **+10.38%** | **+0.35%** |
+| **`clux-5M-prom-106`** | `16.189 ms` (61.77 UPS) | `15.388 ms` (+5.20%) | `15.153 ms` (+6.83%) | **`14.870 ms` (67.25 UPS)** | **+8.87%** | **+1.91%** |
+| **`mrx8024-8M-prom`** | `25.030 ms` (39.95 UPS) | `23.491 ms` (+6.55%) | `23.263 ms` (+7.60%) | **`22.757 ms` (43.94 UPS)** | **+9.99%** | **+2.22%** |
+| **`dmb_abucnasty`** | `11.425 ms` (87.53 UPS) | `10.651 ms` (+7.26%) | `10.238 ms` (+11.59%) | **`10.208 ms` (97.96 UPS)** | **+11.92%** | **+0.29%** |
+
+- **All checksums matched identically** across all 4 Factorio 2.1.28 saves and Factorio 1.1.110 SE (`fse.zip`: `cb=2(...,on=0) scout=1(on=0)`, foreign 2.1.28 PGSP rejected cleanly). `free_hugepages == 6` verified before and after every run.
+- **PGSP N-hop ablation (pure `LD_PRELOAD`, 2,000 ticks, 3 reps shuffled):**
+  - `ammo`: `base` `9.947 ms` | `pgsp_r3` **`9.239 ms` (+7.66%)** | `h1` `9.310 ms` | `h2_512_ramflt` `9.311 ms` (`-0.71%` vs `r3`, zero hardcoded offsets).
+  - `prom`: `base` `25.047 ms` | `pgsp_r3` **`23.603 ms` (+6.12%)** | `h1` `23.685 ms` | `h2_512_ramflt` `23.729 ms` (`-0.43%` vs `r3`, zero hardcoded offsets).
+- **Pruned in Round 4:** 8-step AMAC pipeline inside `fa_scout.c` (regressed `~0.05–0.10 ms` on PGSP-packed layouts vs direct body+children prefetching); `FA_EOL_OPT`, `FA_EOL_MASK`, `FA_TL_OPT` removed in favor of `FA_SCOUT`.
 
 ## Changed & Fixed
 - **Zero-warning build:** Replaced `strncpy` on `PgspFileHeader.build_id` with bounded `memcpy`; builds cleanly under `-Wall -Wextra -Werror`.

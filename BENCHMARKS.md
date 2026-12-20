@@ -1,8 +1,57 @@
 # Benchmarks
 
+All benchmarks were run on the same server (`rsttls@192.168.1.130`: AMD Ryzen 5 5500 Zen 3, 6C/12T, 16 MiB L3, 15 GiB RAM, `6 × 1 GiB` static HugeTLB, Fedora 45 / Linux `7.3.6-3.cachyserver1.fc45.x86_64`) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums across all compared configs.
+
+See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT` and `FA_CB_OPT`.
+
+---
+
+## Universal Architecture Benchmarks (Round 5 — Zero Hardcoded Offsets)
+
+### Factorio 2.1.28 (2,000 ticks, 3 reps shuffled)
+
+Compares default `base` (`factorio_alloc`, zero hooks), hardcoded Round 3 `r3_all` (`FA_EOL_OPT=1 FA_CB_OPT=2 FA_HUGE_TEXT=2` + `pgsp2r3_2k`), zero-profile universal `univ_nopgsp` (`FA_SCOUT=1 FA_CB_OPT=2 FA_HUGE_TEXT=2`), `univ_r3pgsp` (universal `FA_SCOUT=1` + `FA_CB_OPT=2` + `FA_HUGE_TEXT=2` + `pgsp2r3_2k`), and fully offset-free `univ_all_v3` (universal `FA_SCOUT=1` + `FA_CB_OPT=2` + `FA_HUGE_TEXT=2` + `pgsp_univ21_v3`).
+
+| Save | `base` | `r3_all` (hardcoded) | `univ_nopgsp` | **`univ_r3pgsp`** | `univ_all_v3` (zero offsets) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`mrx8024-8M-ammo_no_mods.zip`** | `9.958 ms` | `9.105 ms` | `9.507 ms` (+4.75% vs `base`) | **`9.034 ms` (+0.78% vs `r3_all`)** | `9.191 ms` (-0.94% vs `r3_all`) |
+| **`clux-5M-prom-106_no_mods.zip`** | `16.211 ms` | `15.314 ms` | `15.311 ms` (+5.87% vs `base`) | **`14.802 ms` (+3.46% vs `r3_all`)** | `14.900 ms` (+2.78% vs `r3_all`) |
+| **`mrx8024-8M-prom_no_mods.zip`** | `25.123 ms` | `23.424 ms` | `23.710 ms` (+5.96% vs `base`) | **`22.835 ms` (+2.58% vs `r3_all`)** | `22.973 ms` (+1.96% vs `r3_all`) |
+| **`dmb_abucnasty_2026_08_28_no_mods.zip`** | `11.422 ms` | `10.309 ms` | `10.783 ms` (+5.92% vs `base`) | **`10.250 ms` (+0.58% vs `r3_all`)** | `10.395 ms` (-0.83% vs `r3_all`) |
+
+*Takeaway:* Universal `FA_SCOUT` + `FA_CB_OPT` (`univ_r3pgsp`) beats hardcoded `r3_all` on all 4 saves (`+0.58%` to `+3.46%`). Fully offset-free `univ_all_v3` also beats `r3_all` on `clux` (`+2.78%`) and `prom` (`+1.96%`), trails by only `0.83%–0.94%` on `ammo`/`abucnasty`, and works automatically on Factorio `1.1` and `2.0` where hardcoded `r3_all` does not activate.
+
+### Factorio 1.1.110 Space Exploration (1,000 ticks, 3 reps shuffled)
+
+| Save | `stock` (`glibc`) | `base` | `univ_nopgsp` (`FA_SCOUT=1`) | **`univ_all_v3` (zero offsets)** |
+| :--- | :---: | :---: | :---: | :---: |
+| **`fse.zip`** | `10.046 ms` (99.54 UPS) | `7.678 ms` (+30.84%) | `7.604 ms` (+32.11%) | **`7.302 ms` (+37.58% vs `stock`, +5.14% vs `base`)** |
+| **`fse_latest.zip`** | `12.907 ms` (77.48 UPS) | `10.170 ms` (+26.91%) | `9.873 ms` (+30.73%) | **`9.455 ms` (+36.51% vs `stock`, +7.56% vs `base`)** |
+
+### Factorio 2.0.77 Auto-Decode & Smoke Verification (`test20.zip`, 200 ticks)
+- `[FA DISCOVER]`: `eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48`
+- `cb=2(on=1)`, `scout=1(on=1)`, PGSP record+replay hooks `eol=1 cbm=1 tlm=1`, identical checksum `3841123232`.
+- *(The 4 megabases on the server were re-saved in 2.1.27 so 2.0.77 cannot load them directly; a fresh `test20.zip` was used.)*
+
+### CPU Topology Edge Cases (Factorio 2.1.28 `ammo`, 50 ticks, checksum `2681641883`)
+- `taskset -c 0` (single logical CPU): `cpu=-1, runs=0` (gracefully disabled)
+- `taskset -c 0,6` (SMT siblings on Ryzen 5 5500): `cpu=-1, runs=0` (refused SMT sibling cleanly)
+- `taskset -c 0,1` (two physical cores): `cpu=1, runs=486, repins=5` (pinned & dynamically repinned)
+
+### PGSP N-Hop BFS Ablation (Pure `LD_PRELOAD`, 2,000 ticks, 3 reps shuffled)
+
+| Save | `base` | `pgsp_r3` | `h1` | `h2_512_ramflt` | `h2` | `h3` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`mrx8024-8M-ammo`** | `9.947 ms` | **`9.239 ms` (+7.66%)** | `9.310 ms` | `9.311 ms` (-0.71% vs `r3`) | `9.411 ms` | `9.378 ms` |
+| **`mrx8024-8M-prom`** | `25.047 ms` | **`23.603 ms` (+6.12%)** | `23.685 ms` | `23.729 ms` (-0.43% vs `r3`) | `23.805 ms` | `23.855 ms` |
+
+---
+
+## Extended Steady-State Suite (`10k→36k`, `r3_all_2k` vs `glibc` / `mimalloc` / `old falloc`)
+
 All results below come from a single matched, shuffled benchmark suite comparing four allocator configurations across `10,000` and `36,000` ticks (`3` reps each, `24` fully shuffled runs per save, zero profiler overhead during timed runs).
 
-## Summary (`10k→36k` Steady-State, `r3_all_2k`)
+### Summary (`10k→36k` Steady-State, `r3_all_2k`)
 
 | Save | `glibc` | `mimalloc` | `old falloc` | `r3_all_2k` | vs `glibc` | vs `mimalloc` | vs `old falloc` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
