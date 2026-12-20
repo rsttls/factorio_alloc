@@ -1,0 +1,533 @@
+// Test hooks for CB (fa_cb.c) and TL (fa_tl.c) detours, thunks, and MT stress
+
+typedef struct {
+    uintptr_t *vt;
+    int32_t    delta;
+    uint32_t   is_goocb;
+} CbCollTarget;
+
+typedef struct {
+    const CbCollTarget *targets;
+    int n_targets;
+    int iters;
+    int errs;
+} CbCollArg;
+
+static void *cb_coll_worker(void *arg) {
+    CbCollArg *ca = (CbCollArg *)arg;
+    memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
+    for (int it = 0; it < ca->iters; it++) {
+        for (int i = 0; i < ca->n_targets; i++) {
+            int32_t d = 0;
+            uint32_t g = 0;
+            cb_lookup_vt(cb_vt_cache, (uintptr_t)ca->targets[i].vt, &d, &g);
+            if (d != ca->targets[i].delta || g != ca->targets[i].is_goocb) {
+                ca->errs++;
+                return NULL;
+            }
+        }
+    }
+    return NULL;
+}
+
+int fa_test_cb_vt_collision_stress(void) {
+    ensure_init();
+    FaCbmInfo saved_cbm = fa_cbm;
+    fa_cbm.vt_idx = 1;
+    fa_cbm.goocb_valid = 1;
+    fa_cbm.goocb_delta = -512;
+
+    static const uint8_t th_goocb[] = { 0x48, 0x81, 0xc7, 0x00, 0xfe, 0xff, 0xff, 0xe9, 0,0,0,0 };
+    static const uint8_t th_other[] = { 0x48, 0x83, 0xef, 0x40, 0xeb, 0x00 };
+
+    // Allocate vtable array large enough to guarantee a hash64 & 127 collision
+    uintptr_t (*vts)[4] = (uintptr_t (*)[4])calloc(512, sizeof(*vts));
+    if (!vts) { fa_cbm = saved_cbm; return -1; }
+
+    int idx_a = -1, idx_b = -1;
+    int first_for_slot[128];
+    for (int s = 0; s < 128; s++) first_for_slot[s] = -1;
+    for (int i = 0; i < 512; i++) {
+        uint32_t slot = (uint32_t)(hash64((uint64_t)(uintptr_t)&vts[i][0]) & 127U);
+        if (first_for_slot[slot] >= 0) {
+            idx_a = first_for_slot[slot];
+            idx_b = i;
+            break;
+        }
+        first_for_slot[slot] = i;
+    }
+    if (idx_a < 0 || idx_b < 0) {
+        free(vts);
+        fa_cbm = saved_cbm;
+        return -2;
+    }
+
+    vts[idx_a][1] = (uintptr_t)th_goocb;
+    vts[idx_b][1] = (uintptr_t)th_other;
+    CbCollTarget targets[2] = {
+        { &vts[idx_a][0], -512, 1U },
+        { &vts[idx_b][0],  -64, 0U },
+    };
+
+    pthread_t th[8];
+    CbCollArg args[8];
+    for (int i = 0; i < 8; i++) {
+        args[i].targets = targets;
+        args[i].n_targets = 2;
+        args[i].iters = 4000;
+        args[i].errs = 0;
+        pthread_create(&th[i], NULL, cb_coll_worker, &args[i]);
+    }
+    int total_errs = 0;
+    for (int i = 0; i < 8; i++) {
+        pthread_join(th[i], NULL);
+        total_errs += args[i].errs;
+    }
+
+    free(vts);
+    fa_cbm = saved_cbm;
+    return total_errs;
+}
+
+int fa_test_cb_lookup_null_vt(void) {
+    ensure_init();
+    int32_t d = 99;
+    uint32_t g = 99;
+    memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
+    cb_lookup_vt(cb_vt_cache, 0, &d, &g);
+    return (d == 0 && g == 0) ? 0 : -1;
+}
+
+// Synthetic CB detour runtime harness
+
+typedef struct {
+    uint64_t magic;
+    uint32_t id;
+    uint32_t kind;
+    uint8_t  pad0[0x80];
+    void    *red_net;  // offset 0x90
+    uint8_t  pad1[0x10];
+    void    *grn_net;  // offset 0xa8
+    uint8_t  pad2[0x160];
+    uintptr_t *sub_vt; // offset 0x210 (528 bytes from base)
+} TestCbObj;
+
+static int      *g_cb_visits;
+static int       g_cb_n_items;
+static uint64_t  g_cb_exp_tick;
+static uint8_t  *g_cb_mt_base;
+static size_t    g_cb_mt_stride;
+static int       g_cb_n_workers;
+static int       g_cb_finishes;
+static int       g_cb_errs;
+
+static void cb_test_record_visit(uint32_t id, uint64_t tick, void *mt_out) {
+    if (tick != g_cb_exp_tick) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    uintptr_t diff = (uintptr_t)mt_out - (uintptr_t)g_cb_mt_base;
+    if ((diff % g_cb_mt_stride) != 0 || (diff / g_cb_mt_stride) >= (size_t)g_cb_n_workers) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    if ((int)id >= g_cb_n_items) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_add_fetch(&g_cb_visits[id], 1, __ATOMIC_RELAXED);
+}
+
+static void cb_test_goocb_upd(void *base_ptr, uint64_t tick, void *mt_out) {
+    TestCbObj *o = (TestCbObj *)base_ptr;
+    if (o->magic != 0xC0B00001ULL) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    cb_test_record_visit(o->id, tick, mt_out);
+}
+
+static void cb_test_sub64_upd(void *base_ptr, uint64_t tick, void *mt_out) {
+    // Subobject is at offset 0x210, thunk adjusted by neg 64 so base_ptr is at 0x1d0
+    TestCbObj *o = (TestCbObj *)((uint8_t *)base_ptr - (0x210 - 64));
+    if (o->magic != 0xC0B00002ULL) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    cb_test_record_visit(o->id, tick, mt_out);
+}
+
+static void cb_test_direct_upd(void *sub_ptr, uint64_t tick, void *mt_out) {
+    TestCbObj *o = (TestCbObj *)((uint8_t *)sub_ptr - offsetof(TestCbObj, sub_vt));
+    if (o->magic != 0xC0B00003ULL) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    cb_test_record_visit(o->id, tick, mt_out);
+}
+
+static void cb_test_finish(void *mt_out, size_t start) {
+    (void)start;
+    uintptr_t diff = (uintptr_t)mt_out - (uintptr_t)g_cb_mt_base;
+    if ((diff % g_cb_mt_stride) != 0 || (diff / g_cb_mt_stride) >= (size_t)g_cb_n_workers) {
+        __atomic_add_fetch(&g_cb_errs, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_add_fetch(&g_cb_finishes, 1, __ATOMIC_RELAXED);
+}
+
+typedef struct {
+    void    *cbm;
+    uint32_t widx;
+} CbRunArg;
+
+static void *cb_run_worker(void *arg) {
+    CbRunArg *a = (CbRunArg *)arg;
+    memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
+    fa_cbm_update(a->cbm, a->widx);
+    return NULL;
+}
+
+int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
+                          int n_items, int n_workers,
+                          int *out_visits, int *out_finishes, int *out_errors) {
+    ensure_init();
+    if (n_workers < 1 || n_workers > 8 || n_items < 0 || n_items > 4096) return -1;
+
+    // Build executable thunks in an isolated page
+    uint8_t *tpage = (uint8_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tpage == MAP_FAILED) return -2;
+
+    // Thunk 0 add neg 528 to rdi + ff 25 00000000 + abs64 cb_test_goocb_upd
+    uint8_t *th0 = tpage;
+    int32_t d0 = -(int32_t)offsetof(TestCbObj, sub_vt);
+    th0[0] = 0x48; th0[1] = 0x81; th0[2] = 0xc7;
+    memcpy(th0 + 3, &d0, 4);
+    th0[7] = 0xff; th0[8] = 0x25;
+    memset(th0 + 9, 0, 4);
+    uintptr_t fn0 = (uintptr_t)&cb_test_goocb_upd;
+    memcpy(th0 + 13, &fn0, 8);
+
+    // Thunk 1 sub 64 from rdi + ff 25 00000000 + abs64 cb_test_sub64_upd
+    uint8_t *th1 = tpage + 64;
+    th1[0] = 0x48; th1[1] = 0x83; th1[2] = 0xef; th1[3] = 64;
+    th1[4] = 0xff; th1[5] = 0x25;
+    memset(th1 + 6, 0, 4);
+    uintptr_t fn1 = (uintptr_t)&cb_test_sub64_upd;
+    memcpy(th1 + 10, &fn1, 8);
+
+    __builtin___clear_cache((char *)tpage, (char *)(tpage + 128));
+    if (mprotect(tpage, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(tpage, 4096);
+        return -3;
+    }
+
+    uintptr_t vt_goocb[4]  = { 0, 0, (uintptr_t)th0, 0 };
+    uintptr_t vt_sub64[4]  = { 0, 0, (uintptr_t)th1, 0 };
+    uintptr_t vt_direct[4] = { 0, 0, (uintptr_t)&cb_test_direct_upd, 0 };
+
+    uint64_t *net_dummy = (uint64_t *)calloc(16, sizeof(uint64_t));
+    TestCbObj *objs = (TestCbObj *)calloc((size_t)(n_items > 0 ? n_items : 1), sizeof(TestCbObj));
+    void **vec = (void **)calloc((size_t)(n_items > 0 ? n_items : 1), sizeof(void *));
+    int *visits = (int *)calloc((size_t)(n_items > 0 ? n_items : 1), sizeof(int));
+    uint8_t *mt_buf = (uint8_t *)calloc((size_t)n_workers, 128);
+    if (!net_dummy || !objs || !vec || !visits || !mt_buf) {
+        free(net_dummy); free(objs); free(vec); free(visits); free(mt_buf);
+        munmap(tpage, 4096);
+        return -4;
+    }
+
+    for (int i = 0; i < n_items; i++) {
+        objs[i].id = (uint32_t)i;
+        objs[i].red_net = &net_dummy[0];
+        objs[i].grn_net = &net_dummy[8];
+        if ((i % 3) == 0) {
+            objs[i].magic = 0xC0B00001ULL;
+            objs[i].sub_vt = vt_goocb;
+        } else if ((i % 3) == 1) {
+            objs[i].magic = 0xC0B00002ULL;
+            objs[i].sub_vt = vt_sub64;
+        } else {
+            objs[i].magic = 0xC0B00003ULL;
+            objs[i].sub_vt = vt_direct;
+        }
+        vec[i] = &objs[i].sub_vt;
+    }
+
+    struct {
+        void   **begin;
+        void   **end;
+        uint64_t map_tick;
+        uint8_t *mt_out;
+        size_t   atomic_idx;
+    } cbm;
+    cbm.begin = vec;
+    cbm.end = vec + n_items;
+    cbm.map_tick = 123456789ULL;
+    cbm.mt_out = mt_buf;
+    cbm.atomic_idx = 0;
+
+    FaCbmInfo saved_cbm = fa_cbm;
+    int s_opt = cfg_cb_opt, s_batch = cfg_cb_batch;
+    int s_d1 = cfg_cb_d1, s_d2 = cfg_cb_d2, s_d3 = cfg_cb_d3;
+
+    memset(&fa_cbm, 0, sizeof(fa_cbm));
+    fa_cbm.begin_off     = (uint32_t)offsetof(typeof(cbm), begin);
+    fa_cbm.end_off       = (uint32_t)offsetof(typeof(cbm), end);
+    fa_cbm.tick_off      = (uint32_t)offsetof(typeof(cbm), map_tick);
+    fa_cbm.mt_out_off    = (uint32_t)offsetof(typeof(cbm), mt_out);
+    fa_cbm.mt_stride     = 128;
+    fa_cbm.atomic_off    = (uint32_t)offsetof(typeof(cbm), atomic_idx);
+    fa_cbm.vt_idx        = 2;
+    fa_cbm.finish_addr   = (uintptr_t)&cb_test_finish;
+    fa_cbm.goocb_delta   = d0;
+    fa_cbm.goocb_red_off = (uint32_t)offsetof(TestCbObj, red_net);
+    fa_cbm.goocb_grn_off = (uint32_t)offsetof(TestCbObj, grn_net);
+    fa_cbm.goocb_valid   = 1;
+    fa_cbm.valid         = 1;
+
+    cfg_cb_opt   = mode;
+    cfg_cb_batch = batch;
+    cfg_cb_d1    = d1;
+    cfg_cb_d2    = d2;
+    cfg_cb_d3    = d3;
+
+    g_cb_visits    = visits;
+    g_cb_n_items   = n_items;
+    g_cb_exp_tick  = cbm.map_tick;
+    g_cb_mt_base   = mt_buf;
+    g_cb_mt_stride = 128;
+    g_cb_n_workers = n_workers;
+    g_cb_finishes  = 0;
+    g_cb_errs      = 0;
+
+    if (n_workers == 1) {
+        memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
+        fa_cbm_update(&cbm, 0);
+    } else {
+        pthread_t th[8];
+        CbRunArg args[8];
+        for (int w = 0; w < n_workers; w++) {
+            args[w].cbm = &cbm;
+            args[w].widx = (uint32_t)w;
+            pthread_create(&th[w], NULL, cb_run_worker, &args[w]);
+        }
+        for (int w = 0; w < n_workers; w++) pthread_join(th[w], NULL);
+    }
+
+    int total_v = 0;
+    for (int i = 0; i < n_items; i++) {
+        if (visits[i] != 1) g_cb_errs++;
+        total_v += visits[i];
+    }
+    if (out_visits)   *out_visits   = total_v;
+    if (out_finishes) *out_finishes = g_cb_finishes;
+    if (out_errors)   *out_errors   = g_cb_errs;
+
+    fa_cbm       = saved_cbm;
+    cfg_cb_opt   = s_opt;
+    cfg_cb_batch = s_batch;
+    cfg_cb_d1    = s_d1;
+    cfg_cb_d2    = s_d2;
+    cfg_cb_d3    = s_d3;
+
+    free(net_dummy); free(objs); free(vec); free(visits); free(mt_buf);
+    munmap(tpage, 4096);
+    return 0;
+}
+
+// Synthetic multi worker TL detour harness with pool calibration and corrupt child test
+
+typedef struct {
+    uint64_t magic;
+    uint32_t id;
+    uint32_t visited;
+    uint8_t  pad0[48];
+    void    *next;    // offset 64
+    void    *prev;    // offset 72
+    uint8_t  pad1[48];
+    void    *child;   // offset 128
+    uint8_t  pad2[120];
+} TestTlPoolObj;
+
+typedef struct {
+    uint64_t pad0;
+    void    *ctx;      // offset 8
+    uint32_t grp_id;   // offset 16
+    uint32_t pad1;
+    void    *iter;     // offset 24
+    void    *sent_nxt; // offset 32 (sentinel)
+    void    *sent_prv; // offset 40
+} TestTlMtGroup;
+
+static int      g_tl_mt_visits;
+static int      g_tl_mt_finishes;
+static int      g_tl_mt_errs;
+static uint64_t g_tl_mt_exp_tick;
+
+static void tl_mt_upd_cb(void *obj_ptr, uint64_t tick, uint32_t arg3) {
+    (void)arg3;
+    TestTlPoolObj *o = (TestTlPoolObj *)obj_ptr;
+    if (o->magic != 0x710B710BULL || tick != g_tl_mt_exp_tick) {
+        __atomic_add_fetch(&g_tl_mt_errs, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_add_fetch(&o->visited, 1U, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_tl_mt_visits, 1, __ATOMIC_RELAXED);
+}
+
+static void tl_mt_fin_cb(void *mt_out, size_t gid) {
+    (void)mt_out;
+    (void)gid;
+    __atomic_add_fetch(&g_tl_mt_finishes, 1, __ATOMIC_RELAXED);
+}
+
+typedef struct {
+    void    *tlm;
+    uint32_t widx;
+} TlMtArg;
+
+static void *tl_mt_worker(void *arg) {
+    TlMtArg *a = (TlMtArg *)arg;
+    fa_tlm_update(a->tlm, a->widx);
+    return NULL;
+}
+
+int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
+                         int inject_corrupt_child,
+                         int *out_visits, int *out_finishes,
+                         int *out_cal_state, int *out_errors) {
+    ensure_init();
+    if (n_groups < 1 || n_groups > 64 || n_workers < 1 || n_workers > 8) return -1;
+
+    const int per_grp = 12;
+    int total_objs = n_groups * per_grp;
+    TestTlMtGroup **grps = (TestTlMtGroup **)calloc((size_t)n_groups, sizeof(TestTlMtGroup *));
+    TestTlPoolObj **objs = (TestTlPoolObj **)calloc((size_t)total_objs, sizeof(TestTlPoolObj *));
+    void **children = (void **)calloc((size_t)total_objs, sizeof(void *));
+    uint8_t *mt_buf = (uint8_t *)calloc((size_t)n_workers, 64);
+    uint64_t *fake_map = (uint64_t *)calloc(32, sizeof(uint64_t));
+    if (!grps || !objs || !children || !mt_buf || !fake_map) {
+        free(grps); free(objs); free(children); free(mt_buf); free(fake_map);
+        return -2;
+    }
+    fake_map[16] = 987654321ULL; // offset 0x80
+
+    for (int g = 0; g < n_groups; g++) {
+        grps[g] = (TestTlMtGroup *)calloc(1, sizeof(TestTlMtGroup));
+        grps[g]->grp_id = (uint32_t)(g + 1);
+        grps[g]->ctx = (void *)(uintptr_t)0x1234;
+        void *sent = &grps[g]->sent_nxt;
+        for (int k = 0; k < per_grp; k++) {
+            int idx = g * per_grp + k;
+            objs[idx] = (TestTlPoolObj *)calloc(1, sizeof(TestTlPoolObj));
+            children[idx] = calloc(1, 128);
+            objs[idx]->magic = 0x710B710BULL;
+            objs[idx]->id = (uint32_t)idx;
+            objs[idx]->child = children[idx];
+            if (inject_corrupt_child && (k == 5 || k == 9)) {
+                // Corrupt child pointer outside pool after initial calibration group
+                if (g >= 2) objs[idx]->child = (void *)(uintptr_t)0xdeadbeef0000ULL;
+            }
+        }
+        grps[g]->sent_nxt = &objs[g * per_grp]->next;
+        for (int k = 0; k < per_grp; k++) {
+            int idx = g * per_grp + k;
+            objs[idx]->next = (k + 1 < per_grp) ? (void *)&objs[idx + 1]->next : sent;
+            objs[idx]->prev = (k > 0) ? (void *)&objs[idx - 1]->next : sent;
+        }
+        grps[g]->sent_prv = &objs[g * per_grp + per_grp - 1]->next;
+    }
+
+    struct {
+        uint8_t *mt_beg;
+        uint8_t *mt_end;
+        void    *map_ptr;
+        size_t   atomic_idx;
+        void   **groups_beg;
+        void   **groups_end;
+    } tlm;
+    tlm.mt_beg = mt_buf;
+    tlm.mt_end = mt_buf + (size_t)n_workers * 64;
+    tlm.map_ptr = fake_map;
+    tlm.atomic_idx = 0;
+    tlm.groups_beg = (void **)grps;
+    tlm.groups_end = (void **)grps + n_groups;
+
+    FaTlmInfo saved_tlm = fa_tlm;
+    FaListPlan saved_plan = tl_plan;
+    int saved_cal = tl_plan_cal_state;
+    int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch;
+
+    memset(&fa_tlm, 0, sizeof(fa_tlm));
+    fa_tlm.mt_begin_off     = (uint32_t)offsetof(typeof(tlm), mt_beg);
+    fa_tlm.mt_end_off       = (uint32_t)offsetof(typeof(tlm), mt_end);
+    fa_tlm.mt_stride        = 64;
+    fa_tlm.map_ptr_off      = (uint32_t)offsetof(typeof(tlm), map_ptr);
+    fa_tlm.tick_in_map_off  = 0x80;
+    fa_tlm.atomic_off       = (uint32_t)offsetof(typeof(tlm), atomic_idx);
+    fa_tlm.groups_begin_off = (uint32_t)offsetof(typeof(tlm), groups_beg);
+    fa_tlm.groups_end_off   = (uint32_t)offsetof(typeof(tlm), groups_end);
+    fa_tlm.ctx_vtable_addr  = 0x5555;
+    fa_tlm.grp_ctx_off      = (uint32_t)offsetof(TestTlMtGroup, ctx);
+    fa_tlm.grp_id_off       = (uint32_t)offsetof(TestTlMtGroup, grp_id);
+    fa_tlm.grp_iter_off     = (uint32_t)offsetof(TestTlMtGroup, iter);
+    fa_tlm.grp_sent_off     = (uint32_t)offsetof(TestTlMtGroup, sent_nxt);
+    fa_tlm.node_delta       = -(int32_t)offsetof(TestTlPoolObj, next);
+    fa_tlm.tl_update_addr   = (uintptr_t)&tl_mt_upd_cb;
+    fa_tlm.finish_addr      = (uintptr_t)&tl_mt_fin_cb;
+    fa_tlm.valid            = 1;
+    fa_tlm.detour_valid     = 1;
+
+    memset(&tl_plan, 0, sizeof(tl_plan));
+    tl_plan_cal_state = 0;
+    cfg_tl_opt = mode;
+    cfg_tl_batch = batch;
+
+    g_tl_mt_visits = 0;
+    g_tl_mt_finishes = 0;
+    g_tl_mt_errs = 0;
+    g_tl_mt_exp_tick = fake_map[16];
+
+    // Verify out of range worker_idx returns cleanly without running any group
+    fa_tlm_update(&tlm, (uint32_t)n_workers);
+    if (g_tl_mt_visits != 0 || g_tl_mt_finishes != 0) g_tl_mt_errs++;
+
+    if (n_workers == 1) {
+        fa_tlm_update(&tlm, 0);
+    } else {
+        pthread_t th[8];
+        TlMtArg args[8];
+        for (int w = 0; w < n_workers; w++) {
+            args[w].tlm = &tlm;
+            args[w].widx = (uint32_t)w;
+            pthread_create(&th[w], NULL, tl_mt_worker, &args[w]);
+        }
+        for (int w = 0; w < n_workers; w++) pthread_join(th[w], NULL);
+    }
+
+    for (int i = 0; i < total_objs; i++) {
+        if (objs[i]->visited != 1U) g_tl_mt_errs++;
+    }
+    for (int g = 0; g < n_groups; g++) {
+        if (grps[g]->ctx != (void *)(uintptr_t)0x1234 || grps[g]->iter != NULL) {
+            g_tl_mt_errs++;
+        }
+    }
+
+    if (out_visits)    *out_visits    = g_tl_mt_visits;
+    if (out_finishes)  *out_finishes  = g_tl_mt_finishes;
+    if (out_cal_state) *out_cal_state = tl_plan_cal_state;
+    if (out_errors)    *out_errors    = g_tl_mt_errs;
+
+    fa_tlm = saved_tlm;
+    tl_plan = saved_plan;
+    tl_plan_cal_state = saved_cal;
+    cfg_tl_opt = saved_opt;
+    cfg_tl_batch = saved_batch;
+
+    for (int i = 0; i < total_objs; i++) { free(children[i]); free(objs[i]); }
+    for (int g = 0; g < n_groups; g++) free(grps[g]);
+    free(grps); free(objs); free(children); free(mt_buf); free(fake_map);
+    return 0;
+}
