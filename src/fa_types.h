@@ -91,6 +91,10 @@ typedef struct {
     uint32_t  sub_list_off;
     uint32_t  esg_begin_off;
     uint32_t  esg_end_off;
+    uint32_t  esg_mem_begin_off; // Mode 1 (2.1+): ESG::members begin (0x28)
+    uint32_t  esg_mem_end_off;   // Mode 1 (2.1+): ESG::members end (0x30)
+    uint32_t  esg_mem_stride;    // Mode 1 (2.1+): sizeof(Member) (0x30)
+    uint32_t  esg_mem_ptr_off;   // Mode 1 (2.1+): ptr field inside Member (0x08)
     uint32_t  tree_hdr_off;
     uint32_t  tree_left_off;
     uint32_t  vec_begin_off;

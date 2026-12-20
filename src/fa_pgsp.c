@@ -825,6 +825,15 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
                             if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
                             if (ptr_in_pool(gb[i], pbase, psz)) {
                                 pgsp_enqueue_w0(gb[i], pbase, hw_bytes, sid, t);
+                                if (fa_enm.esg_mem_stride > 0U &&
+                                    fa_safe_mem(gb[i], (size_t)fa_enm.esg_mem_end_off + 8U, pbase, hw_bytes)) {
+                                    const uint8_t *esg = (const uint8_t *)gb[i];
+                                    const uint8_t *mb = *(const uint8_t *const *)(esg + fa_enm.esg_mem_begin_off);
+                                    const uint8_t *me = *(const uint8_t *const *)(esg + fa_enm.esg_mem_end_off);
+                                    if (mb && me > mb && ptr_in_pool(mb, pbase, psz)) {
+                                        pgsp_enqueue_w0(mb, pbase, hw_bytes, sid, t);
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -837,6 +846,20 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
                             if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
                             if (ptr_in_pool(gb[i], pbase, psz)) {
                                 pgsp_record_ptr(gb[i], sid, 0U);
+                            }
+                        }
+                        // Pass 1b: record ESG::members backing buffers (2.1+)
+                        if (fa_enm.esg_mem_stride > 0U) {
+                            for (size_t i = 0; i < cnt; i++) {
+                                if (!fa_safe_mem(&gb[i], 8U, pbase, hw_bytes)) break;
+                                if (!fa_safe_mem(gb[i], (size_t)fa_enm.esg_mem_end_off + 8U, pbase, hw_bytes)) continue;
+                                const uint8_t *esg = (const uint8_t *)gb[i];
+                                if (!ptr_in_pool(esg, pbase, psz)) continue;
+                                const uint8_t *mb = *(const uint8_t *const *)(esg + fa_enm.esg_mem_begin_off);
+                                const uint8_t *me = *(const uint8_t *const *)(esg + fa_enm.esg_mem_end_off);
+                                if (mb && me > mb && ptr_in_pool(mb, pbase, psz)) {
+                                    pgsp_record_ptr(mb, sid, 0U);
+                                }
                             }
                         }
                         // Pass 2: record auto-calibrated child subobjects

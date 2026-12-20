@@ -330,13 +330,25 @@ int main(void) {
         0x4c, 0x8b, 0x71, 0x10,
         0x4d, 0x8b, 0x6e, 0x38,
         0x49, 0x8b, 0x46, 0x40,
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+        0x49, 0x8b, 0x7d, 0x00,       // mov 0x0(%r13), %rdi
+        0x48, 0x8b, 0x47, 0x28,       // mov 0x28(%rdi), %rax
+        0x48, 0x8b, 0x4f, 0x30,       // mov 0x30(%rdi), %rcx
+        0x48, 0x83, 0xc0, 0x30,       // add $0x30, %rax
+        0x48, 0x8b, 0x50, 0x08,       // mov 0x08(%rax), %rdx
+        0x90, 0x90, 0x90, 0x90
     };
     uint32_t ef[9] = {0};
     int emode = 0;
     CHECK(fn_dec_enm(enm21, sizeof(enm21), 0, ef, &emode) == 1 && emode == 1 &&
           ef[0] == 0x90 && ef[1] == 0x28 && ef[2] == 0x10 && ef[3] == 0x38 && ef[4] == 0x40,
           "decode 2.1.28 ENM Mode 1");
+    int (*fn_dec_enm_mem)(const uint8_t *, size_t, int, uint32_t *) =
+        dlsym(RTLD_DEFAULT, "fa_test_decode_enm_mem");
+    CHECK(fn_dec_enm_mem != NULL, "fa_test_decode_enm_mem missing");
+    uint32_t em[4] = {0};
+    CHECK(fn_dec_enm_mem(enm21, sizeof(enm21), 0, em) == 1 &&
+          em[0] == 0x28 && em[1] == 0x30 && em[2] == 0x30 && em[3] == 0x08,
+          "decode 2.1.28 ENM ESG members vector");
 
     const uint8_t enm20[] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
@@ -571,6 +583,15 @@ int main(void) {
         CHECK(fn_scout_walk(enm1_hdr, 1, NULL, 0, &s_objs) == 1 &&
               s_objs >= (unsigned long long)(3 * N),
               "SCOUT ENM Mode 1 walk (modes 1/2/3)");
+
+        // Large-span (> 64 KiB -> KIND_LARGE_HEAD) pointer array test for FFM/ENM
+        void **big_vec = (void **)calloc(10000, sizeof(void *));
+        for (int i = 0; i < 10000; i++) big_vec[i] = ents[i % N];
+        struct { void **b; void **e; } big_ffm = { big_vec, big_vec + 10000 };
+        s_objs = 0;
+        CHECK(fn_scout_walk(NULL, 1, &big_ffm, 0x50, &s_objs) == 1 && s_objs == 30000ULL,
+              "SCOUT FFM large-span vector walk (modes 1/2/3)");
+        free(big_vec);
 
         for (int ti = 0; ti < 7; ti++) free(tn[ti]);
         free(enm1_hdr); free(sub2); free(esg_vec); free(sub1); free(net1);

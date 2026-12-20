@@ -1249,18 +1249,24 @@ static int fa_decode_tlm_11_code(const uint8_t *tlm_code, size_t tlm_len,
 
 static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnmInfo *out) {
     if (!code || len < 64U || !out) return 0;
-    size_t scan = (len < 768U) ? len : 768U;
+    size_t scan = (len < 2048U) ? len : 2048U;
 
     uint32_t enm_mask = (1U << 7); // %rdi
     int32_t  flag_off = -1;
     int32_t  net_list_off = is_v11 ? 0 : -1;
     int32_t  sub_list_off = -1;
     int32_t  esg_beg = -1, esg_end = -1;
+    int32_t  esg_vec_reg = -1;
+    int32_t  esg_ptr_reg = -1;
+    int32_t  esg_mem_beg = -1, esg_mem_end = -1, esg_mem_ptr_off = -1;
+    uint32_t esg_mem_stride = 0;
+    int32_t  mem_reg = -1;
     int32_t  tree_hdr = -1, tree_left = -1;
     int32_t  vec_beg = -1, vec_end = -1;
 
     int32_t  lea_off[16];
     int32_t  mov_off[16];
+    int32_t  esg_mov_off[16];
     int32_t  net_reg = -1;
     int32_t  sub_reg = -1;
     int32_t  node_reg = -1;
@@ -1268,6 +1274,7 @@ static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnm
     for (int i = 0; i < 16; i++) {
         lea_off[i] = -1;
         mov_off[i] = -1;
+        esg_mov_off[i] = -1;
         node_mov_off[i] = -1;
     }
     int saw_tree_inc = 0;
@@ -1378,11 +1385,13 @@ static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnm
                 } else if (d >= 0x20 && d < 0x100) {
                     if (esg_beg < 0) {
                         esg_beg = d;
+                        esg_vec_reg = ins.reg;
                     } else if (esg_end < 0 && d == esg_beg + 8) {
                         esg_end = d;
                     } else if (esg_end < 0 && esg_beg == d + 8) {
                         esg_end = esg_beg;
                         esg_beg = d;
+                        esg_vec_reg = ins.reg;
                     }
                 }
             }
@@ -1415,8 +1424,39 @@ static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnm
             if (saw_tree_inc && vec_beg >= 0 && vec_end >= 0) {
                 break;
             }
-            if (esg_beg >= 0 && esg_end >= 0 && tree_left < 0 && pos > 0x250U) {
-                break;
+            // Mode 1 (2.1+): decode ESG::members vector (0x28/0x30), stride (0x30), and Entity* offset (0x08)
+            if (esg_beg >= 0 && esg_end == esg_beg + 8 && tree_left < 0) {
+                if (esg_ptr_reg < 0 && esg_vec_reg >= 0 &&
+                    ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                    !ins.has_sib && ins.mem_base == esg_vec_reg && (!ins.has_disp || ins.disp == 0)) {
+                    esg_ptr_reg = ins.reg;
+                } else if (esg_ptr_reg >= 0) {
+                    if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                        ins.mem_base == esg_ptr_reg && ins.has_disp && ins.disp >= 0x10 && ins.disp <= 0x90) {
+                        esg_mov_off[ins.reg] = ins.disp;
+                    } else if (esg_mem_stride == 0 && ins.op_class == 1 && (ins.op == 0x83 || ins.op == 0x81) &&
+                               (ins.reg & 7U) == 0U && ins.mod == 3 && (ins.rex & 8U) &&
+                               ins.has_imm && ins.imm >= 16 && ins.imm <= 512 &&
+                               esg_mov_off[ins.rm] >= 0) {
+                        int32_t d = esg_mov_off[ins.rm];
+                        for (int r = 0; r < 16; r++) {
+                            if (esg_mov_off[r] == d + 8) {
+                                esg_mem_beg = d;
+                                esg_mem_end = d + 8;
+                                esg_mem_stride = (uint32_t)ins.imm;
+                                mem_reg = ins.rm;
+                                break;
+                            }
+                        }
+                    } else if (esg_mem_stride > 0 && esg_mem_ptr_off < 0 && mem_reg >= 0 &&
+                               ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+                               ins.mem_base == mem_reg &&
+                               (!ins.has_disp || (ins.disp >= 0 && ins.disp < (int32_t)esg_mem_stride &&
+                                                  (ins.disp & 7) == 0))) {
+                        esg_mem_ptr_off = ins.has_disp ? ins.disp : 0;
+                        break;
+                    }
+                }
             }
         }
         if (!tracked) {
@@ -1449,14 +1489,18 @@ static int fa_decode_enm_code(const uint8_t *code, size_t len, int is_v11, FaEnm
         return 1;
     }
     if (esg_beg >= 0 && esg_end == esg_beg + 8 && !is_v11) {
-        out->flag_off      = (uint32_t)flag_off;
-        out->net_list_off  = (uint32_t)net_list_off;
-        out->sub_list_off  = (uint32_t)sub_list_off;
-        out->esg_begin_off = (uint32_t)esg_beg;
-        out->esg_end_off   = (uint32_t)esg_end;
-        out->mode          = 1;
-        out->is_v11        = 0;
-        out->valid         = 1;
+        out->flag_off          = (uint32_t)flag_off;
+        out->net_list_off      = (uint32_t)net_list_off;
+        out->sub_list_off      = (uint32_t)sub_list_off;
+        out->esg_begin_off     = (uint32_t)esg_beg;
+        out->esg_end_off       = (uint32_t)esg_end;
+        out->esg_mem_begin_off = (esg_mem_stride > 0) ? (uint32_t)esg_mem_beg : 0U;
+        out->esg_mem_end_off   = (esg_mem_stride > 0) ? (uint32_t)esg_mem_end : 0U;
+        out->esg_mem_stride    = esg_mem_stride;
+        out->esg_mem_ptr_off   = (esg_mem_stride > 0 && esg_mem_ptr_off >= 0) ? (uint32_t)esg_mem_ptr_off : 0U;
+        out->mode              = 1;
+        out->is_v11            = 0;
+        out->valid             = 1;
         return 1;
     }
     return 0;
@@ -1783,10 +1827,19 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if ((size_t)pos < cap) {
         if (fa_enm.valid) {
             if (fa_enm.mode == 1) {
-                pos += snprintf(buf + pos, cap - (size_t)pos,
-                                "enm:m1,fl=0x%x,nl=0x%x,sl=0x%x,esg=0x%x/0x%x | ",
-                                fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
-                                fa_enm.esg_begin_off, fa_enm.esg_end_off);
+                if (fa_enm.esg_mem_stride > 0U) {
+                    pos += snprintf(buf + pos, cap - (size_t)pos,
+                                    "enm:m1,fl=0x%x,nl=0x%x,sl=0x%x,esg=0x%x/0x%x,mem=0x%x/0x%x(s=0x%x) | ",
+                                    fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                    fa_enm.esg_begin_off, fa_enm.esg_end_off,
+                                    fa_enm.esg_mem_begin_off, fa_enm.esg_mem_end_off,
+                                    fa_enm.esg_mem_stride);
+                } else {
+                    pos += snprintf(buf + pos, cap - (size_t)pos,
+                                    "enm:m1,fl=0x%x,nl=0x%x,sl=0x%x,esg=0x%x/0x%x | ",
+                                    fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                    fa_enm.esg_begin_off, fa_enm.esg_end_off);
+                }
             } else {
                 pos += snprintf(buf + pos, cap - (size_t)pos,
                                 "enm:m2%s,fl=0x%x,nl=0x%x,sl=0x%x,tr=0x%x/0x%x,v=0x%x/0x%x | ",

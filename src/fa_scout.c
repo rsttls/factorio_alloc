@@ -407,6 +407,19 @@ static uint64_t scout_calibrate_grace_tsc(void) {
     }
 }
 
+static inline int scout_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
+    if (!p) return 0;
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes || need_bytes > hw_bytes - off) return 0;
+    uint32_t p0 = (uint32_t)(off >> PAGE_SHIFT);
+    uint32_t p1 = (need_bytes > 1ULL) ? (uint32_t)((off + need_bytes - 1ULL) >> PAGE_SHIFT) : p0;
+    for (uint32_t pg = p0; pg <= p1; pg++) {
+        uint8_t k = __atomic_load_n(&page_metas[pg].kind, __ATOMIC_RELAXED);
+        if (k < KIND_SLAB_HEAD || k > KIND_LARGE_TAIL) return 0;
+    }
+    return 1;
+}
+
 static inline int scout_safe_ptr(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
     if (!p) return 0;
     uintptr_t off = (uintptr_t)p - pbase;
@@ -438,7 +451,7 @@ static inline uint16_t scout_arena_of(const void *p, uintptr_t pbase, size_t hw_
 
 static inline void scout_touch(const void *addr, int mode, uintptr_t pbase, size_t hw_bytes, uint64_t *sink) {
     if (mode == 3) {
-        if (scout_safe_ptr(addr, 8ULL, pbase, hw_bytes)) {
+        if (scout_safe_mem(addr, 8ULL, pbase, hw_bytes)) {
             *sink ^= *(const uint64_t *)addr;
         }
     } else if (mode == 2) {
@@ -451,7 +464,7 @@ static inline void scout_touch(const void *addr, int mode, uintptr_t pbase, size
 static inline void scout_touch_child(const void *ptr, size_t lines, int mode,
                                      uintptr_t pbase, size_t hw_bytes,
                                      uint32_t *out_lines, uint64_t *sink) {
-    if (!scout_safe_ptr(ptr, lines << 6, pbase, hw_bytes)) return;
+    if (!scout_safe_mem(ptr, lines << 6, pbase, hw_bytes)) return;
     const uint8_t *b = (const uint8_t *)ptr;
     for (size_t i = 0; i < lines; i++) {
         scout_touch(b + (i << 6), mode, pbase, hw_bytes, sink);
@@ -482,7 +495,7 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
         if (!cp) continue;
         if (cs->has_sub) {
             size_t need = (size_t)cs->lines << 6;
-            if (scout_safe_ptr(cp, need, pbase, hw_bytes)) {
+            if (scout_safe_mem(cp, need, pbase, hw_bytes)) {
                 const uint8_t *cb = (const uint8_t *)cp;
                 for (size_t i = 0; i < cs->lines; i++) {
                     scout_touch(cb + (i << 6), mode, pbase, hw_bytes, sink);
@@ -490,20 +503,20 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
                 *out_lines += cs->lines;
                 if (cs->tail_line) {
                     const void *tp = cb + ((size_t)cs->tail_line << 6);
-                    if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
+                    if (scout_safe_mem(tp, 64ULL, pbase, hw_bytes)) {
                         scout_touch(tp, mode, pbase, hw_bytes, sink);
                         (*out_lines)++;
                     }
                 }
                 if ((size_t)cs->sub_off + 8ULL <= need) {
                     const uint8_t *sub = *(const uint8_t *const *)(cb + cs->sub_off);
-                    if (sub && scout_safe_ptr(sub, (size_t)cs->sub_lines << 6, pbase, hw_bytes)) {
+                    if (sub && scout_safe_mem(sub, (size_t)cs->sub_lines << 6, pbase, hw_bytes)) {
                         for (size_t i = 0; i < cs->sub_lines; i++) {
                             scout_touch(sub + (i << 6), mode, pbase, hw_bytes, sink);
                         }
                         *out_lines += cs->sub_lines;
                         if (cs->has_sub2 &&
-                            scout_safe_ptr(sub, (size_t)cs->sub2_off + 8ULL, pbase, hw_bytes)) {
+                            scout_safe_mem(sub, (size_t)cs->sub2_off + 8ULL, pbase, hw_bytes)) {
                             const void *sub2 = *(const void *const *)(sub + cs->sub2_off);
                             if (sub2) {
                                 scout_touch_child(sub2, cs->sub2_lines, mode, pbase, hw_bytes, out_lines, sink);
@@ -516,7 +529,7 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
             scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, out_lines, sink);
             if (cs->tail_line) {
                 const void *tp = (const uint8_t *)cp + ((size_t)cs->tail_line << 6);
-                if (scout_safe_ptr(tp, 64ULL, pbase, hw_bytes)) {
+                if (scout_safe_mem(tp, 64ULL, pbase, hw_bytes)) {
                     scout_touch(tp, mode, pbase, hw_bytes, sink);
                     (*out_lines)++;
                 }
@@ -885,12 +898,40 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                         const uint8_t *esg = (const uint8_t *)gb[i];
                         size_t need = 192ULL;
                         if (esg_pl->body_bytes > need) need = esg_pl->body_bytes;
+                        if (fa_enm.esg_mem_stride > 0U && (size_t)fa_enm.esg_mem_end_off + 8ULL > need) {
+                            need = (size_t)fa_enm.esg_mem_end_off + 8ULL;
+                        }
                         if (!fa_safe_mem(esg, need, pbase, hw_bytes)) continue;
                         scout_touch(esg + 0x00, mode, pbase, hw_bytes, &sink);
                         scout_touch(esg + 0x40, mode, pbase, hw_bytes, &sink);
                         scout_touch(esg + 0x80, mode, pbase, hw_bytes, &sink);
                         lines += 3U;
                         objs++;
+                        if (fa_enm.esg_mem_stride > 0U &&
+                            fa_safe_mem(esg, (size_t)fa_enm.esg_mem_end_off + 8ULL, pbase, hw_bytes)) {
+                            const uint8_t *mb = *(const uint8_t *const *)(esg + fa_enm.esg_mem_begin_off);
+                            const uint8_t *me = *(const uint8_t *const *)(esg + fa_enm.esg_mem_end_off);
+                            if (mb && me > mb) {
+                                size_t mbytes = (size_t)(me - mb);
+                                if (mbytes > 262144ULL) mbytes = 262144ULL;
+                                if (fa_safe_mem(mb, mbytes, pbase, hw_bytes)) {
+                                    uint32_t mstep = 0U;
+                                    for (size_t mo = 0; mo < mbytes; mo += 64ULL) {
+                                        scout_touch(mb + mo, mode, pbase, hw_bytes, &sink);
+                                        lines++;
+                                        if ((++mstep & 63U) == 0U) {
+                                            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                                                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) {
+                                                completed = 0;
+                                                goto done_enm;
+                                            }
+                                            scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, &scout_shared, my_epoch, &waits);
+                                        }
+                                    }
+                                    objs += (uint32_t)(mbytes / fa_enm.esg_mem_stride);
+                                }
+                            }
+                        }
                         if (esg_offload) {
                             scout_ring_push((uintptr_t)esg, SCOUT_RING_ESG, esg_ep16);
                             lines += esg_ch_lines;

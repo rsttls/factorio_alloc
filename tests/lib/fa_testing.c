@@ -382,6 +382,18 @@ int fa_test_decode_enm(const uint8_t *code, size_t len, int is_v11,
     return 1;
 }
 
+int fa_test_decode_enm_mem(const uint8_t *code, size_t len, int is_v11,
+                           uint32_t *out_mem4) {
+    FaEnmInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_enm_code(code, len, is_v11, &info)) return 0;
+    out_mem4[0] = info.esg_mem_begin_off;
+    out_mem4[1] = info.esg_mem_end_off;
+    out_mem4[2] = info.esg_mem_stride;
+    out_mem4[3] = info.esg_mem_ptr_off;
+    return 1;
+}
+
 int fa_test_decode_ffm(const uint8_t *code, size_t len, uintptr_t base_addr,
                        uint32_t *out_fields5, int *out_pre_claimed) {
     FaFfmInfo info;

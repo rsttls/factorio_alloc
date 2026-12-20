@@ -47,6 +47,8 @@ FA_TEST_HOOK int    fa_test_decode_tlm2x_full(const uint8_t *code, size_t len, u
                                               uintptr_t *out_ctx_vt);
 FA_TEST_HOOK int    fa_test_decode_enm(const uint8_t *code, size_t len, int is_v11,
                                        uint32_t *out_fields9, int *out_mode);
+FA_TEST_HOOK int    fa_test_decode_enm_mem(const uint8_t *code, size_t len, int is_v11,
+                                           uint32_t *out_mem4);
 FA_TEST_HOOK int    fa_test_decode_ffm(const uint8_t *code, size_t len, uintptr_t base_addr,
                                        uint32_t *out_fields5, int *out_pre_claimed);
 FA_TEST_HOOK int    fa_test_calibrate_list(const void *head, const void *sent,
