@@ -154,6 +154,12 @@ FA_TEST_HOOK int    fa_test_scout_check_after_fork(void);
 FA_TEST_HOOK int    fa_test_scout_stop_after_fork(void);
 FA_TEST_HOOK int    fa_test_scout2_epoch_exit(void);
 FA_TEST_HOOK int    fa_test_scout_hardening(void);
+FA_TEST_HOOK int    fa_test_pin_topology(void);
+FA_TEST_HOOK int    fa_test_pin_with_scout(void);
+FA_TEST_HOOK int    fa_test_pin_start_for_fork(void);
+FA_TEST_HOOK int    fa_test_pin_check_after_fork(void);
+FA_TEST_HOOK int    fa_test_pin_stop_after_fork(void);
+FA_TEST_HOOK int    fa_test_pin_hardening(void);
 
 #ifdef __cplusplus
 }

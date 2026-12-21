@@ -86,6 +86,7 @@ suite_quick() {
     run "detours_cb_tl"                       300 libfa_test.so $T -- $B/detours_cb_tl
     run "pgsp"                                300 libfa_test.so $T -- $B/pgsp
     run "scout"                               300 libfa_test.so $T -- $B/scout
+    run "thread_pin"                          300 libfa_test.so $T -- $B/thread_pin
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
@@ -99,6 +100,7 @@ suite_quick() {
     run "release random_single seed 6"        600 libfa_release.so $T -- $B/random_single 6 200000
     run "release random_threads seed 4"       600 libfa_release.so $T -- $B/random_threads 4 8 8 30000
     run "release cxx_static"                  300 libfa_release.so $T -- $B/cxx_static
+    run "release thread_pin"                  300 libfa_release.so $T -- $B/thread_pin
 }
 
 suite_full() {
@@ -130,6 +132,7 @@ suite_full() {
         run "$lib detours_cb_tl"                  300 $lib $T -- $B/detours_cb_tl
         run "$lib pgsp"                           300 $lib $T -- $B/pgsp
         run "$lib scout"                          300 $lib $T -- $B/scout
+        run "$lib thread_pin"                     300 $lib $T -- $B/thread_pin
     done
 }
 
@@ -156,6 +159,7 @@ MATRIX=(
     "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"
     "FA_STATS=1"
+    "FA_PIN_THREADS=1"
     "FA_NEXT_FIT=0"
     "FA_WTLS=0 FA_PROMOTE=0 FA_GEOM_SLAB=0 FA_COLOR=0 FA_ODD64=0 FA_ALIGN64=0"
 )

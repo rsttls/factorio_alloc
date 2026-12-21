@@ -8,7 +8,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 cd tests
 make test            # build everything and run the quick suite, about a minute
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
-./run.sh matrix      # quick tests across 24 combinations of FA_* flags
+./run.sh matrix      # quick tests across 25 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
@@ -72,6 +72,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `detours_cb_tl` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, `fa_cbm_update` runtime across modes 1..3 and boundary lengths, `fa_tlm_update` multi-worker runtime with auto-calibration and corrupt child pointers |
 | `pgsp` | PGSP file loader validation (magic, version, truncation, BuildID), `pgsp_setup_replay_arena` malformed entry rejections, multi-arena record/replay with WTLS bypass, cold tier and slab recycling, 3-hop BFS with hub cap and inner-offset bounds, ENM/FFM record, `sord` retirement, `pgsp_claim_tick` concurrency |
 | `scout` | `scout_walk_eol` across modes 1..3 with auto-calibration, sentinel jumps and cycle detection, `scout_pace_time` and `scout_mgr_update_ema`, surface table eviction, `FA_SCOUT_THREADS=1/2` wake/dispatch/shutdown lifecycles, epoch exit, and live `fork()` while scout threads are active |
+| `thread_pin` | `FA_PIN_THREADS=1/2`, `FA_MAIN_CPU`, and `FA_SCOUT_CPU` selection, `Scenario::updateStep` auto-trampoline E2E pinning and tick thread migration under test and release builds, `pthread_create` worker placement, `FA_SCOUT` dual-thread integration, and live `fork()` safety |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two
