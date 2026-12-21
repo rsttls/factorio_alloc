@@ -33,8 +33,8 @@ In large Factorio saves, steady-state simulation ticks spend very little time in
 
 ### Optional Accelerators
 For maximum UPS on top of the core allocator, see:
-- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching; opt-in `FA_PGSP_EXT=1` for ENM/FFM).
-- **[PREFETCHING.md](PREFETCHING.md)** — Auto-discovered `FA_SCOUT` helper thread (`+4.8%–6.0%` standalone, Tick 1 with no PGSP profile), `FA_CB_OPT` batched AMAC pipeline, and opt-in `FA_TL_OPT`, `FA_SCOUT_MGR`, and dual-scout `FA_SCOUT_THREADS=2`.
+- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching; opt-in `FA_PGSP_AUTO=1`, `FA_PGSP_CHUNK=1`, `FA_PGSP_EXT=1`, `FA_PGSP_HOT_SLICE=1`).
+- **[PREFETCHING.md](PREFETCHING.md)** — Auto-discovered `FA_SCOUT` helper thread with online A/B auto-tuning (`FA_SCOUT_AUTO=1`, default on), `FA_CB_OPT` batched AMAC pipeline with direct `_ZThn` thunk bypass, and opt-in `FA_TL_OPT`, `FA_SCOUT_MGR`, and dual-scout `FA_SCOUT_THREADS=2`.
 
 ## Prerequisites: 1 GiB Huge Pages (Recommended)
 
@@ -53,7 +53,7 @@ For maximum UPS on top of the core allocator, see:
 
 ## Building & Testing
 
-Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers). The codebase is organized under `src/` (`fa_types.h`, `fa_unwrap.c`, `fa_sym.c`, `fa_pool.c`, `fa_factorio.c`, `fa_cb.c`, `fa_tl.c`, `fa_thread_pin.c`, `fa_pgsp.c`, `fa_scout.c`, `fa_alloc.c`) and unified through `factorio_alloc.c`:
+Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers). The codebase is organized under `src/` (`fa_types.h`, `fa_unwrap.c`, `fa_sym.c`, `fa_pool.c`, `fa_factorio.c`, `fa_cb.c`, `fa_tl.c`, `fa_thread_pin.c`, `fa_pgsp.c`, `fa_auto_pgsp.c`, `fa_scout.c`, `fa_alloc.c`) and unified through `factorio_alloc.c`:
 
 ```bash
 make            # native build (-march=native)
@@ -133,6 +133,7 @@ FA_FORCE_INIT=1 FA_POOL_GB=-1 LD_PRELOAD=/path/to/libfactorio_alloc.so your_prog
 | `FA_A600` | `1` | Up-align `577..608 B` allocations (`640 B` when `FA_ODD64=0`, `704 B` when `FA_ODD64=1`). |
 | `FA_ALLOW_8B` | `0` | Pack `1..8 B` allocations into `8 B` slots (`0` uses `16 B`). |
 | `FA_TIGHT` | `0` | Use uncolored tight slots for `2120 B` (`2128 B`) and `4640 B` (`4640 B`). |
+| `FA_SURF_SHARD` | `0` | Opt-in per-surface post-load churn sharding inside `hook_eol_scout_*` for non-PGSP callers when `next_arena < 6144`. |
 
 For `FA_PGSP_*` options see [PGSP.md](PGSP.md). For `FA_SCOUT_*`, `FA_PIN_THREADS`/`FA_MAIN_CPU`, and `FA_CB_*` options see [PREFETCHING.md](PREFETCHING.md).
 

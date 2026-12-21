@@ -106,6 +106,22 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_SCAN_MAX` | `4096` | Maximum slot size (bytes) scanned by BFS during `FA_PGSP_RECORD` (`64`–`65528`). |
 | `FA_PGSP_EXT` | `0` | Opt-in Wave-0 recording for `ElectricNetworkManager::update` (incl. `2.1+` `ESG::members`) and `FluidFlowManager::update`. Recommended on saves that fit in `1 GiB` HugeTLB pages (e.g., `+0.55%–+0.68%` on Factorio `1.1.110 SE`); left `0` by default because saves spilling past `6 GiB` HugeTLB (`2.1.28` megabases) lost `-0.88%` to `-1.31%` when extra electric/fluid arenas displaced hotter EOL/CBM slabs. |
 | `FA_PGSP_COLD_TIER` | `0` | Place unranked/cold PGSP slabs in a separate region behind hot pages (`0`=off, `1`=on; note: caused `-0.27%` regression on 2.1.28 when spilling past 1 GiB HugeTLB). |
+| `FA_PGSP_CHUNK` | `0` | Universal 2D spatial Morton Chunk packing (`Chunk::Chunk(Surface&, ChunkPosition const&)`, hot/1-ring warm/cold tiers sorted per surface by Morton Z-order). Defaults to `1` when `FA_PGSP_AUTO=1` is enabled and `FA_PGSP_CHUNK` is unset. |
+| `FA_PGSP_HOT_SLICE` | `0` | Opt-in hot-first HugeTLB zone packing on replay (`1`=gap-free 2-zone packing `[0..zone1)` hot + contiguous `[zone1..)` rest; `2`=legacy 3-zone). Kept `0` default after `3×2000` dual-server testing showed mixed results (`-0.08%` to `-0.98%` on several saves). |
+| `FA_PGSP_AUTO` | `0` | Opt-in modular Auto-PGSP layer (`src/fa_auto_pgsp.c`). Hooks `Map::loadData` (never patched when `0`), detects the save stem via `/proc/self/fd` (fallback `/proc/self/cmdline`), replays `<dir>/<stem>_<bid8>.pgsp` on hit or records mid-run (`ticks FA_PGSP_START..FA_PGSP_END`) and writes atomically on miss. Coexists with `FA_SCOUT=1` and `FA_CB_OPT=1`. |
+| `FA_PGSP_AUTO_DIR` | *(auto)* | Storage directory override for `FA_PGSP_AUTO=1` (defaults to `$HOME/.local/factorio_alloc`, falling back to `/tmp/factorio_alloc` if creation fails). |
+
+### Auto-PGSP Mode (`FA_PGSP_AUTO=1`, Opt-In)
+For players who want zero-CLI automatic per-save profiling without manually running Pass 1 / Pass 2:
+```bash
+FA_PGSP_AUTO=1 FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT=1 \
+LD_PRELOAD=/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000
+```
+- Because `FA_PGSP_AUTO=1` patches `Map::loadData`, it is **strictly opt-in (`0` by default)** so players who prefer zero binary patching can keep using manual `FA_PGSP_RECORD` / `FA_PGSP_REPLAY`.
+- On the first load of a save (cache miss), `FA_PGSP_AUTO=1` enables recording with `FA_PGSP_EXT=1` and `FA_PGSP_CHUNK=1` (unless explicitly overridden), writes `~/.local/factorio_alloc/<save>_<bid8>.pgsp` atomically once `tick > FA_PGSP_END` (or on clean exit), and skips emitting empty `0`-entry files.
+- On subsequent loads (cache hit), it validates `PGSP_MAGIC`, `PGSP_VERSION`, and `exe_build_id`, then replays directly.
+- When `Map::loadData` is invoked again for another map in the same process, prior replay/recording state is cleanly torn down and unmapped (`pgsp_teardown_replay_all`, `pgsp_reset_record_state_locked`).
 
 ---
 

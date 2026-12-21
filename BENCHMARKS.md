@@ -6,6 +6,46 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Wave 2 Final Dual-Server Validation (`3×2000`, Shuffled, 100% Checksum Match)
+
+All 6 saves were benchmarked on **two distinct CPU architectures** with `libfactorio_alloc.so` built at `95bf0d7` (`FA_PGSP_REPLAY=pgsp_v2_all_<save>.bin FA_SCOUT=1 FA_SCOUT_AUTO=1 FA_HUGE_TEXT=2`, plus `FA_CB_OPT=2` on `2.1.28`), zero HugeTLB leaks, and 100% identical simulation checksums:
+- **AMD Ryzen 5 5500** (`192.168.1.130`: Zen 3 6C/12T, 16 MiB L3, 15 GiB RAM, `10 × 1 GiB` HugeTLB, Fedora 45)
+- **Intel i7-12700KF** (8P+4E / 1280 KiB L2, 25 MiB L3, 125 GiB RAM, `18 × 1 GiB` HugeTLB, Ubuntu 24.04 / gcc 13.3.0)
+
+### AMD Ryzen 5 5500 (`bench_w2_final_3x2000_130.json`, `hp 10→10`)
+
+| Save | Ver | `base` (ms) | `v2_all` (`hs=0`) | `v2_all_hs1` (`hs=1`) | `v2_all` vs `base` | `hs1` vs `v2` | Auto Arm |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`ammo`** | 2.1.28 | `9.967` | **`9.132`** | `9.148` | **`+9.15%`** | `-0.17%` | `L3/16` |
+| **`clux`** | 2.1.28 | `16.270` | **`14.892`** | `15.039` | **`+9.26%`** | `-0.98%` | `L3/16` |
+| **`prom`** | 2.1.28 | `25.105` | **`22.814`** | `22.882` | **`+10.04%`** | `-0.30%` | `L3/16` |
+| **`abucnasty`** | 2.1.28 | `11.456` | **`10.368`** | `10.368` | **`+10.49%`** | `+0.00%` | `L3/32` |
+| **`fse`** | 1.1.110 | `7.618` | **`7.227`** | `7.231` | **`+5.42%`** | `-0.06%` | `L3/16` |
+| **`fse_latest`** | 1.1.110 | `10.268` | `9.635` | **`9.572`** | **`+6.57%`** | `+0.65%` | `L3/8` |
+
+### Intel i7-12700KF (`bench_w2_final_3x2000_12700kf.json`, `hp 18→18`)
+
+| Save | Ver | `base` (ms) | `v2_all` (`hs=0`) | `v2_all_hs1` (`hs=1`) | `v2_all` vs `base` | `hs1` vs `v2` | Auto Arm |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`ammo`** | 2.1.28 | `7.074` | `6.541` | **`6.533`** | **`+8.15%`** | `+0.11%` | `off` |
+| **`clux`** | 2.1.28 | `10.909` | **`10.352`** | `10.402` | **`+5.38%`** | `-0.48%` | `L3/8` |
+| **`prom`** | 2.1.28 | `16.935` | **`15.968`** | `15.981` | **`+6.06%`** | `-0.08%` | `L3/16` |
+| **`abucnasty`** | 2.1.28 | `8.182` | `7.549` | **`7.539`** | **`+8.39%`** | `+0.13%` | `off` |
+| **`fse`** | 1.1.110 | `4.615` | **`4.421`** | `4.434` | **`+4.40%`** | `-0.29%` | `off` |
+| **`fse_latest`** | 1.1.110 | `6.097` | **`5.781`** | `5.791` | **`+5.47%`** | `-0.17%` | `off` |
+
+*Key findings from Wave 2 dual-server validation:*
+- **12/12 saves positive vs `base` on both CPUs** (`+5.42%` to `+10.49%` on Ryzen 5 5500; `+4.40%` to `+8.39%` on Intel i7-12700KF).
+- **`FA_SCOUT_AUTO=1` solved the i7-12700KF `1.1` regression** by turning Scout `off` where PGSP+CB already saturated DRAM/L3 (`fse`: `-2.83%` → **`+4.40%`**; `fse_latest`: `-1.34%` → **`+5.47%`**; `ammo`: `+4.97%` → **`+8.15%`**; `abucnasty`: `+6.94%` → **`+8.39%`**), while keeping Scout active at `L3/8`–`L3/32` where it genuinely helps (`clux`, `prom`, and all 6 saves on Ryzen 5 5500).
+- **`FA_PGSP_HOT_SLICE=0` and `FA_SURF_SHARD=0` remain opt-in defaults:** `hs1` (gap-free 2-zone packing) was mixed across `3×2000` (`-0.06%` to `-0.98%` on 4/6 saves on both CPUs), and `FA_SURF_SHARD=1` was mixed in `2×1500` prototyping (`+0.09%` to `+0.56%` on Ryzen 5 5500, `-0.03%` to `-0.77%` on 4/6 saves on i7-12700KF).
+
+### Wave 2 Auto-PGSP Live E2E (`FA_PGSP_AUTO=1`)
+- **Factorio `2.1.28` (`ammo`):** Miss → recorded 101 arenas (`46 MiB`, `mrx8024-8M-ammo_no_mods_8e96f86f.pgsp`) → Hit replayed `101/101` arenas. Verified coexistence with `FA_SCOUT=1 FA_CB_OPT=1` (identical checksum `173358409`).
+- **Factorio `1.1.110 SE` (`fse`):** Confirmed `enm:m2(v11),...,cat=0xc8/0xd0(s=0x40,v=0x10/0x18)` and `mapload:on`. Miss → recorded 93 arenas (`25 MiB`, `fse_00b0d000.pgsp`) → Hit replayed `93/93` arenas.
+- **Factorio `2.0.77` (`test20.zip`):** `Map::loadData` hook installed cleanly alongside all decoders (`mapload:on`).
+
+---
+
 ## Round 6: Extended Prefetching & PGSP Ablation (`ENM` / `FFM` / `TLM` / Dual-Scout)
 
 All Round 6 server benchmarks were run sequentially on `rsttls@192.168.1.130` (Ryzen 5 5500, 6C/12T, 16 MiB L3, `6 × 1 GiB` HugeTLB) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums.
