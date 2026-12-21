@@ -9,12 +9,54 @@ typedef void (*pgsp_eol_3arg_fn)(void *, int, void *);
 typedef void (*pgsp_eol_2arg_fn)(void *, void *);
 typedef void (*pgsp_mgr_update_fn)(void *, uint32_t);
 typedef void (*pgsp_tlm_11_fn)(void *, uint32_t, void *);
+typedef void (*pgsp_chunk_ctor_fn)(void *, void *, const int32_t *, void *, void *, void *);
 
 static void               *orig_eol_raw;
 static pgsp_mgr_update_fn  orig_cbm_update;
 static void               *orig_tlm_raw;
 static void               *orig_enm_raw;
 static void               *orig_ffm_raw;
+static void               *orig_chunk_ctor;
+
+// Universal 2D Spatial / Morton Chunk Recording (FA_PGSP_CHUNK=1)
+#define PGSP_CHUNK_MAX       (1U << 20)
+#define PGSP_CHUNK_MAX_SURFS 1024U
+
+typedef struct {
+    uint8_t  *ptr;
+    uint32_t  ord;
+    int32_t   x;
+    int32_t   y;
+    uint16_t  aid;
+    uint16_t  surf_id;
+    uint16_t  active_hits;
+    uint16_t  pad;
+} PgspChunkRec;
+
+typedef struct {
+    uint64_t morton;
+    uint32_t ord;
+    uint16_t surf_rank;
+    uint8_t  tier;
+    uint8_t  pad;
+} PgspChunkSortItem;
+
+typedef struct {
+    int32_t  x;
+    int32_t  y;
+    uint16_t surf_id;
+    uint16_t used;
+} PgspChunkCoordSlot;
+
+static PgspChunkRec *pgsp_chunks;
+static uint32_t      pgsp_chunk_cnt;
+static uint8_t       pgsp_arena_is_chunk[MAX_ARENAS];
+static const void   *pgsp_chunk_surfs[PGSP_CHUNK_MAX_SURFS];
+static uint32_t      pgsp_chunk_surf_cnt;
+static uint16_t      pgsp_chunk_node_offs[2];
+static uint8_t       pgsp_chunk_node_cnt;
+static uint8_t       pgsp_chunk_nodes_cal;
+static uint16_t      pgsp_chunk_last_poll_sid;
 
 static FaListPlan          pgsp_eol_plans[FA_MAX_EOL_LISTS];
 static FaListPlan          pgsp_tlm_plan;
@@ -466,6 +508,221 @@ static int pgsp_eol_tick_advance(void *arr) {
     return fresh;
 }
 
+static inline int pgsp_resolve_rec_slot(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                        uint16_t *out_aid, uint32_t *out_ord,
+                                        uint8_t **out_base, uint32_t *out_ssz) {
+    if (!p || !pgsp_slab_ord || (((uintptr_t)p & 7ULL) != 0ULL)) return 0;
+    uint32_t tot_pages = __atomic_load_n(&pool_total_pages, __ATOMIC_ACQUIRE);
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes) return 0;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    if (pidx >= tot_pages) return 0;
+    uint8_t pkind = __atomic_load_n(&page_metas[pidx].kind, __ATOMIC_ACQUIRE);
+    if (pkind != KIND_SLAB_HEAD && pkind != KIND_SLAB_TAIL) return 0;
+    uint32_t head = __atomic_load_n(&page_metas[pidx].head_page, __ATOMIC_ACQUIRE);
+    if (head >= tot_pages) return 0;
+    PageMeta *pm = &page_metas[head];
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD) return 0;
+    uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
+    if (aid >= MAX_ARENAS || arenas[aid].is_nursery || arena_sym_start[aid] == 0) return 0;
+    uint32_t spages = __atomic_load_n(&pm->slab_pages, __ATOMIC_ACQUIRE);
+    uint32_t bias = __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE);
+    uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + bias;
+    if (spages == 0 || off < slab_data_off) return 0;
+    uintptr_t coff = off - slab_data_off;
+    if (coff >= ((uintptr_t)spages << PAGE_SHIFT)) return 0;
+    uint32_t ssz = arenas[aid].slot_size;
+    if (ssz == 0) return 0;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
+    while (slot > 0 && (size_t)slot * ssz > coff) slot--;
+    if (slot >= __atomic_load_n(&pm->num_slots, __ATOMIC_ACQUIRE)) return 0;
+    if (coff != (size_t)slot * ssz) return 0;
+    uint32_t *sord = __atomic_load_n(&pgsp_slab_ord[head], __ATOMIC_ACQUIRE);
+    if (!sord || slot >= (((const PgspOrdHdr *)sord) - 1)->cap) return 0;
+    uint32_t ord = sord[slot];
+    if (ord == 0xFFFFFFFFU) return 0;
+    *out_aid  = aid;
+    *out_ord  = ord;
+    *out_base = (uint8_t *)(pbase + slab_data_off + (size_t)slot * ssz);
+    *out_ssz  = ssz;
+    return 1;
+}
+
+static inline uint64_t pgsp_morton2d_u32(uint32_t x, uint32_t y) {
+    uint64_t xx = (uint64_t)x;
+    uint64_t yy = (uint64_t)y;
+    xx = (xx | (xx << 16)) & 0x0000FFFF0000FFFFULL;
+    xx = (xx | (xx << 8))  & 0x00FF00FF00FF00FFULL;
+    xx = (xx | (xx << 4))  & 0x0F0F0F0F0F0F0F0FULL;
+    xx = (xx | (xx << 2))  & 0x3333333333333333ULL;
+    xx = (xx | (xx << 1))  & 0x5555555555555555ULL;
+    yy = (yy | (yy << 16)) & 0x0000FFFF0000FFFFULL;
+    yy = (yy | (yy << 8))  & 0x00FF00FF00FF00FFULL;
+    yy = (yy | (yy << 4))  & 0x0F0F0F0F0F0F0F0FULL;
+    yy = (yy | (yy << 2))  & 0x3333333333333333ULL;
+    yy = (yy | (yy << 1))  & 0x5555555555555555ULL;
+    return xx | (yy << 1);
+}
+
+static inline int pgsp_chunk_item_less(const PgspChunkSortItem *a, const PgspChunkSortItem *b) {
+    if (a->tier != b->tier) return a->tier < b->tier;
+    if (a->surf_rank != b->surf_rank) return a->surf_rank < b->surf_rank;
+    if (a->morton != b->morton) return a->morton < b->morton;
+    return a->ord < b->ord;
+}
+
+static void pgsp_chunk_heapsort(PgspChunkSortItem *arr, size_t n) {
+    if (n < 2U) return;
+    for (size_t i = n / 2U; i > 0U; i--) {
+        size_t root = i - 1U;
+        for (;;) {
+            size_t child = root * 2U + 1U;
+            if (child >= n) break;
+            if (child + 1U < n && pgsp_chunk_item_less(&arr[child], &arr[child + 1U])) {
+                child++;
+            }
+            if (!pgsp_chunk_item_less(&arr[root], &arr[child])) break;
+            PgspChunkSortItem tmp = arr[root];
+            arr[root] = arr[child];
+            arr[child] = tmp;
+            root = child;
+        }
+    }
+    for (size_t end = n - 1U; end > 0U; end--) {
+        PgspChunkSortItem tmp = arr[0];
+        arr[0] = arr[end];
+        arr[end] = tmp;
+        size_t root = 0U;
+        for (;;) {
+            size_t child = root * 2U + 1U;
+            if (child >= end) break;
+            if (child + 1U < end && pgsp_chunk_item_less(&arr[child], &arr[child + 1U])) {
+                child++;
+            }
+            if (!pgsp_chunk_item_less(&arr[root], &arr[child])) break;
+            PgspChunkSortItem t2 = arr[root];
+            arr[root] = arr[child];
+            arr[child] = t2;
+            root = child;
+        }
+    }
+}
+
+static inline uint64_t pgsp_chunk_coord_hash(uint16_t surf_id, int32_t x, int32_t y) {
+    uint64_t k = ((uint64_t)surf_id << 48) ^
+                 (((uint64_t)(uint32_t)x & 0xFFFFFFULL) << 24) ^
+                 ((uint64_t)(uint32_t)y & 0xFFFFFFULL);
+    return hash64(k);
+}
+
+static void hook_chunk_ctor(void *self, void *surf, const int32_t *pos, void *a4, void *a5, void *a6) {
+    int32_t cx = pos ? pos[0] : 0;
+    int32_t cy = pos ? pos[1] : 0;
+    ((pgsp_chunk_ctor_fn)orig_chunk_ctor)(self, surf, pos, a4, a5, a6);
+    if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) ||
+        !self || !pos) {
+        return;
+    }
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = pgsp_hw_bytes();
+    futex_lock(&pgsp_rec_lock);
+    if (!pgsp_snapped) {
+        uint16_t aid = 0;
+        uint32_t ord = 0, ssz = 0;
+        uint8_t *base = NULL;
+        if (pgsp_resolve_rec_slot(self, pbase, hw_bytes, &aid, &ord, &base, &ssz) &&
+            base == (uint8_t *)self && ssz >= 1024U) {
+            if (!pgsp_chunk_nodes_cal) {
+                for (uint32_t off = 0U; off + 16U <= ssz; off += 8U) {
+                    uintptr_t expect = (uintptr_t)(base + off);
+                    uintptr_t w0 = *(const uintptr_t *)(base + off);
+                    uintptr_t w1 = *(const uintptr_t *)(base + off + 8U);
+                    if (w0 == expect && w1 == expect) {
+                        pgsp_chunk_node_offs[0] = (uint16_t)off;
+                        pgsp_chunk_node_cnt = 1U;
+                        if (off + 32U <= ssz) {
+                            uintptr_t expect2 = (uintptr_t)(base + off + 16U);
+                            uintptr_t w2 = *(const uintptr_t *)(base + off + 16U);
+                            uintptr_t w3 = *(const uintptr_t *)(base + off + 24U);
+                            if (w2 == expect2 && w3 == expect2) {
+                                pgsp_chunk_node_offs[1] = (uint16_t)(off + 16U);
+                                pgsp_chunk_node_cnt = 2U;
+                            }
+                        }
+                        pgsp_chunk_nodes_cal = 1U;
+                        break;
+                    }
+                }
+            }
+            if (!pgsp_chunks) {
+                size_t cbytes = (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec);
+                void *m = mmap(NULL, cbytes, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                if (m != MAP_FAILED) pgsp_chunks = (PgspChunkRec *)m;
+            }
+            if (pgsp_chunks && pgsp_chunk_cnt < PGSP_CHUNK_MAX) {
+                uint16_t surf_id = PGSP_CHUNK_MAX_SURFS - 1U;
+                uint32_t found = 0;
+                for (uint32_t s = 0; s < pgsp_chunk_surf_cnt; s++) {
+                    if (pgsp_chunk_surfs[s] == surf) {
+                        surf_id = (uint16_t)s;
+                        found = 1U;
+                        break;
+                    }
+                }
+                if (!found && pgsp_chunk_surf_cnt < PGSP_CHUNK_MAX_SURFS - 1U) {
+                    surf_id = (uint16_t)pgsp_chunk_surf_cnt;
+                    pgsp_chunk_surfs[pgsp_chunk_surf_cnt++] = surf;
+                }
+                PgspChunkRec *r = &pgsp_chunks[pgsp_chunk_cnt++];
+                r->ptr         = base;
+                r->ord         = ord;
+                r->x           = cx;
+                r->y           = cy;
+                r->aid         = aid;
+                r->surf_id     = surf_id;
+                r->active_hits = 0U;
+                r->pad         = 0U;
+                pgsp_arena_is_chunk[aid] = 1U;
+            }
+        }
+    }
+    futex_unlock(&pgsp_rec_lock);
+}
+
+// Caller holds pgsp_rec_lock
+static void pgsp_poll_chunks_locked(uint16_t sid) {
+    if (!pgsp_chunks || pgsp_chunk_cnt == 0U || pgsp_chunk_node_cnt == 0U ||
+        sid == 0U || sid == pgsp_chunk_last_poll_sid) {
+        return;
+    }
+    pgsp_chunk_last_poll_sid = sid;
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw_bytes = pgsp_hw_bytes();
+    for (uint32_t i = 0; i < pgsp_chunk_cnt; i++) {
+        PgspChunkRec *c = &pgsp_chunks[i];
+        if (c->aid >= MAX_ARENAS || c->ord >= pgsp_rec_snap_ord[c->aid]) continue;
+        uint16_t vaid = 0;
+        uint32_t vord = 0, vssz = 0;
+        uint8_t *vbase = NULL;
+        if (!pgsp_resolve_live_slot(c->ptr, pbase, hw_bytes, 0U, &vaid, &vord, &vbase, &vssz) ||
+            vaid != c->aid || vord != c->ord || vbase != c->ptr) {
+            continue;
+        }
+        for (uint8_t n = 0; n < pgsp_chunk_node_cnt; n++) {
+            uint16_t noff = pgsp_chunk_node_offs[n];
+            if ((size_t)noff + 8ULL > (size_t)vssz) continue;
+            uintptr_t expect = (uintptr_t)(c->ptr + noff);
+            uintptr_t cur = *(const uintptr_t *)(c->ptr + noff);
+            if (cur != expect) {
+                if (c->active_hits < 65535U) c->active_hits++;
+                break;
+            }
+        }
+    }
+}
+
 static void pgsp_record_eol_common(void *arr) {
     if (!pgsp_has_tick_hook && pgsp_eol_tick_advance(arr)) {
         uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
@@ -491,6 +748,7 @@ static void pgsp_record_eol_common(void *arr) {
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
 
     futex_lock(&pgsp_rec_lock);
+    pgsp_poll_chunks_locked(sid);
     if (cfg_pgsp_hops > 0) {
         for (size_t k = 0; k < list_count; k++) {
             uint8_t *sent = (uint8_t *)arr + k * stride;
@@ -566,6 +824,7 @@ static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
             size_t hw_bytes = pgsp_hw_bytes();
             uintptr_t pbase = (uintptr_t)pool_base;
             futex_lock(&pgsp_rec_lock);
+            pgsp_poll_chunks_locked(sid);
             if (cfg_pgsp_hops > 0) {
                 for (void *const *p = begin; p < end; p++) {
                     void *obj = *p;
@@ -711,6 +970,7 @@ static void pgsp_record_tlm_groups(void *const *gb, void *const *ge, uint32_t t)
     const size_t sent_off = (size_t)fa_tlm.grp_sent_off;
 
     futex_lock(&pgsp_rec_lock);
+    pgsp_poll_chunks_locked(sid);
     if (cfg_pgsp_hops > 0) {
         for (void *const *gp = gb; gp < ge; gp++) {
             uint8_t *grp = (uint8_t *)(*gp);
@@ -996,7 +1256,7 @@ static void hook_ffm_record(void *ffm_ptr, uint32_t worker_idx) {
 static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
-    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0;
+    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_chk = 0;
     if (fa_eol.valid) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
@@ -1028,11 +1288,15 @@ static void install_pgsp_hooks(void) {
                                              (void *)&hook_ffm_record, &orig_ffm_raw);
         }
     }
+    if (cfg_pgsp_chunk > 0 && fa_chunk.valid) {
+        ok_chk = install_trampoline_auto(fa_chunk.addr, fa_chunk.func_len,
+                                         (void *)&hook_chunk_ctor, &orig_chunk_ctor);
+    }
     if (cfg_stats) {
-        char msg[160];
+        char msg[192];
         int n = snprintf(msg, sizeof(msg),
-                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d hops=%d ext=%d\n",
-                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, cfg_pgsp_hops, cfg_pgsp_ext);
+                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d chunk=%d hops=%d ext=%d\n",
+                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, ok_chk, cfg_pgsp_hops, cfg_pgsp_ext);
         fa_write_stderr_sn(msg, sizeof(msg), n);
     }
 }
@@ -1049,6 +1313,9 @@ static int write_all(int fd, const void *buf, size_t len) {
 }
 
 static inline int pgsp_arena_should_emit(uint16_t a, uint32_t rcnt, uint32_t snap, uint32_t hcnt) {
+    if (pgsp_arena_is_chunk[a] && snap >= 64U && arena_sym_start[a] != 0) {
+        return 1;
+    }
     if (!(rcnt >= 64U && snap >= rcnt && pgsp_rank_map[a] && pgsp_hit_cnt[a] &&
           pgsp_min_wave[a] && arena_sym_start[a] != 0)) {
         return 0;
@@ -1063,6 +1330,200 @@ static inline int pgsp_arena_should_emit(uint16_t a, uint32_t rcnt, uint32_t sna
     uint64_t ram = (uint64_t)snap * (uint64_t)arenas[a].slot_size;
     if (ram > (100ULL << 20) && (uint64_t)rcnt * 20ULL < (uint64_t)snap && hcnt < 2048U) return 0;
     if (ram > (10ULL << 20) && (uint64_t)rcnt * 50ULL < (uint64_t)snap && hcnt < 1024U) return 0;
+    return 1;
+}
+
+static int pgsp_build_chunk_tmap(uint16_t a, uint32_t snap, uint32_t *tmap,
+                                 uint32_t *out_hot, uint32_t *out_warm,
+                                 uint32_t *out_cold, uint32_t *out_rec,
+                                 uint32_t *out_surfs) {
+    if (!pgsp_chunks || pgsp_chunk_cnt == 0U || snap == 0U) return 0;
+    size_t idx_bytes = (size_t)snap * sizeof(uint32_t);
+    uint32_t *ord_rec = (uint32_t *)mmap(NULL, idx_bytes, PROT_READ | PROT_WRITE,
+                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ord_rec == MAP_FAILED) return 0;
+    memset(ord_rec, 0xFF, idx_bytes);
+
+    uint16_t max_hits = 0U;
+    uint32_t rec_cnt = 0U;
+    for (uint32_t i = 0; i < pgsp_chunk_cnt; i++) {
+        const PgspChunkRec *c = &pgsp_chunks[i];
+        if (c->aid != a || c->ord >= snap) continue;
+        if (ord_rec[c->ord] == 0xFFFFFFFFU) rec_cnt++;
+        ord_rec[c->ord] = i;
+    }
+    if (rec_cnt == 0U) {
+        munmap(ord_rec, idx_bytes);
+        return 0;
+    }
+    for (uint32_t ord = 0; ord < snap; ord++) {
+        uint32_t ri = ord_rec[ord];
+        if (ri != 0xFFFFFFFFU && pgsp_chunks[ri].active_hits > max_hits) {
+            max_hits = pgsp_chunks[ri].active_hits;
+        }
+    }
+    uint16_t hot_thresh = (max_hits >= 2U) ? (uint16_t)(max_hits >> 1) : 1U;
+
+    const uint32_t ns = PGSP_CHUNK_MAX_SURFS;
+    uint32_t surf_hot[PGSP_CHUNK_MAX_SURFS];
+    uint32_t surf_warm[PGSP_CHUNK_MAX_SURFS];
+    uint32_t surf_tot[PGSP_CHUNK_MAX_SURFS];
+    int32_t  surf_min_x[PGSP_CHUNK_MAX_SURFS];
+    int32_t  surf_min_y[PGSP_CHUNK_MAX_SURFS];
+    uint16_t surf_rank[PGSP_CHUNK_MAX_SURFS];
+    memset(surf_hot, 0, sizeof(surf_hot));
+    memset(surf_warm, 0, sizeof(surf_warm));
+    memset(surf_tot, 0, sizeof(surf_tot));
+    for (uint32_t s = 0; s < ns; s++) {
+        surf_min_x[s] = INT32_MAX;
+        surf_min_y[s] = INT32_MAX;
+        surf_rank[s] = (uint16_t)s;
+    }
+
+    uint32_t n_hot = 0U;
+    uint32_t n_surfs_used = 0U;
+    for (uint32_t ord = 0; ord < snap; ord++) {
+        uint32_t ri = ord_rec[ord];
+        if (ri == 0xFFFFFFFFU) continue;
+        const PgspChunkRec *c = &pgsp_chunks[ri];
+        uint16_t s = c->surf_id;
+        if (s >= ns) s = (uint16_t)(ns - 1U);
+        if (surf_tot[s] == 0U) n_surfs_used++;
+        surf_tot[s]++;
+        if (c->x < surf_min_x[s]) surf_min_x[s] = c->x;
+        if (c->y < surf_min_y[s]) surf_min_y[s] = c->y;
+        if (max_hits > 0U && c->active_hits >= hot_thresh) {
+            n_hot++;
+            surf_hot[s]++;
+        }
+    }
+
+    // Build open-addressed hash set of Tier-0 (hot) chunk coordinates for 1-ring neighbor lookup
+    uint32_t hcap = 16U;
+    while (hcap < n_hot * 2U + 8U) hcap <<= 1;
+    uint32_t hmask = hcap - 1U;
+    size_t hbytes = (size_t)hcap * sizeof(PgspChunkCoordSlot);
+    PgspChunkCoordSlot *hset = NULL;
+    if (n_hot > 0U) {
+        hset = (PgspChunkCoordSlot *)mmap(NULL, hbytes, PROT_READ | PROT_WRITE,
+                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (hset == MAP_FAILED) hset = NULL;
+        else {
+            for (uint32_t ord = 0; ord < snap; ord++) {
+                uint32_t ri = ord_rec[ord];
+                if (ri == 0xFFFFFFFFU) continue;
+                const PgspChunkRec *c = &pgsp_chunks[ri];
+                if (c->active_hits < hot_thresh) continue;
+                uint32_t h = (uint32_t)pgsp_chunk_coord_hash(c->surf_id, c->x, c->y) & hmask;
+                while (hset[h].used &&
+                       !(hset[h].surf_id == c->surf_id && hset[h].x == c->x && hset[h].y == c->y)) {
+                    h = (h + 1U) & hmask;
+                }
+                hset[h].x = c->x;
+                hset[h].y = c->y;
+                hset[h].surf_id = c->surf_id;
+                hset[h].used = 1U;
+            }
+        }
+    }
+
+    size_t items_bytes = (size_t)rec_cnt * sizeof(PgspChunkSortItem);
+    PgspChunkSortItem *items = (PgspChunkSortItem *)mmap(NULL, items_bytes, PROT_READ | PROT_WRITE,
+                                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (items == MAP_FAILED) {
+        if (hset) munmap(hset, hbytes);
+        munmap(ord_rec, idx_bytes);
+        return 0;
+    }
+
+    uint32_t n_warm = 0U, n_cold = 0U, ii = 0U;
+    for (uint32_t ord = 0; ord < snap; ord++) {
+        uint32_t ri = ord_rec[ord];
+        if (ri == 0xFFFFFFFFU) continue;
+        const PgspChunkRec *c = &pgsp_chunks[ri];
+        uint16_t s = c->surf_id;
+        if (s >= ns) s = (uint16_t)(ns - 1U);
+        uint8_t tier = 2U;
+        if (max_hits > 0U && c->active_hits >= hot_thresh) {
+            tier = 0U;
+        } else if (c->active_hits > 0U) {
+            tier = 1U;
+        } else if (hset) {
+            for (int dy = -1; dy <= 1 && tier == 2U; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dy == 0) continue;
+                    int32_t nx = (int32_t)((uint32_t)c->x + (uint32_t)dx);
+                    int32_t ny = (int32_t)((uint32_t)c->y + (uint32_t)dy);
+                    uint32_t h = (uint32_t)pgsp_chunk_coord_hash(c->surf_id, nx, ny) & hmask;
+                    while (hset[h].used) {
+                        if (hset[h].surf_id == c->surf_id && hset[h].x == nx && hset[h].y == ny) {
+                            tier = 1U;
+                            break;
+                        }
+                        h = (h + 1U) & hmask;
+                    }
+                    if (tier == 1U) break;
+                }
+            }
+        }
+        if (tier == 1U) {
+            n_warm++;
+            surf_warm[s]++;
+        } else if (tier == 2U) {
+            n_cold++;
+        }
+        uint32_t rx = (uint32_t)((int64_t)c->x - (int64_t)surf_min_x[s]);
+        uint32_t ry = (uint32_t)((int64_t)c->y - (int64_t)surf_min_y[s]);
+        items[ii].morton    = pgsp_morton2d_u32(rx, ry);
+        items[ii].ord       = ord;
+        items[ii].surf_rank = s;
+        items[ii].tier      = tier;
+        items[ii].pad       = 0U;
+        ii++;
+    }
+    if (hset) munmap(hset, hbytes);
+
+    // Rank active surfaces by descending (hot, warm, total)
+    uint16_t order[PGSP_CHUNK_MAX_SURFS];
+    uint32_t no = 0U;
+    for (uint32_t s = 0; s < ns; s++) {
+        if (surf_tot[s] > 0U) order[no++] = (uint16_t)s;
+    }
+    for (uint32_t i = 1; i < no; i++) {
+        uint16_t key = order[i];
+        uint32_t j = i;
+        while (j > 0U) {
+            uint16_t prev = order[j - 1U];
+            int better = 0;
+            if (surf_hot[key] != surf_hot[prev]) better = (surf_hot[key] > surf_hot[prev]);
+            else if (surf_warm[key] != surf_warm[prev]) better = (surf_warm[key] > surf_warm[prev]);
+            else if (surf_tot[key] != surf_tot[prev]) better = (surf_tot[key] > surf_tot[prev]);
+            else better = (key < prev);
+            if (!better) break;
+            order[j] = prev;
+            j--;
+        }
+        order[j] = key;
+    }
+    for (uint32_t i = 0; i < no; i++) surf_rank[order[i]] = (uint16_t)i;
+    for (uint32_t i = 0; i < ii; i++) items[i].surf_rank = surf_rank[items[i].surf_rank];
+
+    pgsp_chunk_heapsort(items, ii);
+
+    uint32_t slot = 0U;
+    for (uint32_t i = 0; i < ii; i++) {
+        tmap[items[i].ord] = slot++;
+    }
+    for (uint32_t ord = 0; ord < snap; ord++) {
+        if (ord_rec[ord] == 0xFFFFFFFFU) tmap[ord] = slot++;
+    }
+    munmap(items, items_bytes);
+    munmap(ord_rec, idx_bytes);
+    if (out_hot)   *out_hot   = n_hot;
+    if (out_warm)  *out_warm  = n_warm;
+    if (out_cold)  *out_cold  = n_cold;
+    if (out_rec)   *out_rec   = rec_cnt;
+    if (out_surfs) *out_surfs = n_surfs_used;
     return 1;
 }
 
@@ -1154,6 +1615,7 @@ static void pgsp_write_profile_locked(void) {
 
     uint8_t max_wave = (cfg_pgsp_hops > 0) ? (uint8_t)cfg_pgsp_hops : 1U;
     int write_err = 0;
+    uint32_t wei = 0U;
     if (write_all(fd, &hdr, sizeof(hdr)) != 0) write_err = 1;
     if (!write_err && nent > 0) {
         if (write_all(fd, ents, entries_bytes) != 0) write_err = 1;
@@ -1161,46 +1623,79 @@ static void pgsp_write_profile_locked(void) {
             if (!emit_mask[a]) continue;
             uint32_t rcnt = pgsp_rank_next[a];
             uint32_t snap = pgsp_rec_snap_ord[a];
-            uint16_t hot_thresh = (pgsp_max_hits[a] >= 2U) ? (uint16_t)(pgsp_max_hits[a] >> 1) : 1U;
             size_t tbytes = (size_t)snap * sizeof(uint32_t);
-            size_t rbytes = (size_t)rcnt * sizeof(uint32_t);
             uint32_t *tmap = (uint32_t *)mmap(NULL, tbytes, PROT_READ | PROT_WRITE,
                                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            uint32_t *r2o  = (uint32_t *)mmap(NULL, rbytes, PROT_READ | PROT_WRITE,
-                                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (tmap == MAP_FAILED || r2o == MAP_FAILED) {
+            if (tmap == MAP_FAILED) {
                 write_err = 1;
-            } else {
-                const uint32_t *rm = pgsp_rank_map[a];
-                const uint16_t *hc = pgsp_hit_cnt[a];
-                const uint8_t  *mw = pgsp_min_wave[a];
-                for (uint32_t ord = 0; ord < snap; ord++) {
-                    uint32_t r = rm[ord];
-                    if (r != 0xFFFFFFFFU && r < rcnt) r2o[r] = ord;
-                }
-                uint32_t slot = 0;
-                for (uint8_t w = 0; w <= max_wave; w++) {
-                    for (uint32_t r = 0; r < rcnt; r++) {
-                        uint32_t ord = r2o[r];
-                        if (mw[ord] == w && hc[ord] >= hot_thresh) tmap[ord] = slot++;
-                    }
-                    for (uint32_t r = 0; r < rcnt; r++) {
-                        uint32_t ord = r2o[r];
-                        if (mw[ord] == w && hc[ord] < hot_thresh) tmap[ord] = slot++;
-                    }
-                }
-                for (uint32_t r = 0; r < rcnt; r++) {
-                    uint32_t ord = r2o[r];
-                    if (mw[ord] > max_wave) tmap[ord] = slot++;
-                }
-                for (uint32_t ord = 0; ord < snap; ord++) {
-                    if (rm[ord] == 0xFFFFFFFFU) tmap[ord] = slot++;
+            } else if (pgsp_arena_is_chunk[a]) {
+                uint32_t ch_hot = 0U, ch_warm = 0U, ch_cold = 0U, ch_rec = 0U, ch_surfs = 0U;
+                if (pgsp_build_chunk_tmap(a, snap, tmap, &ch_hot, &ch_warm, &ch_cold, &ch_rec, &ch_surfs)) {
+                    ents[wei].hot_cnt    = ch_hot;
+                    ents[wei].ranked_cnt = ch_hot + ch_warm;
+                    tot_hot    += ch_hot;
+                    tot_ranked += (uint64_t)(ch_hot + ch_warm);
+                    char cmsg[224];
+                    int cn = snprintf(cmsg, sizeof(cmsg),
+                        "[FA PGSP CHUNK] arena=%u slot=%u chunks=%u/%u surfs=%u nodes=%u(0x%x/0x%x) hot=%u warm=%u cold=%u\n",
+                        (unsigned)a, arenas[a].slot_size, ch_rec, snap, ch_surfs,
+                        (unsigned)pgsp_chunk_node_cnt,
+                        (unsigned)pgsp_chunk_node_offs[0],
+                        (unsigned)pgsp_chunk_node_offs[1],
+                        ch_hot, ch_warm, ch_cold);
+                    fa_write_stderr_sn(cmsg, sizeof(cmsg), cn);
+                } else {
+                    for (uint32_t ord = 0; ord < snap; ord++) tmap[ord] = ord;
                 }
                 if (write_all(fd, tmap, tbytes) != 0) write_err = 1;
+            } else {
+                uint16_t hot_thresh = (pgsp_max_hits[a] >= 2U) ? (uint16_t)(pgsp_max_hits[a] >> 1) : 1U;
+                size_t rbytes = (size_t)rcnt * sizeof(uint32_t);
+                uint32_t *r2o  = (uint32_t *)mmap(NULL, rbytes, PROT_READ | PROT_WRITE,
+                                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (r2o == MAP_FAILED) {
+                    write_err = 1;
+                } else {
+                    const uint32_t *rm = pgsp_rank_map[a];
+                    const uint16_t *hc = pgsp_hit_cnt[a];
+                    const uint8_t  *mw = pgsp_min_wave[a];
+                    for (uint32_t ord = 0; ord < snap; ord++) {
+                        uint32_t r = rm[ord];
+                        if (r != 0xFFFFFFFFU && r < rcnt) r2o[r] = ord;
+                    }
+                    uint32_t slot = 0;
+                    for (uint8_t w = 0; w <= max_wave; w++) {
+                        for (uint32_t r = 0; r < rcnt; r++) {
+                            uint32_t ord = r2o[r];
+                            if (mw[ord] == w && hc[ord] >= hot_thresh) tmap[ord] = slot++;
+                        }
+                        for (uint32_t r = 0; r < rcnt; r++) {
+                            uint32_t ord = r2o[r];
+                            if (mw[ord] == w && hc[ord] < hot_thresh) tmap[ord] = slot++;
+                        }
+                    }
+                    for (uint32_t r = 0; r < rcnt; r++) {
+                        uint32_t ord = r2o[r];
+                        if (mw[ord] > max_wave) tmap[ord] = slot++;
+                    }
+                    for (uint32_t ord = 0; ord < snap; ord++) {
+                        if (rm[ord] == 0xFFFFFFFFU) tmap[ord] = slot++;
+                    }
+                    if (write_all(fd, tmap, tbytes) != 0) write_err = 1;
+                    munmap(r2o, rbytes);
+                }
             }
             if (tmap != MAP_FAILED) munmap(tmap, tbytes);
-            if (r2o != MAP_FAILED) munmap(r2o, rbytes);
+            wei++;
         }
+        if (!write_err && lseek(fd, (off_t)sizeof(PgspFileHeader), SEEK_SET) == (off_t)sizeof(PgspFileHeader)) {
+            if (write_all(fd, ents, entries_bytes) != 0) write_err = 1;
+        }
+    }
+    if (pgsp_chunks) {
+        munmap(pgsp_chunks, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec));
+        pgsp_chunks = NULL;
+        pgsp_chunk_cnt = 0U;
     }
     if (ents) munmap(ents, entries_bytes);
     if (close(fd) != 0) write_err = 1;

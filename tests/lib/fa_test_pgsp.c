@@ -754,3 +754,125 @@ int fa_test_pgsp_hardening(void) {
 
     return errs;
 }
+
+static void mock_chunk_ctor(void *self, void *surf, const int32_t *pos, void *a4, void *a5, void *a6) {
+    (void)surf; (void)pos; (void)a4; (void)a5; (void)a6;
+    uint8_t *b = (uint8_t *)self;
+    // Place two adjacent intrusive list nodes at 0x20 and 0x30, plus a decoy at 0x400
+    *(uintptr_t *)(b + 0x20) = (uintptr_t)(b + 0x20);
+    *(uintptr_t *)(b + 0x28) = (uintptr_t)(b + 0x20);
+    *(uintptr_t *)(b + 0x30) = (uintptr_t)(b + 0x30);
+    *(uintptr_t *)(b + 0x38) = (uintptr_t)(b + 0x30);
+    *(uintptr_t *)(b + 0x400) = (uintptr_t)(b + 0x400);
+    *(uintptr_t *)(b + 0x408) = (uintptr_t)(b + 0x400);
+}
+
+FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
+    int errs = 0;
+
+    // 1. Morton Z-order sanity
+    uint64_t m00 = pgsp_morton2d_u32(0, 0);
+    uint64_t m10 = pgsp_morton2d_u32(1, 0);
+    uint64_t m01 = pgsp_morton2d_u32(0, 1);
+    uint64_t m11 = pgsp_morton2d_u32(1, 1);
+    uint64_t m20 = pgsp_morton2d_u32(2, 0);
+    if (!(m00 < m10 && m10 < m01 && m01 < m11 && m11 < m20)) errs++;
+
+    // 2. Test pgsp_build_chunk_tmap: 2 surfaces, hot + 1-ring neighbor + cold
+    PgspChunkRec *saved_chunks = pgsp_chunks;
+    uint32_t saved_cnt = pgsp_chunk_cnt;
+    uint8_t saved_is_chunk = pgsp_arena_is_chunk[0];
+    uint8_t saved_nc = pgsp_chunk_node_cnt;
+    uint8_t saved_ncal = pgsp_chunk_nodes_cal;
+    uint16_t saved_noff0 = pgsp_chunk_node_offs[0];
+    uint16_t saved_noff1 = pgsp_chunk_node_offs[1];
+
+    PgspChunkRec recs[8];
+    memset(recs, 0, sizeof(recs));
+    // Surface 0 (lower hotness): 1 hot, 1 cold
+    recs[0] = (PgspChunkRec){ .ord = 0, .x = 0, .y = 0, .aid = 0, .surf_id = 0, .active_hits = 10 };
+    recs[1] = (PgspChunkRec){ .ord = 1, .x = 20, .y = 20, .aid = 0, .surf_id = 0, .active_hits = 0 };
+    // Surface 1 (higher hotness): 2 hot adjacent, 1 zero-hit 1-ring neighbor, 1 warm, 2 cold
+    recs[2] = (PgspChunkRec){ .ord = 2, .x = 10, .y = 10, .aid = 0, .surf_id = 1, .active_hits = 10 };
+    recs[3] = (PgspChunkRec){ .ord = 3, .x = 11, .y = 10, .aid = 0, .surf_id = 1, .active_hits = 8 };
+    recs[4] = (PgspChunkRec){ .ord = 4, .x = 10, .y = 11, .aid = 0, .surf_id = 1, .active_hits = 0 }; // 1-ring!
+    recs[5] = (PgspChunkRec){ .ord = 5, .x = 50, .y = 50, .aid = 0, .surf_id = 1, .active_hits = 2 }; // warm
+    recs[6] = (PgspChunkRec){ .ord = 6, .x = 100, .y = 100, .aid = 0, .surf_id = 1, .active_hits = 0 }; // cold
+    recs[7] = (PgspChunkRec){ .ord = 7, .x = -5, .y = -5, .aid = 0, .surf_id = 1, .active_hits = 0 }; // cold
+
+    pgsp_chunks = recs;
+    pgsp_chunk_cnt = 8;
+    uint32_t tmap[8];
+    memset(tmap, 0xFF, sizeof(tmap));
+    uint32_t n_hot = 0, n_warm = 0, n_cold = 0, n_rec = 0, n_surfs = 0;
+    if (!pgsp_build_chunk_tmap(0, 8, tmap, &n_hot, &n_warm, &n_cold, &n_rec, &n_surfs)) {
+        errs++;
+    } else {
+        if (n_hot != 3 || n_warm != 2 || n_cold != 3 || n_rec != 8 || n_surfs != 2) errs++;
+        // Bijection check
+        uint32_t seen = 0;
+        for (int i = 0; i < 8; i++) {
+            if (tmap[i] >= 8U || (seen & (1U << tmap[i]))) errs++;
+            seen |= (1U << tmap[i]);
+        }
+        // Surface 1 (2 hot) must precede Surface 0 (1 hot) in Tier 0
+        if (!(tmap[2] < tmap[3] && tmap[3] < tmap[0])) errs++;
+        // Tier 0 (0,2,3) < Tier 1 (4,5) < Tier 2 (1,6,7)
+        if (!(tmap[0] < tmap[4] && tmap[0] < tmap[5])) errs++;
+        if (!(tmap[4] < tmap[1] && tmap[5] < tmap[1])) errs++;
+        if (!(tmap[4] < tmap[6] && tmap[4] < tmap[7])) errs++;
+    }
+
+    // 3. Test hook_chunk_ctor self-pointer node calibration
+    void *saved_orig = orig_chunk_ctor;
+    uint32_t **saved_sord = pgsp_slab_ord;
+    int saved_rec = pgsp_rec_active;
+    int saved_snap = pgsp_snapped;
+    uint32_t saved_scnt = pgsp_chunk_surf_cnt;
+
+    size_t ot_bytes = (size_t)MAX_PAGES * sizeof(uint32_t *);
+    uint32_t **ord_tab = (uint32_t **)mmap(NULL, ot_bytes, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    PgspOrdHdr *hdrs[8];
+    int nhdrs = 0;
+    uint16_t a_chk = pgsp_test_make_arena(2048, 0x777000ULL);
+    void *obj = arena_alloc(a_chk, 2048, 1);
+    if (ord_tab != MAP_FAILED && obj) {
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, obj, 0);
+        pgsp_slab_ord = ord_tab;
+        orig_chunk_ctor = (void *)&mock_chunk_ctor;
+        pgsp_chunks = recs;
+        pgsp_chunk_cnt = 0;
+        pgsp_chunk_node_cnt = 0;
+        pgsp_chunk_nodes_cal = 0;
+        pgsp_chunk_node_offs[0] = 0;
+        pgsp_chunk_node_offs[1] = 0;
+        pgsp_chunk_surf_cnt = 0;
+        pgsp_rec_active = 1;
+        pgsp_snapped = 0;
+        int32_t pos[2] = { 3, -7 };
+        int dummy_surf = 0;
+        hook_chunk_ctor(obj, &dummy_surf, pos, NULL, NULL, NULL);
+        if (pgsp_chunk_node_cnt != 2 || pgsp_chunk_node_offs[0] != 0x20 || pgsp_chunk_node_offs[1] != 0x30) errs++;
+        if (pgsp_chunk_cnt != 1 || recs[0].x != 3 || recs[0].y != -7 || recs[0].aid != a_chk) errs++;
+        dispatch_free(obj);
+        for (int i = 0; i < nhdrs; i++) munmap(hdrs[i], hdrs[i]->map_bytes);
+        munmap(ord_tab, ot_bytes);
+    } else {
+        errs++;
+    }
+
+    orig_chunk_ctor = saved_orig;
+    pgsp_slab_ord = saved_sord;
+    pgsp_rec_active = saved_rec;
+    pgsp_snapped = saved_snap;
+    pgsp_chunk_surf_cnt = saved_scnt;
+    pgsp_chunks = saved_chunks;
+    pgsp_chunk_cnt = saved_cnt;
+    pgsp_arena_is_chunk[0] = saved_is_chunk;
+    pgsp_chunk_node_cnt = saved_nc;
+    pgsp_chunk_nodes_cal = saved_ncal;
+    pgsp_chunk_node_offs[0] = saved_noff0;
+    pgsp_chunk_node_offs[1] = saved_noff1;
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

@@ -117,6 +117,12 @@ typedef struct {
 } FaFfmInfo;
 
 typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    int       valid;
+} FaChunkInfo;
+
+typedef struct {
     uint16_t off;
     uint16_t sub_off;
     uint16_t sub2_off;
@@ -145,12 +151,13 @@ typedef struct {
     int       valid;
 } FaTickInfo;
 
-static FaEolInfo  fa_eol;
-static FaCbmInfo  fa_cbm;
-static FaTlmInfo  fa_tlm;
-static FaEnmInfo  fa_enm;
-static FaFfmInfo  fa_ffm;
-static FaTickInfo fa_tick;
+static FaEolInfo   fa_eol;
+static FaCbmInfo   fa_cbm;
+static FaTlmInfo   fa_tlm;
+static FaEnmInfo   fa_enm;
+static FaFfmInfo   fa_ffm;
+static FaChunkInfo fa_chunk;
+static FaTickInfo  fa_tick;
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
@@ -401,6 +408,7 @@ static int             cfg_pgsp_end       = 1050;
 static int             cfg_pgsp_stride    = 10;
 static int             cfg_pgsp_children  = 1;
 static int             cfg_pgsp_ext       = 0;     // 0=EOL+CBM+TLM only, 1=+ENM+FFM Wave-0 recording
+static int             cfg_pgsp_chunk     = 0;     // 0=off, 1=2D spatial Morton Chunk packing
 static int             cfg_pgsp_cold_tier = 0;
 static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 1..6=generic BFS N-hop scanner
 static int             cfg_pgsp_hub_cap   = 32;    // max per-sample fan-in before skipping BFS expansion

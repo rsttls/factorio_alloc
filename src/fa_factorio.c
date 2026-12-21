@@ -1668,6 +1668,8 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_enm_11 = NULL;
     const SymEntry *s_ffm = NULL;
     const SymEntry *s_tick = NULL;
+    const SymEntry *s_chunk_c2 = NULL;
+    const SymEntry *s_chunk_c1 = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
 
@@ -1703,6 +1705,14 @@ static void fa_factorio_discover(void) {
             s_ffm = &sym_table[i];
         } else if (!s_tick && strcmp(name, "_ZN8Scenario10updateStepEv") == 0) {
             s_tick = &sym_table[i];
+        } else if (!s_chunk_c2 &&
+                   strncmp(name, "_ZN5ChunkC2ER7SurfaceRK13ChunkPosition", 38) == 0 &&
+                   !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
+            s_chunk_c2 = &sym_table[i];
+        } else if (!s_chunk_c1 &&
+                   strncmp(name, "_ZN5ChunkC1ER7SurfaceRK13ChunkPosition", 38) == 0 &&
+                   !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
+            s_chunk_c1 = &sym_table[i];
         }
     }
 
@@ -1786,6 +1796,17 @@ static void fa_factorio_discover(void) {
         fa_tick.func_len = flen;
         fa_tick.valid    = (flen >= 14U) ? 1 : 0;
     }
+
+    const SymEntry *s_chunk = s_chunk_c2 ? s_chunk_c2 : s_chunk_c1;
+    if (s_chunk) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_chunk->start;
+        size_t flen = (size_t)(s_chunk->end - s_chunk->start);
+        if (flen >= 32U && fa_decode_prologue_len((const uint8_t *)addr, flen) >= 14U) {
+            fa_chunk.addr     = addr;
+            fa_chunk.func_len = flen;
+            fa_chunk.valid    = 1;
+        }
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
@@ -1868,12 +1889,14 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if ((size_t)pos < cap) {
         if (fa_ffm.valid) {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d%s\n",
+                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d | chunk:%s%s\n",
                             fa_ffm.flag_off, fa_ffm.begin_off, fa_ffm.end_off,
                             fa_ffm.seg_ptr_off, fa_ffm.pre_claimed,
+                            fa_chunk.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         } else {
-            pos += snprintf(buf + pos, cap - (size_t)pos, "ffm:off%s\n",
+            pos += snprintf(buf + pos, cap - (size_t)pos,
+                            "ffm:off | chunk:%s%s\n", fa_chunk.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         }
     }

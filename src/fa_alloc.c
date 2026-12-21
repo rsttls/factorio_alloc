@@ -66,6 +66,7 @@ static void ensure_init(void) {
         cfg_pgsp_ext       = env_flag("FA_PGSP_EXT",       0);
         cfg_pgsp_cold_tier = env_flag("FA_PGSP_COLD_TIER", 0);
         cfg_pgsp_hops      = env_flag("FA_PGSP_HOPS",      0);
+        cfg_pgsp_chunk     = env_flag("FA_PGSP_CHUNK",     0);
         cfg_pgsp_hub_cap   = env_flag("FA_PGSP_HUB_CAP",   32);
         cfg_pgsp_inner_max = env_flag("FA_PGSP_INNER_MAX", 0);
         cfg_pgsp_scan_max  = env_flag("FA_PGSP_SCAN_MAX",  4096);
@@ -522,7 +523,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgcold=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -541,7 +542,7 @@ static void on_exit_stats(void) {
         cfg_tl_opt, cfg_tl_batch, tl_detour_active,
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_scout_threads,
         cfg_pin_threads, fa_pin_is_enabled(), fa_pin_main_cpu(),
-        cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_cold_tier,
+        cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_chunk, cfg_pgsp_cold_tier,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 

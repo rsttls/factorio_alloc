@@ -146,6 +146,7 @@ FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
 FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
 FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
 FA_TEST_HOOK int    fa_test_pgsp_hardening(void);
+FA_TEST_HOOK int    fa_test_pgsp_chunk_morton(void);
 FA_TEST_HOOK int    fa_test_scout_walk_eol_full(void);
 FA_TEST_HOOK int    fa_test_scout_pacing_and_ema(void);
 FA_TEST_HOOK int    fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started);
