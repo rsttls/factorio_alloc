@@ -4,19 +4,21 @@
 // Works across Factorio 2.0.x, 2.1.x, and future versions with matching shape.
 // ============================================================================
 
+typedef void (*cb_update_fn)(void *, uint64_t, void *);
+typedef void (*cb_finish_fn)(void *, size_t);
+
 typedef struct {
-    uintptr_t vt;
-    int32_t   delta;
-    uint32_t  is_goocb;
+    uintptr_t    vt;
+    int32_t      delta;
+    uint32_t     is_goocb;
+    cb_update_fn real_fn;
 } CbVtEntry;
 
 #define CB_VT_CACHE_SIZE 128U
 static __thread CbVtEntry cb_vt_cache[CB_VT_CACHE_SIZE] __attribute__((aligned(64)));
 
-typedef void (*cb_update_fn)(void *, uint64_t, void *);
-typedef void (*cb_finish_fn)(void *, size_t);
-
-static inline int32_t cb_decode_thunk_delta(const uint8_t *fn) {
+static inline int32_t cb_decode_thunk(const uint8_t *fn, uintptr_t *out_target) {
+    if (out_target) *out_target = 0;
     if (!fn) return 0;
     int32_t delta = 0;
     const uint8_t *p = fn;
@@ -51,45 +53,72 @@ static inline int32_t cb_decode_thunk_delta(const uint8_t *fn) {
     if (has_fp && (p[0] == 0x5d || p[0] == 0xc9)) {
         p++;
     }
-    if (!(p[0] == 0xe9 || p[0] == 0xeb || (p[0] == 0xff && (p[1] & 0x38) == 0x20))) {
+    if (p[0] == 0xe9) {
+        if (out_target) {
+            int32_t rel = 0;
+            memcpy(&rel, p + 1, 4);
+            *out_target = (uintptr_t)(p + 5 + (intptr_t)rel);
+        }
+    } else if (p[0] == 0xeb) {
+        if (out_target) {
+            int8_t rel = (int8_t)p[1];
+            *out_target = (uintptr_t)(p + 2 + (intptr_t)rel);
+        }
+    } else if (p[0] == 0xff && (p[1] & 0x38) == 0x20) {
+        if (out_target) *out_target = 0;
+    } else {
+        if (out_target) *out_target = 0;
         return 0;
     }
     return delta;
 }
 
+static inline int32_t cb_decode_thunk_delta(const uint8_t *fn) {
+    return cb_decode_thunk(fn, NULL);
+}
+
 static inline void cb_lookup_vt(CbVtEntry *vt_cache, uintptr_t vt,
-                                int32_t *out_delta, uint32_t *out_goocb) {
+                                int32_t *out_delta, uint32_t *out_goocb,
+                                cb_update_fn *out_fn) {
     if (__builtin_expect(vt == 0, 0)) {
         *out_delta = 0;
         *out_goocb = 0;
+        if (out_fn) *out_fn = NULL;
         return;
     }
     uint32_t slot = (uint32_t)(hash64((uint64_t)vt) & (CB_VT_CACHE_SIZE - 1U));
     if (__builtin_expect(vt != 0 && vt_cache[slot].vt == vt, 1)) {
         *out_delta = vt_cache[slot].delta;
         *out_goocb = vt_cache[slot].is_goocb;
+        if (out_fn) *out_fn = vt_cache[slot].real_fn;
         return;
     }
     const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[fa_cbm.vt_idx];
-    int32_t delta = cb_decode_thunk_delta(fn);
+    uintptr_t target = 0;
+    int32_t delta = cb_decode_thunk(fn, &target);
     uint32_t is_goocb = (fa_cbm.goocb_valid && delta == fa_cbm.goocb_delta) ? 1U : 0U;
+    cb_update_fn real_fn = (delta == 0) ? (cb_update_fn)fn : (target ? (cb_update_fn)target : NULL);
     vt_cache[slot].vt       = vt;
     vt_cache[slot].delta    = delta;
     vt_cache[slot].is_goocb = is_goocb;
+    vt_cache[slot].real_fn  = real_fn;
     *out_delta = delta;
     *out_goocb = is_goocb;
+    if (out_fn) *out_fn = real_fn;
 }
 
 static inline void cb_stage1(CbVtEntry *vt_cache, void *const *begin, size_t start, size_t idx,
-                             uint8_t **bases, uint8_t *flags, int is_nta) {
+                             uint8_t **bases, uint8_t *flags, cb_update_fn *fns, int is_nta) {
     uint8_t *p1 = (uint8_t *)begin[start + idx];
     uintptr_t vt1 = *(const uintptr_t *)p1;
     int32_t delta = 0;
     uint32_t is_goocb = 0;
-    cb_lookup_vt(vt_cache, vt1, &delta, &is_goocb);
+    cb_update_fn real_fn = NULL;
+    cb_lookup_vt(vt_cache, vt1, &delta, &is_goocb, &real_fn);
     uint8_t *b = p1 + delta;
     bases[idx] = b;
     flags[idx] = (uint8_t)is_goocb;
+    fns[idx]   = real_fn;
     if (is_nta) {
         if (is_goocb) {
             __builtin_prefetch(b + 0x00, 0, 0);
@@ -153,9 +182,10 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
 
-    uint8_t *bases[128];
-    uint8_t  flags[128];
-    CbVtEntry *vt_cache = cb_vt_cache;
+    uint8_t     *bases[128];
+    uint8_t      flags[128];
+    cb_update_fn fns[128];
+    CbVtEntry   *vt_cache = cb_vt_cache;
 
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
@@ -181,11 +211,11 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
             size_t p1 = d2 - d3;
             for (size_t j = 0; j < p1; j++) {
                 __builtin_prefetch(begin[start + j + p0], 0, 3);
-                cb_stage1(vt_cache, begin, start, j, bases, flags, is_nta);
+                cb_stage1(vt_cache, begin, start, j, bases, flags, fns, is_nta);
             }
             for (size_t j = 0; j < d3; j++) {
                 __builtin_prefetch(begin[start + j + (d1 - d3)], 0, 3);
-                cb_stage1(vt_cache, begin, start, j + p1, bases, flags, is_nta);
+                cb_stage1(vt_cache, begin, start, j + p1, bases, flags, fns, is_nta);
                 cb_stage2(j, bases, flags);
             }
 
@@ -193,29 +223,44 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
             if (is_nta) {
                 for (size_t k = 0; k < steady_end; k++) {
                     __builtin_prefetch(begin[start + k + d1], 0, 3);
-                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, 1);
+                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, 1);
                     cb_stage2(k + d3, bases, flags);
-                    void *p = begin[start + k];
-                    const uintptr_t *vt = *(const uintptr_t *const *)p;
-                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                    cb_update_fn rfn = fns[k];
+                    if (__builtin_expect(rfn != NULL, 1)) {
+                        rfn(bases[k], map_tick, mt_out);
+                    } else {
+                        void *p = begin[start + k];
+                        const uintptr_t *vt = *(const uintptr_t *const *)p;
+                        ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                    }
                 }
             } else {
                 for (size_t k = 0; k < steady_end; k++) {
                     __builtin_prefetch(begin[start + k + d1], 0, 3);
-                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, 0);
+                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, 0);
                     cb_stage2(k + d3, bases, flags);
-                    void *p = begin[start + k];
-                    const uintptr_t *vt = *(const uintptr_t *const *)p;
-                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                    cb_update_fn rfn = fns[k];
+                    if (__builtin_expect(rfn != NULL, 1)) {
+                        rfn(bases[k], map_tick, mt_out);
+                    } else {
+                        void *p = begin[start + k];
+                        const uintptr_t *vt = *(const uintptr_t *const *)p;
+                        ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                    }
                 }
             }
 
             for (size_t k = steady_end; k < len; k++) {
-                if (k + d2 < len) cb_stage1(vt_cache, begin, start, k + d2, bases, flags, is_nta);
+                if (k + d2 < len) cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, is_nta);
                 if (k + d3 < len) cb_stage2(k + d3, bases, flags);
-                void *p = begin[start + k];
-                const uintptr_t *vt = *(const uintptr_t *const *)p;
-                ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                cb_update_fn rfn = fns[k];
+                if (__builtin_expect(rfn != NULL, 1)) {
+                    rfn(bases[k], map_tick, mt_out);
+                } else {
+                    void *p = begin[start + k];
+                    const uintptr_t *vt = *(const uintptr_t *const *)p;
+                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
+                }
             }
         }
         finish_fn(mt_out, start);

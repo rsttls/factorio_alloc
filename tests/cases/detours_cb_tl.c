@@ -31,6 +31,18 @@ static void test_cb_thunks_and_collisions(void) {
     CHECK(fa_test_cb_decode_thunk(fp_thunk) == -64, "cb thunk frame pointer pop rbp");
     CHECK(fa_test_cb_decode_thunk(fp_leave) == -64, "cb thunk frame pointer leave");
 
+    // Target resolution for jmp rel32 (0xe9), jmp rel8 (0xeb), and indirect (0xff 0x25)
+    uintptr_t tgt = 0;
+    const uint8_t ok_rel32_tgt[] = { 0x48, 0x81, 0xc7, 0x00, 0xfe, 0xff, 0xff, 0xe9, 0x20, 0x00, 0x00, 0x00 };
+    CHECK(fa_test_cb_decode_thunk_target(ok_rel32_tgt, &tgt) == -512 &&
+          tgt == (uintptr_t)ok_rel32_tgt + 12U + 0x20U, "cb thunk rel32 target");
+    const uint8_t ok_rel8_tgt[] = { 0x48, 0x83, 0xef, 0x40, 0xeb, 0x0c };
+    CHECK(fa_test_cb_decode_thunk_target(ok_rel8_tgt, &tgt) == -64 &&
+          tgt == (uintptr_t)ok_rel8_tgt + 6U + 0x0cU, "cb thunk rel8 target");
+    tgt = 0x1234;
+    CHECK(fa_test_cb_decode_thunk_target(ok_sub32, &tgt) == -528 && tgt == 0,
+          "cb thunk indirect ff25 target is NULL");
+
     // Forced exact hash slot collision across 8 worker threads
     CHECK(fa_test_cb_vt_collision_stress() == 0, "cb_lookup_vt exact hash collision stress");
 

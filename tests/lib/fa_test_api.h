@@ -69,6 +69,7 @@ FA_TEST_HOOK int    fa_test_calibrate_ptr_array(void *const *ptrs, size_t count,
 FA_TEST_HOOK int    fa_test_install_trampoline(uintptr_t target, size_t func_len, void *hook, void **out_orig);
 FA_TEST_HOOK int    fa_test_install_detour(uintptr_t target, size_t func_len, void *hook);
 FA_TEST_HOOK int32_t fa_test_cb_decode_thunk(const uint8_t *fn);
+FA_TEST_HOOK int32_t fa_test_cb_decode_thunk_target(const uint8_t *fn, uintptr_t *out_target);
 FA_TEST_HOOK int    fa_test_cb_vt_stress(void);
 FA_TEST_HOOK int    fa_test_scout_lifecycle(void);
 FA_TEST_HOOK size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot);

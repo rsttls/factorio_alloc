@@ -4,6 +4,7 @@ typedef struct {
     uintptr_t *vt;
     int32_t    delta;
     uint32_t   is_goocb;
+    uintptr_t  real_fn;
 } CbCollTarget;
 
 typedef struct {
@@ -20,14 +21,20 @@ static void *cb_coll_worker(void *arg) {
         for (int i = 0; i < ca->n_targets; i++) {
             int32_t d = 0;
             uint32_t g = 0;
-            cb_lookup_vt(cb_vt_cache, (uintptr_t)ca->targets[i].vt, &d, &g);
-            if (d != ca->targets[i].delta || g != ca->targets[i].is_goocb) {
+            cb_update_fn rfn = (cb_update_fn)(uintptr_t)0xdead;
+            cb_lookup_vt(cb_vt_cache, (uintptr_t)ca->targets[i].vt, &d, &g, &rfn);
+            if (d != ca->targets[i].delta || g != ca->targets[i].is_goocb ||
+                (uintptr_t)rfn != ca->targets[i].real_fn) {
                 ca->errs++;
                 return NULL;
             }
         }
     }
     return NULL;
+}
+
+int32_t fa_test_cb_decode_thunk_target(const uint8_t *fn, uintptr_t *out_target) {
+    return cb_decode_thunk(fn, out_target);
 }
 
 int fa_test_cb_vt_collision_stress(void) {
@@ -37,8 +44,8 @@ int fa_test_cb_vt_collision_stress(void) {
     fa_cbm.goocb_valid = 1;
     fa_cbm.goocb_delta = -512;
 
-    static const uint8_t th_goocb[] = { 0x48, 0x81, 0xc7, 0x00, 0xfe, 0xff, 0xff, 0xe9, 0,0,0,0 };
-    static const uint8_t th_other[] = { 0x48, 0x83, 0xef, 0x40, 0xeb, 0x00 };
+    static const uint8_t th_goocb[] = { 0x48, 0x81, 0xc7, 0x00, 0xfe, 0xff, 0xff, 0xe9, 0x10, 0x00, 0x00, 0x00 };
+    static const uint8_t th_other[] = { 0x48, 0x83, 0xef, 0x40, 0xeb, 0x08 };
 
     // Allocate vtable array large enough to guarantee a hash64 & 127 collision
     uintptr_t (*vts)[4] = (uintptr_t (*)[4])calloc(512, sizeof(*vts));
@@ -65,8 +72,8 @@ int fa_test_cb_vt_collision_stress(void) {
     vts[idx_a][1] = (uintptr_t)th_goocb;
     vts[idx_b][1] = (uintptr_t)th_other;
     CbCollTarget targets[2] = {
-        { &vts[idx_a][0], -512, 1U },
-        { &vts[idx_b][0],  -64, 0U },
+        { &vts[idx_a][0], -512, 1U, (uintptr_t)th_goocb + 12U + 0x10U },
+        { &vts[idx_b][0],  -64, 0U, (uintptr_t)th_other + 6U + 0x08U },
     };
 
     pthread_t th[8];
@@ -93,9 +100,10 @@ int fa_test_cb_lookup_null_vt(void) {
     ensure_init();
     int32_t d = 99;
     uint32_t g = 99;
+    cb_update_fn rfn = (cb_update_fn)(uintptr_t)0xdead;
     memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
-    cb_lookup_vt(cb_vt_cache, 0, &d, &g);
-    return (d == 0 && g == 0) ? 0 : -1;
+    cb_lookup_vt(cb_vt_cache, 0, &d, &g, &rfn);
+    return (d == 0 && g == 0 && rfn == NULL) ? 0 : -1;
 }
 
 // Synthetic CB detour runtime harness
@@ -198,15 +206,20 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (tpage == MAP_FAILED) return -2;
 
-    // Thunk 0 add neg 528 to rdi + ff 25 00000000 + abs64 cb_test_goocb_upd
+    // Thunk 0: add neg 528 to rdi + eb <rel8> -> stub at tpage+32 (exercises direct real_fn bypass)
     uint8_t *th0 = tpage;
     int32_t d0 = -(int32_t)offsetof(TestCbObj, sub_vt);
     th0[0] = 0x48; th0[1] = 0x81; th0[2] = 0xc7;
     memcpy(th0 + 3, &d0, 4);
-    th0[7] = 0xff; th0[8] = 0x25;
-    memset(th0 + 9, 0, 4);
+    th0[7] = 0xeb;
+    th0[8] = (uint8_t)(32 - 9); // jump to tpage + 32
+
+    // Stub at tpage + 32: ff 25 00000000 + abs64 cb_test_goocb_upd
+    uint8_t *stub0 = tpage + 32;
+    stub0[0] = 0xff; stub0[1] = 0x25;
+    memset(stub0 + 2, 0, 4);
     uintptr_t fn0 = (uintptr_t)&cb_test_goocb_upd;
-    memcpy(th0 + 13, &fn0, 8);
+    memcpy(stub0 + 6, &fn0, 8);
 
     // Thunk 1 sub 64 from rdi + ff 25 00000000 + abs64 cb_test_sub64_upd
     uint8_t *th1 = tpage + 64;

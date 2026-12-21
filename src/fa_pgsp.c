@@ -866,7 +866,7 @@ static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
                         uintptr_t vt = *(const uintptr_t *)obj;
                         int32_t delta = 0;
                         uint32_t is_goocb = 0;
-                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb);
+                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb, NULL);
                         if (!is_goocb) continue;
                         const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
                         if (!ptr_in_pool(cb, pbase, psz)) continue;
@@ -947,7 +947,7 @@ static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
                         uintptr_t vt = *(const uintptr_t *)obj;
                         int32_t delta = 0;
                         uint32_t is_goocb = 0;
-                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb);
+                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb, NULL);
                         if (is_goocb) {
                             const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
                             size_t cb_need = (size_t)(fa_cbm.goocb_red_off > fa_cbm.goocb_grn_off ? fa_cbm.goocb_red_off : fa_cbm.goocb_grn_off) + 8ULL;
