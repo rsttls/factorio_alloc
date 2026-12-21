@@ -60,6 +60,7 @@ static uint8_t       pgsp_chunk_nodes_cal;
 static uint16_t      pgsp_chunk_last_poll_sid;
 
 static FaListPlan          pgsp_eol_plans[FA_MAX_EOL_LISTS];
+static uint32_t            pgsp_eol_plan_cnt[FA_MAX_EOL_LISTS];
 static FaListPlan          pgsp_tlm_plan;
 static FaListPlan          pgsp_esg_plan;
 static FaListPlan          pgsp_ffm_plan;
@@ -740,6 +741,41 @@ static void pgsp_poll_chunks_locked(uint16_t sid) {
     }
 }
 
+static inline void pgsp_merge_list_plan(FaListPlan *dst, const FaListPlan *cand) {
+    if (!dst || !cand || !cand->uniform) return;
+    if (!dst->uniform || dst->state == 0U || dst->n_children == 0U) {
+        *dst = *cand;
+        return;
+    }
+    if (dst->node_off != cand->node_off) {
+        if (cand->n_children > dst->n_children) *dst = *cand;
+        return;
+    }
+    for (uint8_t ci = 0; ci < cand->n_children && dst->n_children < FA_MAX_CHILDREN; ci++) {
+        int found = 0;
+        for (uint8_t di = 0; di < dst->n_children; di++) {
+            if (dst->ch[di].off == cand->ch[ci].off) {
+                if (!dst->ch[di].has_sub && cand->ch[ci].has_sub) {
+                    dst->ch[di].has_sub = cand->ch[ci].has_sub;
+                    dst->ch[di].sub_off = cand->ch[ci].sub_off;
+                    dst->ch[di].sub_lines = cand->ch[ci].sub_lines;
+                }
+                if (!dst->ch[di].has_sub2 && cand->ch[ci].has_sub2) {
+                    dst->ch[di].has_sub2 = cand->ch[ci].has_sub2;
+                    dst->ch[di].sub2_off = cand->ch[ci].sub2_off;
+                    dst->ch[di].sub2_lines = cand->ch[ci].sub2_lines;
+                }
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            dst->ch[dst->n_children++] = cand->ch[ci];
+        }
+    }
+    if (cand->body_bytes > dst->body_bytes) dst->body_bytes = cand->body_bytes;
+}
+
 static void pgsp_record_eol_common(void *arr) {
     if (!pgsp_has_tick_hook && pgsp_eol_tick_advance(arr)) {
         uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
@@ -784,12 +820,18 @@ static void pgsp_record_eol_common(void *arr) {
         for (size_t k = 0; k < list_count; k++) {
             uint8_t *sent = (uint8_t *)arr + k * stride;
             void *node = *(void *const *)sent;
-            if (do_ch && node && node != sent &&
-                (pgsp_eol_plans[k].state == 0U ||
-                 (pgsp_eol_plans[k].n_children == 0U && pgsp_eol_plans[k].runs_seen < 8U)) &&
+            uint32_t cur_cnt = *(const uint32_t *)(sent + fa_eol.count_off);
+            int want_cal = (pgsp_eol_plans[k].state == 0U ||
+                            (pgsp_eol_plans[k].n_children == 0U && pgsp_eol_plans[k].runs_seen < 8U) ||
+                            (cur_cnt >= 64U && cur_cnt > pgsp_eol_plan_cnt[k] * 4U));
+            if (do_ch && node && node != sent && want_cal &&
                 ptr_in_pool(node, pbase, hw_bytes)) {
                 uint8_t prev_runs = pgsp_eol_plans[k].runs_seen;
-                (void)fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &pgsp_eol_plans[k]);
+                FaListPlan tmp_pl;
+                if (fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &tmp_pl)) {
+                    pgsp_merge_list_plan(&pgsp_eol_plans[k], &tmp_pl);
+                    if (cur_cnt > pgsp_eol_plan_cnt[k]) pgsp_eol_plan_cnt[k] = cur_cnt;
+                }
                 pgsp_eol_plans[k].runs_seen = (prev_runs < 255U) ? (uint8_t)(prev_runs + 1U) : 255U;
             }
             size_t steps = 0;

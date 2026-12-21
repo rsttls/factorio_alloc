@@ -930,5 +930,19 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
     pgsp_zone1_start_page = sz1;
     pgsp_zone2_start_page = sz2;
 
+    // 3. Multi-surface plan merge preserves existing children and adds newly discovered offsets
+    FaListPlan p_small, p_large;
+    memset(&p_small, 0, sizeof(p_small));
+    memset(&p_large, 0, sizeof(p_large));
+    p_small.uniform = 1; p_small.state = 1; p_small.node_off = 0x20; p_small.body_bytes = 256;
+    p_small.n_children = 1; p_small.ch[0].off = 0x40; p_small.ch[0].lines = 2;
+    p_large.uniform = 1; p_large.state = 1; p_large.node_off = 0x20; p_large.body_bytes = 320;
+    p_large.n_children = 2;
+    p_large.ch[0].off = 0x40; p_large.ch[0].lines = 2; p_large.ch[0].has_sub = 1; p_large.ch[0].sub_off = 0x10;
+    p_large.ch[1].off = 0x88; p_large.ch[1].lines = 1;
+    pgsp_merge_list_plan(&p_small, &p_large);
+    if (p_small.n_children != 2 || p_small.body_bytes != 320 ||
+        p_small.ch[0].has_sub != 1 || p_small.ch[1].off != 0x88) errs++;
+
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }

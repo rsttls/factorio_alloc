@@ -300,6 +300,11 @@ static void ensure_init(void) {
             }
             if (cfg_pgsp_cold_tier > 0 && pgsp_cold_start_page > 0U) {
                 pgsp_zone2_start_page = pgsp_cold_start_page;
+            } else if (cfg_pgsp_hot_slice == 1 && pgsp_zone1_start_page > 0U) {
+                // Gap-free 2-zone hot-first packing: hot PGSP slabs pack densely in [0..zone1)
+                // and all remaining slabs (Zone 1 unprofiled + cold PGSP) start contiguously
+                // immediately at zone1 with zero virtual gap and zero extra 1 GiB slices.
+                pgsp_zone2_start_page = pgsp_zone1_start_page;
             } else if (tot_cold_p > 0ULL && pgsp_zone1_start_page > 0U) {
                 if (cfg_pool_gb > 0) {
                     uint32_t huge_p = (uint32_t)cfg_pool_gb << 14;
