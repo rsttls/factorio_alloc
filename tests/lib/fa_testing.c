@@ -176,6 +176,11 @@ static int test_check_heap(int allow_fork_leaks) {
     for (uint32_t p = 0; p < pool_total_pages;) {
         PageMeta *pm = &page_metas[p];
         uint8_t kind = pm->kind;
+        int bm_live = (int)((page_live_bm[p >> 6] >> (p & 63U)) & 1ULL);
+        int kind_live = (kind >= KIND_SLAB_HEAD && kind <= KIND_LARGE_TAIL);
+        if (bm_live != kind_live) {
+            test_report("[fa-check] page %u: page_live_bm %d != kind %u\n", p, bm_live, kind);
+        }
         if (test_page_quarantined(p)) {
             if (kind != KIND_FREE || test_page_bm_free(p)) {
                 test_report("[fa-check] page %u: quarantined but kind %u bitmap free %d\n",

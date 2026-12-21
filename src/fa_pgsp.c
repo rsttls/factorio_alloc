@@ -1880,6 +1880,7 @@ static uint32_t pgsp_replay_mint(Arena *a, uint16_t aid, PgspReplay *rs, uint32_
         __atomic_store_n(&page_metas[pidx + k].kind, KIND_SLAB_TAIL, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pm->kind, KIND_SLAB_HEAD, __ATOMIC_RELEASE);
+    page_live_bm_set_range(pidx, spages);
 
     uint32_t mask = (1U << (32U - rs->map_shift)) - 1U;
     uint32_t h = pgsp_map_hash(rs, pidx);
@@ -1900,6 +1901,7 @@ static int pgsp_replay_release(Arena *a, PgspReplay *rs, uint32_t head) {
     rs->slab_pidx[si] = PGSP_NO_SLAB;
     uint32_t spg = page_metas[head].slab_pages;
     a->live_pages -= spg;
+    page_live_bm_clear_range(head, spg);
     for (uint32_t k = 0; k < spg; k++) {
         __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -1927,6 +1929,7 @@ static void pgsp_replay_finish(Arena *a, uint16_t aid) {
             if (a->avail_len > 0U || can_recycle_last) {
                 uint32_t spg = hpm->slab_pages;
                 a->live_pages -= spg;
+                page_live_bm_clear_range(hp, spg);
                 for (uint32_t k = 0; k < spg; k++) {
                     __atomic_store_n(&page_metas[hp + k].kind, KIND_FREE, __ATOMIC_RELEASE);
                 }

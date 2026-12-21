@@ -282,6 +282,9 @@ static int            exe_x_count;
 // Global free 64 KiB page bitmap (bit 1 = free, bit 0 = allocated)
 static uint64_t       page_bm_l2[PAGE_BM_WORDS];
 static uint64_t       page_bm_l1[PAGE_BM_L1_WORDS];
+// Compact committed-live 64 KiB page bitmap (bit 1 = KIND_SLAB_HEAD..KIND_LARGE_TAIL)
+// 32 KiB per 16 GiB (256x smaller than page_metas) for low-footprint safe-mem checks.
+static uint64_t       page_live_bm[PAGE_BM_WORDS];
 static uint32_t       large_color_seq;
 
 // Metadata bump pool + size-segregated free lists (64 B .. 64 KiB)
@@ -614,6 +617,39 @@ static inline int ptr_in_pool(const void *p, uintptr_t pbase, size_t psz) {
     return p && ((uintptr_t)p - pbase) < psz;
 }
 
+static inline void page_live_bm_set_range(uint32_t p, uint32_t npages) {
+    uint32_t end = p + npages;
+    while (p < end) {
+        uint32_t w = p >> 6;
+        uint32_t b = p & 63U;
+        uint32_t take = 64U - b;
+        if (take > end - p) take = end - p;
+        uint64_t mask = (take == 64U) ? ~0ULL : (((1ULL << take) - 1ULL) << b);
+        __atomic_fetch_or(&page_live_bm[w], mask, __ATOMIC_RELEASE);
+        p += take;
+    }
+}
+
+static inline void page_live_bm_clear_range(uint32_t p, uint32_t npages) {
+    uint32_t end = p + npages;
+    while (p < end) {
+        uint32_t w = p >> 6;
+        uint32_t b = p & 63U;
+        uint32_t take = 64U - b;
+        if (take > end - p) take = end - p;
+        uint64_t mask = (take == 64U) ? ~0ULL : (((1ULL << take) - 1ULL) << b);
+        __atomic_fetch_and(&page_live_bm[w], ~mask, __ATOMIC_RELEASE);
+        p += take;
+    }
+}
+
+// Range-only check for non-faulting PREFETCH* instructions (zero metadata loads).
+static inline int fa_safe_prefetch(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
+    if (!p || need_bytes == 0ULL) return 0;
+    uintptr_t off = (uintptr_t)p - pbase;
+    return off < hw_bytes && need_bytes <= hw_bytes - off;
+}
+
 static inline int fa_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
     if (!p || need_bytes == 0ULL) return 0;
     uintptr_t off = (uintptr_t)p - pbase;
@@ -622,8 +658,9 @@ static inline int fa_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase,
     uint32_t p1 = (uint32_t)((off + need_bytes - 1ULL) >> PAGE_SHIFT);
     if (p1 >= pool_total_pages) return 0;
     for (uint32_t pg = p0; pg <= p1; pg++) {
-        uint8_t k = __atomic_load_n(&page_metas[pg].kind, __ATOMIC_ACQUIRE);
-        if (k < KIND_SLAB_HEAD || k > KIND_LARGE_TAIL) return 0;
+        if (((__atomic_load_n(&page_live_bm[pg >> 6], __ATOMIC_ACQUIRE) >> (pg & 63U)) & 1ULL) == 0ULL) {
+            return 0;
+        }
     }
     return 1;
 }

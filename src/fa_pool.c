@@ -242,6 +242,7 @@ static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
 
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {
     futex_lock(&pool_lock);
+    page_live_bm_clear_range(start_page, npages);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[start_page + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -258,6 +259,7 @@ static void pool_free_large(uint32_t head) {
         abort();
     }
     uint32_t npages = pm->free_count;
+    page_live_bm_clear_range(head, npages);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -621,6 +623,7 @@ static void *large_span_alloc(size_t size, size_t align, int zero, uintptr_t cal
         __atomic_store_n(&page_metas[start + (int32_t)k].kind, KIND_LARGE_TAIL, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pm->kind, KIND_LARGE_HEAD, __ATOMIC_RELEASE);
+    page_live_bm_set_range((uint32_t)start, npages);
 
     void *p = pool_base + ((size_t)(uint32_t)start << PAGE_SHIFT) + bias;
     if (zero && !is_fresh) memset(p, 0, size);

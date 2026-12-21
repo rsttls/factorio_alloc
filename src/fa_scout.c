@@ -303,14 +303,15 @@ static uint64_t scout_calibrate_grace_tsc(void) {
 }
 
 static inline int scout_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
-    if (!p) return 0;
+    if (!p || need_bytes == 0ULL) return 0;
     uintptr_t off = (uintptr_t)p - pbase;
     if (off >= hw_bytes || need_bytes > hw_bytes - off) return 0;
     uint32_t p0 = (uint32_t)(off >> PAGE_SHIFT);
     uint32_t p1 = (need_bytes > 1ULL) ? (uint32_t)((off + need_bytes - 1ULL) >> PAGE_SHIFT) : p0;
     for (uint32_t pg = p0; pg <= p1; pg++) {
-        uint8_t k = __atomic_load_n(&page_metas[pg].kind, __ATOMIC_RELAXED);
-        if (k < KIND_SLAB_HEAD || k > KIND_LARGE_TAIL) return 0;
+        if (((__atomic_load_n(&page_live_bm[pg >> 6], __ATOMIC_RELAXED) >> (pg & 63U)) & 1ULL) == 0ULL) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -349,17 +350,21 @@ static inline void scout_touch(const void *addr, int mode, uintptr_t pbase, size
         if (scout_safe_mem(addr, 8ULL, pbase, hw_bytes)) {
             *sink ^= *(const uint64_t *)addr;
         }
-    } else if (mode == 2) {
-        __builtin_prefetch(addr, 0, 1);
-    } else {
-        __builtin_prefetch(addr, 0, 3);
+    } else if (fa_safe_prefetch(addr, 64ULL, pbase, hw_bytes)) {
+        if (mode == 2) {
+            __builtin_prefetch(addr, 0, 1);
+        } else {
+            __builtin_prefetch(addr, 0, 3);
+        }
     }
 }
 
 static inline void scout_touch_child(const void *ptr, size_t lines, int mode,
                                      uintptr_t pbase, size_t hw_bytes,
                                      uint32_t *out_lines, uint64_t *sink) {
-    if (!scout_safe_mem(ptr, lines << 6, pbase, hw_bytes)) return;
+    int ok = (mode == 3) ? scout_safe_mem(ptr, lines << 6, pbase, hw_bytes)
+                         : fa_safe_prefetch(ptr, lines << 6, pbase, hw_bytes);
+    if (!ok) return;
     const uint8_t *b = (const uint8_t *)ptr;
     for (size_t i = 0; i < lines; i++) {
         scout_touch(b + (i << 6), mode, pbase, hw_bytes, sink);
@@ -398,7 +403,9 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
                 *out_lines += cs->lines;
                 if (cs->tail_line) {
                     const void *tp = cb + ((size_t)cs->tail_line << 6);
-                    if (scout_safe_mem(tp, 64ULL, pbase, hw_bytes)) {
+                    int tp_ok = (mode == 3) ? scout_safe_mem(tp, 64ULL, pbase, hw_bytes)
+                                            : fa_safe_prefetch(tp, 64ULL, pbase, hw_bytes);
+                    if (tp_ok) {
                         scout_touch(tp, mode, pbase, hw_bytes, sink);
                         (*out_lines)++;
                     }
@@ -424,7 +431,9 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
             scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, out_lines, sink);
             if (cs->tail_line) {
                 const void *tp = (const uint8_t *)cp + ((size_t)cs->tail_line << 6);
-                if (scout_safe_mem(tp, 64ULL, pbase, hw_bytes)) {
+                int tp_ok = (mode == 3) ? scout_safe_mem(tp, 64ULL, pbase, hw_bytes)
+                                        : fa_safe_prefetch(tp, 64ULL, pbase, hw_bytes);
+                if (tp_ok) {
                     scout_touch(tp, mode, pbase, hw_bytes, sink);
                     (*out_lines)++;
                 }

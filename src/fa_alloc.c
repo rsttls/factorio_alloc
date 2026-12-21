@@ -909,6 +909,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
             __atomic_store_n(&page_metas[pidx + k].kind, KIND_SLAB_TAIL, __ATOMIC_RELEASE);
         }
         __atomic_store_n(&pm->kind, KIND_SLAB_HEAD, __ATOMIC_RELEASE);
+        page_live_bm_set_range(pidx, spages);
 
         arena_heap_push(a, pidx);
         if (a->slabs_minted < 5U) a->slabs_minted++;
@@ -1114,6 +1115,7 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
             arena_heap_remove(a, head);
             a->live_pages -= spages;
             if (a->live_pages == 0) a->slabs_minted = 0;
+            page_live_bm_clear_range(head, spages);
             for (uint32_t k = 0; k < spages; k++) {
                 __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
             }

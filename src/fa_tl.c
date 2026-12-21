@@ -33,7 +33,7 @@ static inline void tl_prefetch_children(const FaListPlan *pl, const uint8_t *obj
     for (uint8_t c = 0; c < pl->n_children; c++) {
         const void *cp = *(const void *const *)(obj + pl->ch[c].off);
         size_t need = (pl->ch[c].lines >= 2U) ? 128ULL : 64ULL;
-        if (fa_safe_mem(cp, need, pbase, hw_bytes)) {
+        if (fa_safe_prefetch(cp, need, pbase, hw_bytes)) {
             __builtin_prefetch(cp, 0, 3);
             if (pl->ch[c].lines >= 2U) {
                 __builtin_prefetch((const uint8_t *)cp + 64, 0, 3);
