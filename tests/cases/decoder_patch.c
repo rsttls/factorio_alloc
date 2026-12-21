@@ -669,6 +669,83 @@ static void test_safety_rb_and_calibrator(void) {
     }
 }
 
+static void test_en_cat_and_hbm_decoders(void) {
+    // 1.1 ElectricNetwork::update category + sources loop
+    static const uint8_t en11[] = {
+        0x48, 0x8b, 0x93, 0xc8, 0x00, 0x00, 0x00, // mov 0xc8(%rbx),%rdx
+        0x48, 0x8b, 0xb3, 0xd0, 0x00, 0x00, 0x00, // mov 0xd0(%rbx),%rsi
+        0x48, 0x8b, 0x42, 0x10,                   // mov 0x10(%rdx),%rax
+        0x48, 0x8b, 0x4a, 0x18,                   // mov 0x18(%rdx),%rcx
+        0x48, 0x83, 0xc2, 0x40,                   // add $0x40,%rdx
+        0x48, 0x39, 0xd6,                         // cmp %rdx,%rsi
+        0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    uint32_t out[5] = {0};
+    CHECK(fa_test_decode_en_cat(en11, sizeof(en11), out) == 1 &&
+          out[0] == 0xc8 && out[1] == 0xd0 && out[2] == 0x40 &&
+          out[3] == 0x10 && out[4] == 0x18,
+          "decode 1.1 ElectricNetwork category loop");
+    CHECK(fa_test_decode_en_cat(en11, 10, out) == 0, "reject truncated en_cat");
+
+    // 2.1 HeatBufferManager::update
+    static const uint8_t hbm21[] = {
+        0x55, 0x48, 0x89, 0xe5,                   // push %rbp; mov %rsp,%rbp
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55,       // push %r15,%r14,%r13
+        0x48, 0x83, 0xec, 0x20,                   // sub $0x20,%rsp (14B clean prologue)
+        0x49, 0x89, 0xfd,                         // mov %rdi,%r13
+        0x49, 0x8b, 0x4d, 0x60,                   // mov 0x60(%r13),%rcx
+        0x49, 0x8b, 0x55, 0x68,                   // mov 0x68(%r13),%rdx
+        0x4d, 0x8b, 0x27,                         // mov (%r15),%r12
+        0x49, 0x8b, 0x5f, 0x08,                   // mov 0x8(%r15),%rbx
+        0x49, 0x83, 0xec, 0x80,                   // sub $-0x80,%r12
+        0xc3
+    };
+    memset(out, 0, sizeof(out));
+    CHECK(fa_test_decode_hbm(hbm21, sizeof(hbm21), 0, NULL, 0, out) == 1 &&
+          out[0] == 0x60 && out[1] == 0x68 && out[2] == 0x0 && out[3] == 0x8 && out[4] == 0x80,
+          "decode 2.1 HeatBufferManager::update");
+
+    // 2.0 HeatBufferManager::update + updateGroupInThread
+    static const uint8_t hbm20[] = {
+        0x55, 0x48, 0x89, 0xe5,
+        0x41, 0x57, 0x41, 0x56, 0x53, 0x50,       // 10B
+        0x48, 0x8b, 0x47, 0x60,                   // mov 0x60(%rdi),%rax (14B)
+        0x48, 0x2b, 0x47, 0x58,                   // sub 0x58(%rdi),%rax
+        0x48, 0xc1, 0xf8, 0x03,                   // sar $3,%rax
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    static const uint8_t hbm20_grp[] = {
+        0x55, 0x48, 0x89, 0xe5,
+        0x4c, 0x8b, 0x39,                         // mov (%rcx),%r15
+        0x48, 0x8b, 0x59, 0x08,                   // mov 0x8(%rcx),%rbx
+        0x49, 0x83, 0xef, 0x80,                   // sub $-0x80,%r15
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    memset(out, 0, sizeof(out));
+    CHECK(fa_test_decode_hbm(hbm20, sizeof(hbm20), 0, hbm20_grp, sizeof(hbm20_grp), out) == 1 &&
+          out[0] == 0x58 && out[1] == 0x60 && out[2] == 0x0 && out[3] == 0x8 && out[4] == 0x80,
+          "decode 2.0 HeatBufferManager::update");
+
+    // 1.1 HeatBufferManager::update
+    static const uint8_t hbm11[] = {
+        0x55, 0x48, 0x89, 0xe5,
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, // 13B
+        0x48, 0x89, 0xfb,                         // mov %rdi,%rbx (16B)
+        0x4c, 0x8b, 0x6b, 0x58,                   // mov 0x58(%rbx),%r13
+        0x48, 0x8b, 0x43, 0x50,                   // mov 0x50(%rbx),%rax
+        0x48, 0x8b, 0x3a,                         // mov (%rdx),%rdi
+        0x48, 0x39, 0x7a, 0x08,                   // cmp %rdi,0x8(%rdx)
+        0x90, 0x90
+    };
+    memset(out, 0, sizeof(out));
+    CHECK(fa_test_decode_hbm(hbm11, sizeof(hbm11), 1, NULL, 0, out) == 1 &&
+          out[0] == 0x50 && out[1] == 0x58 && out[2] == 0x0 && out[3] == 0x8,
+          "decode 1.1 HeatBufferManager::update");
+
+    CHECK(fa_test_decode_hbm(hbm21, 10, 0, NULL, 0, out) == 0, "reject truncated hbm");
+}
+
 int main(void) {
     if (!has_test_hooks()) {
         printf("decoder_patch: needs an FA_TESTING build, skipping\n");
@@ -678,6 +755,7 @@ int main(void) {
     test_x86_decoder();
     test_prologue_and_patching();
     test_factorio_decoders();
+    test_en_cat_and_hbm_decoders();
     test_safety_rb_and_calibrator();
     CHECK(fa_test_bm_retire_safety() == 0, "pm->bm retirement preserves stale reader bm[-1]");
 

@@ -1641,6 +1641,209 @@ static int fa_decode_ffm_code(const uint8_t *code, size_t len, uintptr_t base_ad
     return 1;
 }
 
+static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out) {
+    if (!code || len < 32U || !out) return 0;
+    size_t scan = (len < 1024U) ? len : 1024U;
+    int32_t outer_base = -1, outer_disp = -1, outer_beg_reg = -1;
+    int32_t inner_disp = -1;
+    uint32_t cat_stride = 0U;
+    int32_t last_base[16], last_disp[16];
+    for (int r = 0; r < 16; r++) { last_base[r] = -1; last_disp[r] = -1; }
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        // Look for pair of 64-bit loads from same base reg at disp and disp+8
+        if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
+            !ins.is_rip_rel && ins.mem_base >= 0 && ins.has_disp) {
+            if (outer_disp < 0 && ins.disp >= 0x40 && ins.disp <= 0x200) {
+                for (int r = 0; r < 16; r++) {
+                    if (last_base[r] == ins.mem_base && last_disp[r] + 8 == ins.disp) {
+                        outer_base    = ins.mem_base;
+                        outer_disp    = last_disp[r];
+                        outer_beg_reg = r;
+                        break;
+                    } else if (last_base[r] == ins.mem_base && last_disp[r] - 8 == ins.disp) {
+                        outer_base    = ins.mem_base;
+                        outer_disp    = ins.disp;
+                        outer_beg_reg = ins.reg;
+                        break;
+                    }
+                }
+            } else if (outer_disp >= 0 && inner_disp < 0 && ins.mem_base == outer_beg_reg &&
+                       ins.disp >= 0x00 && ins.disp <= 0x40) {
+                for (int r = 0; r < 16; r++) {
+                    if (last_base[r] == outer_beg_reg && last_disp[r] + 8 == ins.disp) {
+                        inner_disp = last_disp[r];
+                        break;
+                    } else if (last_base[r] == outer_beg_reg && last_disp[r] - 8 == ins.disp) {
+                        inner_disp = ins.disp;
+                        break;
+                    }
+                }
+            }
+            if (ins.reg < 16U) {
+                last_base[ins.reg] = ins.mem_base;
+                last_disp[ins.reg] = ins.disp;
+            }
+        } else if (outer_beg_reg >= 0 && cat_stride == 0U && ins.op_class == 1 &&
+                   (ins.op == 0x83 || ins.op == 0x81) && ins.mod == 3 && (ins.rex & 8U) &&
+                   ins.rm == (uint8_t)outer_beg_reg && ins.has_imm) {
+            int64_t step = (ins.reg == 0U) ? ins.imm : (ins.reg == 5U ? -ins.imm : 0);
+            if (step >= 0x20 && step <= 0x80 && (step & 7) == 0) {
+                cat_stride = (uint32_t)step;
+            }
+        }
+        (void)outer_base;
+        if (outer_disp >= 0 && inner_disp >= 0 && cat_stride > 0U) break;
+        pos += ins.len;
+    }
+
+    if (outer_disp < 0 || inner_disp < 0 || cat_stride == 0U) return 0;
+    out->cat_begin_off = (uint32_t)outer_disp;
+    out->cat_end_off   = (uint32_t)(outer_disp + 8);
+    out->cat_stride    = cat_stride;
+    out->src_begin_off = (uint32_t)inner_disp;
+    out->src_end_off   = (uint32_t)(inner_disp + 8);
+    out->has_cat_loop  = 1;
+    return 1;
+}
+
+static int fa_decode_hbm_code(const uint8_t *code, size_t len, uintptr_t base_addr,
+                              int is_v11, const uint8_t *grp_code, size_t grp_len,
+                              FaHbmInfo *out) {
+    if (!code || len < 32U || !out) return 0;
+    if (fa_decode_prologue_len(code, len) < 14U) return 0;
+    size_t scan = (len < 768U) ? len : 768U;
+
+    uint32_t this_mask = (1U << 7); // %rdi
+    int32_t mov_disp[16];
+    for (int i = 0; i < 16; i++) mov_disp[i] = -1;
+    int32_t vec_beg = -1, vec_end = -1;
+    int32_t net_beg = -1, net_end = -1;
+    uint32_t buf_stride = 0U;
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        int tracked = 0;
+        if (pos < 64U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
+            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+            this_mask |= (1U << ins.rm);
+            tracked = 1;
+        }
+        if (vec_beg < 0 && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 &&
+            (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+            ((this_mask >> ins.mem_base) & 1U) && ins.has_disp &&
+            ins.disp >= 0x20 && ins.disp < 0x100) {
+            mov_disp[ins.reg] = ins.disp;
+            tracked = 1;
+            for (int r = 0; r < 16; r++) {
+                if (mov_disp[r] == ins.disp + 8) {
+                    vec_beg = ins.disp;
+                    vec_end = ins.disp + 8;
+                    break;
+                } else if (mov_disp[r] == ins.disp - 8) {
+                    vec_beg = ins.disp - 8;
+                    vec_end = ins.disp;
+                    break;
+                }
+            }
+        }
+        // Fallback for sub disp(%rdi), %rax paired with prior mov disp+8(%rdi), %rax (2.0.77)
+        if (vec_beg < 0 && ins.op_class == 1 && ins.op == 0x2b && ins.mod != 3 &&
+            (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+            ((this_mask >> ins.mem_base) & 1U) && ins.has_disp &&
+            ins.disp >= 0x20 && ins.disp < 0x100 && ins.reg < 16U &&
+            mov_disp[ins.reg] == ins.disp + 8) {
+            vec_beg = ins.disp;
+            vec_end = ins.disp + 8;
+        }
+        if (vec_beg >= 0 && buf_stride == 0U && ins.op_class == 1 &&
+            (ins.op == 0x83 || ins.op == 0x81) && ins.mod == 3 && (ins.rex & 8U) &&
+            ins.has_imm) {
+            int64_t step = (ins.reg == 0U) ? ins.imm : (ins.reg == 5U ? -ins.imm : 0);
+            if (step == 0x80) buf_stride = 0x80U;
+        }
+        if (!tracked) {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                this_mask &= ~(1U << w);
+                mov_disp[w] = -1;
+            }
+        }
+        pos += ins.len;
+    }
+
+    if (vec_beg < 0 || vec_end != vec_beg + 8) return 0;
+
+    // Detect HeatNetwork buffer begin/end (0x00/0x08) and stride in main or updateGroupInThread
+    const uint8_t *icode = (grp_code && grp_len >= 32U) ? grp_code : code;
+    size_t ilen = (grp_code && grp_len >= 32U) ? grp_len : len;
+    if (ilen > 768U) ilen = 768U;
+    int32_t last_mb[16];
+    int32_t last_md[16];
+    for (int i = 0; i < 16; i++) { last_mb[i] = -1; last_md[i] = -1; }
+    pos = 0;
+    while (pos < ilen) {
+        X86Insn ins;
+        if (!x86_decode_insn(icode + pos, ilen - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        if (net_beg < 0 && ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 &&
+            (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+            (ins.disp == 0x00 || ins.disp == 0x08)) {
+            for (int r = 0; r < 16; r++) {
+                if (last_mb[r] == ins.mem_base &&
+                    ((last_md[r] == 0x00 && ins.disp == 0x08) ||
+                     (last_md[r] == 0x08 && ins.disp == 0x00))) {
+                    net_beg = 0;
+                    net_end = 8;
+                    break;
+                }
+            }
+            if (ins.reg < 16U) {
+                last_mb[ins.reg] = ins.mem_base;
+                last_md[ins.reg] = ins.disp;
+            }
+        } else if (net_beg < 0 && ins.op_class == 1 && ins.op == 0x39 && ins.mod != 3 &&
+                   (ins.rex & 8U) && !ins.is_rip_rel && ins.mem_base >= 0 &&
+                   ins.disp == 0x08 && ins.reg < 16U &&
+                   last_mb[ins.reg] == ins.mem_base && last_md[ins.reg] == 0x00) {
+            net_beg = 0;
+            net_end = 8;
+        }
+        if (buf_stride == 0U && ins.op_class == 1 && (ins.op == 0x83 || ins.op == 0x81) &&
+            ins.mod == 3 && (ins.rex & 8U) && ins.has_imm) {
+            int64_t step = (ins.reg == 0U) ? ins.imm : (ins.reg == 5U ? -ins.imm : 0);
+            if (step == 0x80) buf_stride = 0x80U;
+        }
+        if (net_beg >= 0 && buf_stride > 0U) break;
+        pos += ins.len;
+    }
+
+    if (net_beg < 0) return 0;
+    out->addr              = base_addr;
+    out->func_len          = len;
+    out->vec_begin_off     = (uint32_t)vec_beg;
+    out->vec_end_off       = (uint32_t)vec_end;
+    out->net_buf_begin_off = (uint32_t)net_beg;
+    out->net_buf_end_off   = (uint32_t)net_end;
+    out->buf_stride        = buf_stride;
+    out->is_v11            = is_v11;
+    out->valid             = 1;
+    return 1;
+}
+
 // ============================================================================
 // Startup Symbol Discovery Driver
 // ============================================================================
@@ -1652,6 +1855,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_enm, 0, sizeof(fa_enm));
     memset(&fa_ffm, 0, sizeof(fa_ffm));
     memset(&fa_tick, 0, sizeof(fa_tick));
+    memset(&fa_hbm, 0, sizeof(fa_hbm));
 
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
@@ -1666,8 +1870,12 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_tl_upd = NULL;
     const SymEntry *s_enm_2x = NULL;
     const SymEntry *s_enm_11 = NULL;
+    const SymEntry *s_en_upd = NULL;
     const SymEntry *s_ffm = NULL;
     const SymEntry *s_tick = NULL;
+    const SymEntry *s_hbm_2x = NULL;
+    const SymEntry *s_hbm_11 = NULL;
+    const SymEntry *s_hbm_grp = NULL;
     const SymEntry *s_chunk_c2 = NULL;
     const SymEntry *s_chunk_c1 = NULL;
     uint32_t eol_cnt = 0;
@@ -1701,10 +1909,19 @@ static void fa_factorio_discover(void) {
             s_enm_2x = &sym_table[i];
         } else if (!s_enm_11 && strcmp(name, "_ZN22ElectricNetworkManager6updateE11MapTickType") == 0) {
             s_enm_11 = &sym_table[i];
+        } else if (!s_en_upd && strncmp(name, "_ZN15ElectricNetwork6updateE", 28) == 0 &&
+                   !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
+            s_en_upd = &sym_table[i];
         } else if (!s_ffm && strcmp(name, "_ZN16FluidFlowManager6updateEj") == 0) {
             s_ffm = &sym_table[i];
         } else if (!s_tick && strcmp(name, "_ZN8Scenario10updateStepEv") == 0) {
             s_tick = &sym_table[i];
+        } else if (!s_hbm_2x && strcmp(name, "_ZN17HeatBufferManager6updateEj") == 0) {
+            s_hbm_2x = &sym_table[i];
+        } else if (!s_hbm_11 && strcmp(name, "_ZN17HeatBufferManager6updateE11MapTickType") == 0) {
+            s_hbm_11 = &sym_table[i];
+        } else if (!s_hbm_grp && strcmp(name, "_ZN17HeatBufferManager19updateGroupInThreadEm") == 0) {
+            s_hbm_grp = &sym_table[i];
         } else if (!s_chunk_c2 &&
                    strncmp(name, "_ZN5ChunkC2ER7SurfaceRK13ChunkPosition", 38) == 0 &&
                    !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
@@ -1783,6 +2000,12 @@ static void fa_factorio_discover(void) {
         (void)fa_decode_enm_code((const uint8_t *)addr, flen, 1, &fa_enm);
     }
 
+    if (fa_enm.valid && fa_enm.mode == 2 && s_en_upd) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_en_upd->start;
+        size_t flen = (size_t)(s_en_upd->end - s_en_upd->start);
+        (void)fa_decode_en_cat_code((const uint8_t *)addr, flen, &fa_enm);
+    }
+
     if (s_ffm) {
         uintptr_t addr = exe_load_bias + (uintptr_t)s_ffm->start;
         size_t flen = (size_t)(s_ffm->end - s_ffm->start);
@@ -1795,6 +2018,16 @@ static void fa_factorio_discover(void) {
         fa_tick.addr     = addr;
         fa_tick.func_len = flen;
         fa_tick.valid    = (flen >= 14U) ? 1 : 0;
+    }
+
+    if (s_hbm_2x || s_hbm_11) {
+        const SymEntry *sh = s_hbm_2x ? s_hbm_2x : s_hbm_11;
+        uintptr_t addr = exe_load_bias + (uintptr_t)sh->start;
+        size_t flen = (size_t)(sh->end - sh->start);
+        const uint8_t *gaddr = s_hbm_grp ? (const uint8_t *)(exe_load_bias + (uintptr_t)s_hbm_grp->start) : NULL;
+        size_t glen = s_hbm_grp ? (size_t)(s_hbm_grp->end - s_hbm_grp->start) : 0U;
+        (void)fa_decode_hbm_code((const uint8_t *)addr, flen, addr,
+                                 s_hbm_2x ? 0 : 1, gaddr, glen, &fa_hbm);
     }
 
     const SymEntry *s_chunk = s_chunk_c2 ? s_chunk_c2 : s_chunk_c1;
@@ -1875,12 +2108,23 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                                     fa_enm.esg_begin_off, fa_enm.esg_end_off);
                 }
             } else {
-                pos += snprintf(buf + pos, cap - (size_t)pos,
-                                "enm:m2%s,fl=0x%x,nl=0x%x,sl=0x%x,tr=0x%x/0x%x,v=0x%x/0x%x | ",
-                                fa_enm.is_v11 ? "(v11)" : "",
-                                fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
-                                fa_enm.tree_hdr_off, fa_enm.tree_left_off,
-                                fa_enm.vec_begin_off, fa_enm.vec_end_off);
+                if (fa_enm.has_cat_loop) {
+                    pos += snprintf(buf + pos, cap - (size_t)pos,
+                                    "enm:m2%s,fl=0x%x,nl=0x%x,sl=0x%x,tr=0x%x/0x%x,v=0x%x/0x%x,cat=0x%x/0x%x(s=0x%x,v=0x%x/0x%x) | ",
+                                    fa_enm.is_v11 ? "(v11)" : "",
+                                    fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                    fa_enm.tree_hdr_off, fa_enm.tree_left_off,
+                                    fa_enm.vec_begin_off, fa_enm.vec_end_off,
+                                    fa_enm.cat_begin_off, fa_enm.cat_end_off,
+                                    fa_enm.cat_stride, fa_enm.src_begin_off, fa_enm.src_end_off);
+                } else {
+                    pos += snprintf(buf + pos, cap - (size_t)pos,
+                                    "enm:m2%s,fl=0x%x,nl=0x%x,sl=0x%x,tr=0x%x/0x%x,v=0x%x/0x%x | ",
+                                    fa_enm.is_v11 ? "(v11)" : "",
+                                    fa_enm.flag_off, fa_enm.net_list_off, fa_enm.sub_list_off,
+                                    fa_enm.tree_hdr_off, fa_enm.tree_left_off,
+                                    fa_enm.vec_begin_off, fa_enm.vec_end_off);
+                }
             }
         } else {
             pos += snprintf(buf + pos, cap - (size_t)pos, "enm:off | ");
@@ -1889,14 +2133,24 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if ((size_t)pos < cap) {
         if (fa_ffm.valid) {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d | chunk:%s%s\n",
+                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d | ",
                             fa_ffm.flag_off, fa_ffm.begin_off, fa_ffm.end_off,
-                            fa_ffm.seg_ptr_off, fa_ffm.pre_claimed,
-                            fa_chunk.valid ? "on" : "off",
+                            fa_ffm.seg_ptr_off, fa_ffm.pre_claimed);
+        } else {
+            pos += snprintf(buf + pos, cap - (size_t)pos, "ffm:off | ");
+        }
+    }
+    if ((size_t)pos < cap) {
+        if (fa_hbm.valid) {
+            pos += snprintf(buf + pos, cap - (size_t)pos,
+                            "hbm:v=0x%x/0x%x,nb=0x%x/0x%x(s=0x%x) | chunk:%s%s\n",
+                            fa_hbm.vec_begin_off, fa_hbm.vec_end_off,
+                            fa_hbm.net_buf_begin_off, fa_hbm.net_buf_end_off,
+                            fa_hbm.buf_stride, fa_chunk.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         } else {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "ffm:off | chunk:%s%s\n", fa_chunk.valid ? "on" : "off",
+                            "hbm:off | chunk:%s%s\n", fa_chunk.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         }
     }

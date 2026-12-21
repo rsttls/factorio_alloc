@@ -836,6 +836,40 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                     }
                 }
             } else if (fa_enm.mode == 2) {
+                if (fa_enm.has_cat_loop &&
+                    fa_safe_mem(sub, (size_t)fa_enm.cat_end_off + 8ULL, pbase, hw_bytes)) {
+                    const uint8_t *cb = *(const uint8_t *const *)(sub + fa_enm.cat_begin_off);
+                    const uint8_t *ce = *(const uint8_t *const *)(sub + fa_enm.cat_end_off);
+                    size_t stride = (size_t)fa_enm.cat_stride;
+                    if (cb && ce && ce > cb && stride >= 0x20U &&
+                        fa_safe_mem(cb, stride, pbase, hw_bytes)) {
+                        size_t ncats = (size_t)(ce - cb) / stride;
+                        if (ncats > 256ULL) ncats = 256ULL;
+                        for (size_t ci = 0; ci < ncats; ci++) {
+                            const uint8_t *cat = cb + ci * stride;
+                            if (!fa_safe_mem(cat, (size_t)fa_enm.src_end_off + 8ULL, pbase, hw_bytes)) break;
+                            void *const *sb = *(void *const *const *)(cat + fa_enm.src_begin_off);
+                            void *const *se = *(void *const *const *)(cat + fa_enm.src_end_off);
+                            if (!sb || !se || se <= sb || !fa_safe_mem(sb, 8ULL, pbase, hw_bytes)) continue;
+                            size_t scnt = (size_t)(se - sb);
+                            if (scnt > 1000000ULL) scnt = 1000000ULL;
+                            for (size_t i = 0; i < scnt; i++) {
+                                if ((i & 63U) == 0U) {
+                                    if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                                        __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) { completed = 0; goto done_enm; }
+                                    scout_pace_time(start_tsc, last_dur, last_lines, lines, lead_hi, lead_lo, &scout_shared, my_epoch, &waits);
+                                }
+                                if (!fa_safe_mem(&sb[i], 8ULL, pbase, hw_bytes)) break;
+                                const uint8_t *ees = (const uint8_t *)sb[i];
+                                if (!fa_safe_mem(ees, 128ULL, pbase, hw_bytes)) continue;
+                                scout_touch(ees + 0x00, mode, pbase, hw_bytes, &sink);
+                                scout_touch(ees + 0x40, mode, pbase, hw_bytes, &sink);
+                                lines += 2U;
+                                objs++;
+                            }
+                        }
+                    }
+                }
                 if (!fa_safe_mem(sub, fa_enm.tree_left_off + 8ULL, pbase, hw_bytes)) break;
                 const uint8_t *tr_hdr = sub + fa_enm.tree_hdr_off;
                 const uint8_t *tn = *(const uint8_t *const *)(sub + fa_enm.tree_left_off);

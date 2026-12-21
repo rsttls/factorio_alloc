@@ -144,3 +144,36 @@ int fa_test_bm_retire_safety(void) {
     }
     return (ok && fa_test_check_heap() == 0) ? 0 : -1;
 }
+
+FA_TEST_HOOK int fa_test_decode_en_cat(const uint8_t *code, size_t len, uint32_t *out5) {
+    FaEnmInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_en_cat_code(code, len, &info) || !info.has_cat_loop) return 0;
+    if (out5) {
+        out5[0] = info.cat_begin_off;
+        out5[1] = info.cat_end_off;
+        out5[2] = info.cat_stride;
+        out5[3] = info.src_begin_off;
+        out5[4] = info.src_end_off;
+    }
+    return 1;
+}
+
+FA_TEST_HOOK int fa_test_decode_hbm(const uint8_t *code, size_t len, int is_v11,
+                                    const uint8_t *grp_code, size_t grp_len,
+                                    uint32_t *out5) {
+    FaHbmInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_hbm_code(code, len, (uintptr_t)code, is_v11, grp_code, grp_len, &info) ||
+        !info.valid) {
+        return 0;
+    }
+    if (out5) {
+        out5[0] = info.vec_begin_off;
+        out5[1] = info.vec_end_off;
+        out5[2] = info.net_buf_begin_off;
+        out5[3] = info.net_buf_end_off;
+        out5[4] = info.buf_stride;
+    }
+    return 1;
+}

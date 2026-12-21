@@ -119,6 +119,10 @@ FA_TEST_HOOK int    fa_test_decode_eol(const uint8_t *code, size_t len, uint32_t
 FA_TEST_HOOK int    fa_test_decode_tlm11(const uint8_t *tlm_code, size_t tlm_len,
                                          const uint8_t *st_code, size_t st_len,
                                          uint32_t *out_fields4);
+FA_TEST_HOOK int    fa_test_decode_en_cat(const uint8_t *code, size_t len, uint32_t *out5);
+FA_TEST_HOOK int    fa_test_decode_hbm(const uint8_t *code, size_t len, int is_v11,
+                                       const uint8_t *grp_code, size_t grp_len,
+                                       uint32_t *out5);
 FA_TEST_HOOK int    fa_test_safe_mem(const void *p, size_t sz);
 FA_TEST_HOOK int    fa_test_resolve_live_slot(const void *p, uint32_t max_inner_off,
                                               uint16_t *out_aid, void **out_base,

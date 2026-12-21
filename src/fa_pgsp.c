@@ -16,6 +16,7 @@ static pgsp_mgr_update_fn  orig_cbm_update;
 static void               *orig_tlm_raw;
 static void               *orig_enm_raw;
 static void               *orig_ffm_raw;
+static void               *orig_hbm_raw;
 static void               *orig_chunk_ctor;
 
 // Universal 2D Spatial / Morton Chunk Recording (FA_PGSP_CHUNK=1)
@@ -64,6 +65,7 @@ static FaListPlan          pgsp_esg_plan;
 static FaListPlan          pgsp_ffm_plan;
 static uint64_t            pgsp_enm_last_tick; // ((tick << 1) | busy)
 static uint64_t            pgsp_ffm_last_tick; // ((tick << 1) | busy)
+static uint64_t            pgsp_hbm_last_tick; // ((tick << 1) | busy)
 
 static inline int pgsp_claim_tick(uint64_t *state, uint32_t t) {
     uint64_t done = ((uint64_t)t << 1);
@@ -1136,6 +1138,33 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
                     }
                 }
             } else if (fa_enm.mode == 2) {
+                if (fa_enm.has_cat_loop &&
+                    fa_safe_mem(sub, (size_t)fa_enm.cat_end_off + 8U, pbase, hw_bytes)) {
+                    const uint8_t *cb = *(const uint8_t *const *)(sub + fa_enm.cat_begin_off);
+                    const uint8_t *ce = *(const uint8_t *const *)(sub + fa_enm.cat_end_off);
+                    size_t stride = (size_t)fa_enm.cat_stride;
+                    if (cb && ce && ce > cb && stride >= 0x20U &&
+                        fa_safe_mem(cb, stride, pbase, hw_bytes)) {
+                        size_t ncats = (size_t)(ce - cb) / stride;
+                        if (ncats > 256ULL) ncats = 256ULL;
+                        for (size_t ci = 0; ci < ncats; ci++) {
+                            const uint8_t *cat = cb + ci * stride;
+                            if (!fa_safe_mem(cat, (size_t)fa_enm.src_end_off + 8U, pbase, hw_bytes)) break;
+                            void *const *sb = *(void *const *const *)(cat + fa_enm.src_begin_off);
+                            void *const *se = *(void *const *const *)(cat + fa_enm.src_end_off);
+                            if (!sb || !se || se <= sb || !fa_safe_mem(sb, 8U, pbase, hw_bytes)) continue;
+                            if (cfg_pgsp_hops == 0) pgsp_record_ptr(sb, sid, 0U);
+                            size_t scnt = (size_t)(se - sb);
+                            if (scnt > 1000000ULL) scnt = 1000000ULL;
+                            for (size_t i = 0; i < scnt; i++) {
+                                if (!fa_safe_mem(&sb[i], 8U, pbase, hw_bytes)) break;
+                                if (!ptr_in_pool(sb[i], pbase, psz)) continue;
+                                if (cfg_pgsp_hops > 0) pgsp_enqueue_w0(sb[i], pbase, hw_bytes, sid, t);
+                                else pgsp_record_ptr(sb[i], sid, 0U);
+                            }
+                        }
+                    }
+                }
                 const uint8_t *tr_hdr = sub + fa_enm.tree_hdr_off;
                 const uint8_t *tn = *(const uint8_t *const *)(sub + fa_enm.tree_left_off);
                 size_t tr_steps = 0;
@@ -1253,10 +1282,55 @@ static void hook_ffm_record(void *ffm_ptr, uint32_t worker_idx) {
     ((pgsp_mgr_update_fn)orig_ffm_raw)(ffm_ptr, worker_idx);
 }
 
+static void pgsp_record_hbm_common(void *hbm_ptr, uint32_t t) {
+    if (!hbm_ptr || !fa_hbm.valid) return;
+    if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) || !pgsp_sample_active_tick(t)) return;
+    if (__atomic_load_n(&pgsp_hbm_last_tick, __ATOMIC_ACQUIRE) == ((uint64_t)t << 1)) return;
+
+    uint16_t sid = pgsp_sample_id_for_tick(t);
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    size_t hw_bytes = pgsp_hw_bytes();
+    uintptr_t pbase = (uintptr_t)pool_base;
+    const uint8_t *hbm = (const uint8_t *)hbm_ptr;
+    void *const *vb = *(void *const *const *)(hbm + fa_hbm.vec_begin_off);
+    void *const *ve = *(void *const *const *)(hbm + fa_hbm.vec_end_off);
+    if (!vb || !ve || ve <= vb || !fa_safe_mem(vb, 8U, pbase, hw_bytes)) return;
+    size_t cnt = (size_t)(ve - vb);
+    if (cnt > 262144ULL) cnt = 262144ULL;
+
+    if (!pgsp_claim_tick(&pgsp_hbm_last_tick, t)) return;
+    futex_lock(&pgsp_rec_lock);
+    for (size_t i = 0; i < cnt; i++) {
+        if (!fa_safe_mem(&vb[i], 8U, pbase, hw_bytes)) break;
+        const uint8_t *hn = (const uint8_t *)vb[i];
+        if (!ptr_in_pool(hn, pbase, psz)) continue;
+        if (cfg_pgsp_hops > 0) {
+            pgsp_enqueue_w0(hn, pbase, hw_bytes, sid, t);
+        } else {
+            pgsp_record_ptr(hn, sid, 0U);
+            if (fa_safe_mem(hn, (size_t)fa_hbm.net_buf_end_off + 8U, pbase, hw_bytes)) {
+                const uint8_t *bb = *(const uint8_t *const *)(hn + fa_hbm.net_buf_begin_off);
+                const uint8_t *be = *(const uint8_t *const *)(hn + fa_hbm.net_buf_end_off);
+                if (bb && be > bb && ptr_in_pool(bb, pbase, psz)) {
+                    pgsp_record_ptr(bb, sid, 0U);
+                }
+            }
+        }
+    }
+    futex_unlock(&pgsp_rec_lock);
+    pgsp_finish_tick(&pgsp_hbm_last_tick, t);
+}
+
+static void hook_hbm_record(void *hbm_ptr, uint32_t worker_idx) {
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+    pgsp_record_hbm_common(hbm_ptr, t);
+    ((pgsp_mgr_update_fn)orig_hbm_raw)(hbm_ptr, worker_idx);
+}
+
 static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
-    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_chk = 0;
+    int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_hbm = 0, ok_chk = 0;
     if (fa_eol.valid) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
@@ -1287,16 +1361,20 @@ static void install_pgsp_hooks(void) {
             ok_ffm = install_trampoline_auto(fa_ffm.hook_addr, flen,
                                              (void *)&hook_ffm_record, &orig_ffm_raw);
         }
+        if (fa_hbm.valid) {
+            ok_hbm = install_trampoline_auto(fa_hbm.addr, fa_hbm.func_len,
+                                             (void *)&hook_hbm_record, &orig_hbm_raw);
+        }
     }
     if (cfg_pgsp_chunk > 0 && fa_chunk.valid) {
         ok_chk = install_trampoline_auto(fa_chunk.addr, fa_chunk.func_len,
                                          (void *)&hook_chunk_ctor, &orig_chunk_ctor);
     }
     if (cfg_stats) {
-        char msg[192];
+        char msg[224];
         int n = snprintf(msg, sizeof(msg),
-                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d chunk=%d hops=%d ext=%d\n",
-                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, ok_chk, cfg_pgsp_hops, cfg_pgsp_ext);
+                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d hbm=%d chunk=%d hops=%d ext=%d\n",
+                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, ok_hbm, ok_chk, cfg_pgsp_hops, cfg_pgsp_ext);
         fa_write_stderr_sn(msg, sizeof(msg), n);
     }
 }

@@ -99,10 +99,28 @@ typedef struct {
     uint32_t  tree_left_off;
     uint32_t  vec_begin_off;
     uint32_t  vec_end_off;
+    uint32_t  cat_begin_off;     // Mode 2 (1.1/2.0): ElectricNetwork::categories begin (0xc8)
+    uint32_t  cat_end_off;       // Mode 2 (1.1/2.0): ElectricNetwork::categories end (0xd0)
+    uint32_t  cat_stride;        // Mode 2 (1.1/2.0): sizeof(Category) (0x40)
+    uint32_t  src_begin_off;     // Mode 2 (1.1/2.0): Category::sources begin (0x10)
+    uint32_t  src_end_off;       // Mode 2 (1.1/2.0): Category::sources end (0x18)
+    int       has_cat_loop;
     int       mode;      // 1=ESG ptr vector (2.1+), 2=_Rb_tree of energy source vectors (1.1/2.0)
     int       is_v11;
     int       valid;
 } FaEnmInfo;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uint32_t  vec_begin_off;
+    uint32_t  vec_end_off;
+    uint32_t  net_buf_begin_off;
+    uint32_t  net_buf_end_off;
+    uint32_t  buf_stride;
+    int       is_v11;
+    int       valid;
+} FaHbmInfo;
 
 typedef struct {
     uintptr_t addr;
@@ -156,6 +174,7 @@ static FaCbmInfo   fa_cbm;
 static FaTlmInfo   fa_tlm;
 static FaEnmInfo   fa_enm;
 static FaFfmInfo   fa_ffm;
+static FaHbmInfo   fa_hbm;
 static FaChunkInfo fa_chunk;
 static FaTickInfo  fa_tick;
 
