@@ -290,7 +290,7 @@ static inline void pgsp_record_slot(uint16_t aid, uint32_t ord, uint16_t sid, ui
         pgsp_min_wave[aid][ord] = wave;
     }
     if ((cfg_pgsp_hops > 0 && wave == 0U) ||
-        (cfg_pgsp_hops == 0 && (wave == 0U || wave == 2U || wave == 4U))) {
+        (cfg_pgsp_hops == 0 && (wave == 0U || wave == 2U))) {
         pgsp_has_w0[aid] = 1U;
     }
     if (pgsp_last_sample[aid][ord] != sid) {

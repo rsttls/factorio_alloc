@@ -1683,6 +1683,12 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
             if (ins.disp >= 0x40 && ins.disp <= 0x200 && nc < 16) {
                 for (int r = 0; r < 16; r++) {
                     if (last_base[r] == ins.mem_base && last_disp[r] + 8 == ins.disp) {
+                        for (int c = 0; c < nc; c++) {
+                            if (cands[c].beg_reg == r &&
+                                (cands[c].inner_disp < 0 || cands[c].cat_stride == 0U)) {
+                                cands[c].beg_reg = -1;
+                            }
+                        }
                         cands[nc].beg_reg    = r;
                         cands[nc].outer_disp = last_disp[r];
                         cands[nc].inner_disp = -1;
@@ -1690,6 +1696,12 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
                         nc++;
                         break;
                     } else if (last_base[r] == ins.mem_base && last_disp[r] - 8 == ins.disp) {
+                        for (int c = 0; c < nc; c++) {
+                            if (cands[c].beg_reg == (int32_t)ins.reg &&
+                                (cands[c].inner_disp < 0 || cands[c].cat_stride == 0U)) {
+                                cands[c].beg_reg = -1;
+                            }
+                        }
                         cands[nc].beg_reg    = ins.reg;
                         cands[nc].outer_disp = ins.disp;
                         cands[nc].inner_disp = -1;
@@ -1700,6 +1712,12 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
                 }
             }
             if (ins.reg < 16U) {
+                for (int c = 0; c < nc; c++) {
+                    if (cands[c].beg_reg == (int32_t)ins.reg &&
+                        (cands[c].inner_disp < 0 || cands[c].cat_stride == 0U)) {
+                        cands[c].beg_reg = -1;
+                    }
+                }
                 last_base[ins.reg] = ins.mem_base;
                 last_disp[ins.reg] = ins.disp;
             }
@@ -1721,6 +1739,18 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
                         }
                     }
                 }
+            }
+        } else {
+            int w = x86_written_gpr(&ins);
+            if (w >= 0 && w < 16) {
+                for (int c = 0; c < nc; c++) {
+                    if (cands[c].beg_reg == w &&
+                        (cands[c].inner_disp < 0 || cands[c].cat_stride == 0U)) {
+                        cands[c].beg_reg = -1;
+                    }
+                }
+                last_base[w] = -1;
+                last_disp[w] = -1;
             }
         }
         pos += ins.len;
