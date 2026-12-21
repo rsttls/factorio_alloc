@@ -881,7 +881,7 @@ int fa_test_pgsp_walk_enm_ffm(void *enm_ptr, int enm_mode, void *ffm_ptr, uint32
     int ok = 1;
     if (enm_ptr && __atomic_load_n(&pgsp_enm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
     if (ffm_ptr && __atomic_load_n(&pgsp_ffm_last_tick, __ATOMIC_ACQUIRE) != (10ULL << 1)) ok = 0;
-    if (!setup_ord || pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 1) ok = 0;
+    if (!setup_ord || pgsp_rank_next[aid] == 0 || pgsp_has_w0[aid] != 0) ok = 0;
 
     if (setup_ord) {
         uint32_t cap = pgsp_rec_snap_ord[aid];

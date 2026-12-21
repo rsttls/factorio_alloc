@@ -493,6 +493,7 @@ static int             cfg_scout_threads  = 1;     // 1=single scout, 2=dual-sco
 static int             cfg_scout_cpu2     = -1;    // -1=auto 2nd non-sibling physical core sharing L3
 static int             cfg_pin_threads    = 0;     // 0 off, 1 pin tick and scout, 2 confine workers to tick L3
 static int             cfg_main_cpu       = -1;    // auto best primary core, or explicit tick CPU
+static int             cfg_scout_auto     = 1;     // 1=online A/B auto-tune ({off,L3/32,L3/16,L3/8}) when lead_kb==0
 static int             scout_detour_active = 0;
 static int             scout_enm_detour_active = 0;
 static int             scout_ffm_detour_active = 0;

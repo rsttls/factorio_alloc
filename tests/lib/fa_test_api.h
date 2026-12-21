@@ -167,6 +167,7 @@ FA_TEST_HOOK int    fa_test_pin_start_for_fork(void);
 FA_TEST_HOOK int    fa_test_pin_check_after_fork(void);
 FA_TEST_HOOK int    fa_test_pin_stop_after_fork(void);
 FA_TEST_HOOK int    fa_test_pin_hardening(void);
+FA_TEST_HOOK int    fa_test_scout_autotune(void);
 
 #ifdef __cplusplus
 }

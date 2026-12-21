@@ -38,6 +38,8 @@ typedef struct __attribute__((aligned(64))) {
     int       shutdown;
     int       repin_cpu;
     uint16_t  ring_ep16;
+    uint32_t  last_waits;
+    uint32_t  last_resyncs;
 } ScoutShared;
 
 typedef struct __attribute__((aligned(64))) {
@@ -63,6 +65,9 @@ typedef struct {
     void    *arr;
     uint8_t  skip_cnt;
     uint8_t  is_tiny;
+    uint8_t  lag_streak;
+    uint8_t  lag_skip;
+    uint8_t  lag_cnt;
 } ScoutSurfaceHint;
 
 typedef void (*eol_update_3arg_fn)(void *, int, void *);
@@ -158,6 +163,21 @@ static void                *orig_scout_enm_raw;
 static void                *orig_scout_ffm_raw;
 static int                  scout_enm_inflight;
 static int                  scout_ffm_inflight;
+
+// Main-thread online A/B auto-tuner state (cfg_scout_auto && cfg_scout_lead_kb == 0)
+#define SCOUT_TICK_ARRS 256U
+static void                *scout_tick_arrs[SCOUT_TICK_ARRS];
+static uint32_t             scout_tick_arr_cnt;
+static uint32_t             scout_tune_tick;
+static uint32_t             scout_tune_next_rearm = 16384U;
+static int                  scout_tune_active;
+static int                  scout_tune_arm = -1; // -1=done/idle, 0=OFF, 1=L3/32, 2=L3/16, 3=L3/8
+static int                  scout_auto_paused;
+static int                  scout_auto_choice = -1; // -1=unsettled, 0=off, 1..3=lead arm
+static uint64_t             scout_tune_cycles[4];
+static uint32_t             scout_tune_ticks[4];
+static uint32_t             scout_tune_enter_arm_valid;
+static uint64_t             scout_tune_t0;
 static uint64_t             scout_enm_enter_tsc;
 static uint64_t             scout_ffm_enter_tsc;
 static uint64_t             scout_enm_last_tsc;
@@ -689,6 +709,8 @@ next_list:;
 
 done_walk:;
     (void)sink;
+    __atomic_store_n(&scout_shared.last_waits, (uint32_t)waits, __ATOMIC_RELAXED);
+    __atomic_store_n(&scout_shared.last_resyncs, (uint32_t)resyncs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_runs, 1ULL, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_ents, ents, __ATOMIC_RELAXED);
     __atomic_fetch_add(&scout_stat_waits, waits, __ATOMIC_RELAXED);
@@ -1362,6 +1384,98 @@ static void scout_ensure_started(void) {
     futex_unlock(&scout_init_lock);
 }
 
+static inline uint32_t scout_arm_lead_lines(int arm) {
+    size_t l3 = scout_l3_bytes;
+    if (l3 == 0ULL) l3 = 16ULL << 20;
+    size_t lead_b;
+    size_t min_b;
+    if (arm == 1)      { lead_b = l3 >> 5; min_b = 128ULL << 10; }
+    else if (arm == 3) { lead_b = l3 >> 3; min_b = 512ULL << 10; }
+    else               { lead_b = l3 >> 4; min_b = 256ULL << 10; }
+    if (lead_b < min_b) lead_b = min_b;
+    if (lead_b > (4096ULL << 10)) lead_b = (4096ULL << 10);
+    return (uint32_t)(lead_b >> 6);
+}
+
+static void scout_tune_apply_decision(void) {
+    uint64_t avg[4] = {0, 0, 0, 0};
+    for (int a = 0; a < 4; a++) {
+        if (scout_tune_ticks[a] == 0U || scout_tune_cycles[a] == 0ULL) {
+            scout_tune_active = 0;
+            scout_tune_arm = -1;
+            return;
+        }
+        avg[a] = scout_tune_cycles[a] / (uint64_t)scout_tune_ticks[a];
+    }
+    int best_on = 1;
+    if (avg[2] < avg[best_on]) best_on = 2;
+    if (avg[3] < avg[best_on]) best_on = 3;
+    if (avg[best_on] * 200ULL < avg[0] * 199ULL) {
+        uint32_t ll = scout_arm_lead_lines(best_on);
+        __atomic_store_n(&scout_lead_lines, ll, __ATOMIC_RELEASE);
+        __atomic_store_n(&scout_lead_low, (ll * 3U) >> 2, __ATOMIC_RELEASE);
+        scout_auto_paused = 0;
+        scout_auto_choice = best_on;
+    } else {
+        scout_auto_paused = 1;
+        scout_auto_choice = 0;
+    }
+    scout_tune_active = 0;
+    scout_tune_arm = -1;
+    scout_tune_next_rearm = scout_tune_tick + 16384U;
+}
+
+static inline void scout_tune_on_enter(void *arr) {
+    scout_tune_enter_arm_valid = 0U;
+    if (!cfg_scout_auto || cfg_scout_lead_kb != 0 || !__atomic_load_n(&scout_topology_ok, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    int fresh = (scout_tick_arr_cnt == 0U);
+    for (uint32_t i = 0; i < scout_tick_arr_cnt && !fresh; i++) {
+        if (scout_tick_arrs[i] == arr) fresh = 1;
+    }
+    if (fresh) {
+        scout_tick_arr_cnt = 0U;
+        uint32_t t = ++scout_tune_tick;
+        if (t == 32U || (t >= scout_tune_next_rearm && !scout_tune_active)) {
+            memset(scout_tune_cycles, 0, sizeof(scout_tune_cycles));
+            memset(scout_tune_ticks, 0, sizeof(scout_tune_ticks));
+            scout_tune_active = 1;
+            scout_tune_arm = 0;
+        }
+        if (scout_tune_active) {
+            uint32_t rel = (t >= 32U && t < 160U) ? (t - 32U) : ((t - scout_tune_next_rearm) % 128U);
+            if (rel >= 128U || (t >= 160U && t < scout_tune_next_rearm)) {
+                scout_tune_apply_decision();
+            } else {
+                int arm = (int)((rel >> 4) & 3U);
+                scout_tune_arm = arm;
+                scout_tune_ticks[arm]++;
+                if (arm >= 1) {
+                    uint32_t ll = scout_arm_lead_lines(arm);
+                    __atomic_store_n(&scout_lead_lines, ll, __ATOMIC_RELEASE);
+                    __atomic_store_n(&scout_lead_low, (ll * 3U) >> 2, __ATOMIC_RELEASE);
+                }
+            }
+        }
+    }
+    if (scout_tick_arr_cnt < SCOUT_TICK_ARRS) scout_tick_arrs[scout_tick_arr_cnt++] = arr;
+    if (scout_tune_active && scout_tune_arm >= 0 && scout_tune_arm < 4) {
+        scout_tune_t0 = __builtin_ia32_rdtsc();
+        scout_tune_enter_arm_valid = 1U;
+    }
+}
+
+static inline void scout_tune_on_exit(void) {
+    if (scout_tune_enter_arm_valid && scout_tune_active && scout_tune_arm >= 0 && scout_tune_arm < 4) {
+        uint64_t now = __builtin_ia32_rdtsc();
+        if (now > scout_tune_t0) {
+            scout_tune_cycles[scout_tune_arm] += (now - scout_tune_t0);
+        }
+    }
+    scout_tune_enter_arm_valid = 0U;
+}
+
 static ScoutSurfaceHint *scout_surface_hint(void *arr) {
     int empty = -1;
     for (int i = 0; i < SCOUT_MAX_SURFACES; i++) {
@@ -1374,6 +1488,9 @@ static ScoutSurfaceHint *scout_surface_hint(void *arr) {
     scout_surfaces[empty].arr = arr;
     scout_surfaces[empty].skip_cnt = 0;
     scout_surfaces[empty].is_tiny = 0;
+    scout_surfaces[empty].lag_streak = 0;
+    scout_surfaces[empty].lag_skip = 0;
+    scout_surfaces[empty].lag_cnt = 0;
     return &scout_surfaces[empty];
 }
 
@@ -1450,12 +1567,25 @@ static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **ou
         scout_check_migration();
     }
     ScoutSurfaceHint *sh = scout_surface_hint(arr);
+    scout_tune_on_enter(arr);
     int skip = !__atomic_load_n(&scout_topology_ok, __ATOMIC_ACQUIRE);
+    if (!skip && scout_tune_active && scout_tune_arm == 0) {
+        skip = 1;
+    } else if (!skip && !scout_tune_active && scout_auto_paused) {
+        skip = 1;
+    }
     if (!skip && sh && sh->is_tiny) {
         if (++sh->skip_cnt < 64U) {
             skip = 1;
         } else {
             sh->skip_cnt = 0;
+        }
+    }
+    if (!skip && sh && !scout_tune_active && sh->lag_skip) {
+        if (++sh->lag_cnt < 32U) {
+            skip = 1;
+        } else {
+            sh->lag_cnt = 0;
         }
     }
     if (!skip) {
@@ -1498,6 +1628,7 @@ static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **ou
 }
 
 static inline void scout_call_exit(void *arr, ScoutSurfaceHint *sh, int skip, uint64_t my_epoch) {
+    scout_tune_on_exit();
     if (!skip) {
         if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) == my_epoch) {
             __atomic_store_n(&scout_shared.state, 0, __ATOMIC_RELEASE);
@@ -1507,6 +1638,20 @@ static inline void scout_call_exit(void *arr, ScoutSurfaceHint *sh, int skip, ui
             scout_eol_owns_s2 = 0;
         }
         if (sh) {
+            uint32_t lw = __atomic_load_n(&scout_shared.last_waits, __ATOMIC_RELAXED);
+            uint32_t lr = __atomic_load_n(&scout_shared.last_resyncs, __ATOMIC_RELAXED);
+            if (!scout_tune_active || scout_tune_arm != 0) {
+                if (lw == 0U && lr >= 4U) {
+                    if (sh->lag_streak < 255U) sh->lag_streak++;
+                    if (sh->lag_streak >= 4U) {
+                        sh->lag_skip = 1U;
+                        sh->lag_cnt = 0U;
+                    }
+                } else if (lw > 0U || lr < 2U) {
+                    sh->lag_streak = 0U;
+                    sh->lag_skip = 0U;
+                }
+            }
             uint32_t tot = 0;
             const uint8_t *base = (const uint8_t *)arr;
             const size_t lc = (size_t)fa_eol.list_count;
@@ -1742,6 +1887,16 @@ static void scout_atfork_child(void) {
     __atomic_store_n(&scout_ffm_owns_s0, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&scout_ffm_owns_s2, 0, __ATOMIC_RELEASE);
     scout_eol_owns_s2 = 0;
+    scout_tick_arr_cnt = 0U;
+    scout_tune_tick = 0U;
+    scout_tune_next_rearm = 16384U;
+    scout_tune_active = 0;
+    scout_tune_arm = -1;
+    scout_auto_paused = 0;
+    scout_auto_choice = -1;
+    scout_tune_enter_arm_valid = 0U;
+    memset(scout_tune_cycles, 0, sizeof(scout_tune_cycles));
+    memset(scout_tune_ticks, 0, sizeof(scout_tune_ticks));
 }
 
 static void scout_shutdown(void) {
@@ -1776,15 +1931,21 @@ static void scout_format_stats(char *buf, size_t cap) {
     for (uint32_t k = 0; k < fa_eol.list_count && k < FA_MAX_EOL_LISTS; k++) {
         if (scout_eol_plan_get(k)->state > 0) cal_cnt++;
     }
+    const char *auto_str = (!cfg_scout_auto || cfg_scout_lead_kb != 0) ? "manual" :
+                           scout_tune_active ? "tuning" :
+                           (scout_auto_choice == 0) ? "off" :
+                           (scout_auto_choice == 1) ? "L3/32" :
+                           (scout_auto_choice == 2) ? "L3/16" :
+                           (scout_auto_choice == 3) ? "L3/8" : "warmup";
     int pos = snprintf(buf, cap,
-             "[FA SCOUT] mode=%d thr=%d cpu=%d cpu2=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK ch=%d cal=%u runs=%llu ents=%llu ch2=%llu sk2=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
+             "[FA SCOUT] mode=%d thr=%d cpu=%d cpu2=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK auto=%s ch=%d cal=%u runs=%llu ents=%llu ch2=%llu sk2=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
              cfg_scout, cfg_scout_threads,
              __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED),
              __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_RELAXED),
              (double)scout_l2_bytes / 1024.0,
              (double)scout_l3_bytes / (1024.0 * 1024.0),
              (uint32_t)((scout_ht_sets * 2U * sizeof(ScoutHtEntry)) >> 10),
-             (__atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED) << 6) >> 10, cfg_scout_children, cal_cnt,
+             (__atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED) << 6) >> 10, auto_str, cfg_scout_children, cal_cnt,
              __atomic_load_n(&scout_stat_runs, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_ents, __ATOMIC_RELAXED),
              __atomic_load_n(&scout2_stat_ents, __ATOMIC_RELAXED),

@@ -548,3 +548,60 @@ int fa_test_scout_hardening(void) {
 
     return errs;
 }
+
+int fa_test_scout_autotune(void) {
+    ensure_init();
+    int errs = 0;
+
+    size_t s_l3 = scout_l3_bytes;
+    uint32_t s_ll = scout_lead_lines, s_lo = scout_lead_low;
+    int s_act = scout_tune_active, s_arm = scout_tune_arm;
+    int s_paused = scout_auto_paused, s_choice = scout_auto_choice;
+    uint32_t s_rearm = scout_tune_next_rearm, s_tick = scout_tune_tick;
+
+    scout_l3_bytes = 16ULL << 20;
+    // Case A: Arm 0 (OFF) fastest -> scout_auto_paused = 1, choice = 0
+    scout_tune_cycles[0] = 10000ULL; scout_tune_ticks[0] = 10U;
+    scout_tune_cycles[1] = 10500ULL; scout_tune_ticks[1] = 10U;
+    scout_tune_cycles[2] = 10200ULL; scout_tune_ticks[2] = 10U;
+    scout_tune_cycles[3] = 10800ULL; scout_tune_ticks[3] = 10U;
+    scout_tune_tick = 160U;
+    scout_tune_apply_decision();
+    if (scout_auto_paused != 1 || scout_auto_choice != 0) errs++;
+
+    // Case B: Arm 3 (L3/8 = 2 MiB) beats Arm 0 by >0.5% -> unpaused, lead = L3/8
+    scout_tune_cycles[0] = 10000ULL; scout_tune_ticks[0] = 10U;
+    scout_tune_cycles[1] = 10100ULL; scout_tune_ticks[1] = 10U;
+    scout_tune_cycles[2] = 9980ULL;  scout_tune_ticks[2] = 10U;
+    scout_tune_cycles[3] = 9700ULL;  scout_tune_ticks[3] = 10U;
+    scout_tune_apply_decision();
+    if (scout_auto_paused != 0 || scout_auto_choice != 3) errs++;
+    if (scout_lead_lines != scout_arm_lead_lines(3)) errs++;
+
+    // Case C: per-surface lag_skip activates after 4 consecutive zero-wait high-resync calls
+    ScoutSurfaceHint sh;
+    memset(&sh, 0, sizeof(sh));
+    ScoutShared saved_sh = scout_shared;
+    FaEolInfo saved_eol = fa_eol;
+    fa_eol.list_count = 0;
+    scout_shared.last_waits = 0U;
+    scout_shared.last_resyncs = 10U;
+    scout_tune_active = 0;
+    for (int i = 0; i < 4; i++) {
+        scout_call_exit(NULL, &sh, 0, 999999ULL);
+    }
+    if (!sh.lag_skip) errs++;
+    scout_shared.last_waits = 2U;
+    scout_shared.last_resyncs = 1U;
+    scout_call_exit(NULL, &sh, 0, 999999ULL);
+    if (sh.lag_skip || sh.lag_streak != 0U) errs++;
+    fa_eol = saved_eol;
+
+    scout_shared = saved_sh;
+    scout_l3_bytes = s_l3;
+    scout_lead_lines = s_ll; scout_lead_low = s_lo;
+    scout_tune_active = s_act; scout_tune_arm = s_arm;
+    scout_auto_paused = s_paused; scout_auto_choice = s_choice;
+    scout_tune_next_rearm = s_rearm; scout_tune_tick = s_tick;
+    return errs;
+}

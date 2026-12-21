@@ -53,6 +53,7 @@ static void ensure_init(void) {
         cfg_scout_cpu2     = env_flag("FA_SCOUT_CPU2",     -1);
         cfg_pin_threads    = env_flag("FA_PIN_THREADS",    0);
         cfg_main_cpu       = env_flag("FA_MAIN_CPU",       -1);
+        cfg_scout_auto     = env_flag("FA_SCOUT_AUTO",     1);
         if (cfg_scout_mgr < 0) cfg_scout_mgr = 0;
         if (cfg_scout_mgr > 3) cfg_scout_mgr = 3;
         if (cfg_scout_threads < 1) cfg_scout_threads = 1;

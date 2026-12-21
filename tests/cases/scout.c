@@ -54,6 +54,7 @@ int main(void) {
     // Verify scout2_walk_ring exits cleanly on epoch change while state stays 2
     CHECK(fa_test_scout2_epoch_exit() == 0, "scout2_walk_ring exits on epoch change");
     CHECK(fa_test_scout_hardening() == 0, "scout ep16 wrap, FFM PROT_NONE guard, shutdown race");
+    CHECK(fa_test_scout_autotune() == 0, "scout online A/B auto-tune and per-surface lag backoff");
 
     heap_check("end");
     return test_finish("scout");
