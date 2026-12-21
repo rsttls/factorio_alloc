@@ -176,115 +176,15 @@ static unsigned long long   scout_stat_mgr_objs;
 static unsigned long long   scout2_stat_ents;
 static unsigned long long   scout2_stat_skips;
 
-static int scout_read_file(const char *path, char *buf, size_t cap) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = read(fd, buf, cap - 1);
-    close(fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    return (int)n;
-}
-
-static size_t scout_parse_cache_size(const char *s) {
-    size_t val = 0;
-    while (*s >= '0' && *s <= '9') {
-        val = val * 10ULL + (size_t)(*s - '0');
-        s++;
-    }
-    if (*s == 'K' || *s == 'k') val <<= 10;
-    else if (*s == 'M' || *s == 'm') val <<= 20;
-    else if (*s == 'G' || *s == 'g') val <<= 30;
-    return val;
-}
-
-static void scout_parse_cpulist(const char *s, cpu_set_t *out) {
-    CPU_ZERO(out);
-    while (*s) {
-        while (*s == ' ' || *s == '\t' || *s == ',') s++;
-        if (*s < '0' || *s > '9') break;
-        int a = 0;
-        while (*s >= '0' && *s <= '9') { a = a * 10 + (*s - '0'); s++; }
-        int b = a;
-        if (*s == '-') {
-            s++;
-            b = 0;
-            while (*s >= '0' && *s <= '9') { b = b * 10 + (*s - '0'); s++; }
-        }
-        if (a < 0) a = 0;
-        if (b >= CPU_SETSIZE) b = CPU_SETSIZE - 1;
-        for (int c = a; c <= b; c++) CPU_SET(c, out);
-    }
-}
-
-static void scout_read_cache_info(int cpu, size_t *out_l2, size_t *out_l3,
-                                  cpu_set_t *out_l3_mask, const cpu_set_t *allowed) {
-    char path[128], buf[128];
-    *out_l2 = 512ULL << 10;
-    *out_l3 = 16ULL << 20;
-    *out_l3_mask = *allowed;
-
-    int found_l3 = 0;
-    for (int idx = 0; idx < 8; idx++) {
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index%d/level", cpu, idx);
-        if (scout_read_file(path, buf, sizeof(buf)) <= 0) continue;
-        int lvl = atoi(buf);
-        if (lvl == 2) {
-            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index%d/size", cpu, idx);
-            if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-                size_t sz = scout_parse_cache_size(buf);
-                if (sz >= (64ULL << 10)) *out_l2 = sz;
-            }
-        } else if (lvl == 3) {
-            found_l3 = 1;
-            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index%d/size", cpu, idx);
-            if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-                size_t sz = scout_parse_cache_size(buf);
-                if (sz >= (1ULL << 20)) *out_l3 = sz;
-            }
-            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index%d/shared_cpu_list", cpu, idx);
-            if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-                scout_parse_cpulist(buf, out_l3_mask);
-            }
-        }
-    }
-    if (!found_l3) {
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology/core_siblings_list", cpu);
-        if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-            scout_parse_cpulist(buf, out_l3_mask);
-        }
-    }
-}
-
-static void scout_read_siblings(int cpu, cpu_set_t *out) {
-    char path[128], buf[128];
-    CPU_ZERO(out);
-    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
-    if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-        scout_parse_cpulist(buf, out);
-    } else {
-        CPU_SET(cpu, out);
-    }
-}
-
-static int scout_read_max_freq(int cpu) {
-    char path[128], buf[64];
-    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-    if (scout_read_file(path, buf, sizeof(buf)) > 0) {
-        return atoi(buf);
-    }
-    return 0;
-}
-
 static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_scout_sibs) {
     if (main_cpu < 0) main_cpu = 0;
 
     cpu_set_t allowed, shared_l3, main_sibs;
     CPU_ZERO(&allowed);
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return -1;
+    if (fa_pin_get_allowed_mask(&allowed) != 0) return -1;
 
-    scout_read_cache_info(main_cpu, &scout_l2_bytes, &scout_l3_bytes, &shared_l3, &allowed);
-    scout_read_siblings(main_cpu, &main_sibs);
+    fa_topo_cache_info(main_cpu, &scout_l2_bytes, &scout_l3_bytes, &shared_l3, &allowed);
+    fa_topo_siblings(main_cpu, &main_sibs);
 
     size_t lead_bytes = (cfg_scout_lead_kb > 0)
                             ? ((size_t)cfg_scout_lead_kb << 10)
@@ -297,12 +197,15 @@ static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_s
     if (out_l3_mask) *out_l3_mask = shared_l3;
 
     if (cfg_scout_cpu >= 0 && cfg_scout_cpu < CPU_SETSIZE) {
-        if (out_scout_sibs) scout_read_siblings(cfg_scout_cpu, out_scout_sibs);
+        if (out_scout_sibs) fa_topo_siblings(cfg_scout_cpu, out_scout_sibs);
         return cfg_scout_cpu;
     }
 
-    // Strict L3-peer & non-sibling selection; prefer highest max_freq (P-cores),
-    // primary SMT thread, and higher core index (avoiding cpu0 when possible).
+    if (fa_pin_is_enabled()) {
+        return fa_pin_pick_last_l3_cpu(&allowed, &shared_l3, &main_sibs, NULL, out_scout_sibs);
+    }
+
+    // Strict L3 peer and non sibling selection, prefer highest max freq and primary thread
     int best = -1;
     int best_freq = -1;
     int best_primary = -1;
@@ -311,14 +214,8 @@ static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_s
         if (!CPU_ISSET(c, &shared_l3)) continue;
         if (CPU_ISSET(c, &main_sibs)) continue;
 
-        cpu_set_t csib;
-        scout_read_siblings(c, &csib);
-        int first = c;
-        for (int j = 0; j < c; j++) {
-            if (CPU_ISSET(j, &csib)) { first = j; break; }
-        }
-        int is_primary = (first == c) ? 1 : 0;
-        int freq = scout_read_max_freq(c);
+        int is_primary = fa_topo_is_primary(c);
+        int freq = fa_topo_max_freq(c);
         if (best < 0 ||
             freq > best_freq ||
             (freq == best_freq && is_primary > best_primary)) {
@@ -329,7 +226,7 @@ static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_s
     }
 
     if (best >= 0 && out_scout_sibs) {
-        scout_read_siblings(best, out_scout_sibs);
+        fa_topo_siblings(best, out_scout_sibs);
     } else if (out_scout_sibs) {
         CPU_ZERO(out_scout_sibs);
     }
@@ -340,18 +237,22 @@ static int scout_pick_second_cpu(int main_cpu, const cpu_set_t *shared_l3,
                                  const cpu_set_t *scout0_sibs,
                                  cpu_set_t *out_scout2_sibs) {
     if (cfg_scout_cpu2 >= 0 && cfg_scout_cpu2 < CPU_SETSIZE) {
-        if (out_scout2_sibs) scout_read_siblings(cfg_scout_cpu2, out_scout2_sibs);
+        if (out_scout2_sibs) fa_topo_siblings(cfg_scout_cpu2, out_scout2_sibs);
         return cfg_scout_cpu2;
     }
     if (main_cpu < 0) main_cpu = 0;
 
     cpu_set_t allowed, main_sibs;
     CPU_ZERO(&allowed);
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+    if (fa_pin_get_allowed_mask(&allowed) != 0) {
         if (out_scout2_sibs) CPU_ZERO(out_scout2_sibs);
         return -1;
     }
-    scout_read_siblings(main_cpu, &main_sibs);
+    fa_topo_siblings(main_cpu, &main_sibs);
+
+    if (fa_pin_is_enabled()) {
+        return fa_pin_pick_last_l3_cpu(&allowed, shared_l3, &main_sibs, scout0_sibs, out_scout2_sibs);
+    }
 
     int best = -1;
     int best_freq = -1;
@@ -362,14 +263,8 @@ static int scout_pick_second_cpu(int main_cpu, const cpu_set_t *shared_l3,
         if (CPU_ISSET(c, &main_sibs)) continue;
         if (CPU_ISSET(c, scout0_sibs)) continue;
 
-        cpu_set_t csib;
-        scout_read_siblings(c, &csib);
-        int first = c;
-        for (int j = 0; j < c; j++) {
-            if (CPU_ISSET(j, &csib)) { first = j; break; }
-        }
-        int is_primary = (first == c) ? 1 : 0;
-        int freq = scout_read_max_freq(c);
+        int is_primary = fa_topo_is_primary(c);
+        int freq = fa_topo_max_freq(c);
         if (best < 0 ||
             freq > best_freq ||
             (freq == best_freq && is_primary > best_primary)) {
@@ -380,7 +275,7 @@ static int scout_pick_second_cpu(int main_cpu, const cpu_set_t *shared_l3,
     }
 
     if (best >= 0 && out_scout2_sibs) {
-        scout_read_siblings(best, out_scout2_sibs);
+        fa_topo_siblings(best, out_scout2_sibs);
     } else if (out_scout2_sibs) {
         CPU_ZERO(out_scout2_sibs);
     }
@@ -1166,7 +1061,8 @@ static void scout_apply_affinity(int cpu) {
 
 static void *scout_thread_fn(void *arg) {
     (void)arg;
-    scout_apply_affinity(scout_pinned_cpu);
+    fa_pin_register_scout(0, (pid_t)syscall(SYS_gettid),
+                          __atomic_load_n(&scout_pinned_cpu, __ATOMIC_ACQUIRE));
     scout_grace_tsc = scout_calibrate_grace_tsc();
 
     uint64_t seen_epoch = 0;
@@ -1233,12 +1129,14 @@ static void *scout_thread_fn(void *arg) {
         }
         syscall(SYS_futex, &scout_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
     }
+    fa_pin_set_scout_tid(0, 0);
     return NULL;
 }
 
 static void *scout2_thread_fn(void *arg) {
     (void)arg;
-    scout_apply_affinity(scout2_pinned_cpu);
+    fa_pin_register_scout(1, (pid_t)syscall(SYS_gettid),
+                          __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_ACQUIRE));
 
     uint64_t seen_epoch = 0;
     for (;;) {
@@ -1297,6 +1195,7 @@ static void *scout2_thread_fn(void *arg) {
         }
         syscall(SYS_futex, &scout2_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
     }
+    fa_pin_set_scout_tid(1, 0);
     return NULL;
 }
 
@@ -1313,7 +1212,7 @@ static void scout_ensure_started(void) {
         return;
     }
 
-    int main_cpu = sched_getcpu();
+    int main_cpu = fa_pin_is_enabled() ? fa_pin_main_cpu() : sched_getcpu();
     int pinned = scout_pick_cpu(main_cpu, &scout_main_l3_mask, &scout_core_siblings);
     __atomic_store_n(&scout_pinned_cpu, pinned, __ATOMIC_RELEASE);
     if (pinned < 0) {
@@ -1365,7 +1264,7 @@ static void scout_ensure_started(void) {
     sigset_t all_sigs, old_sigs;
     sigfillset(&all_sigs);
     (void)pthread_sigmask(SIG_SETMASK, &all_sigs, &old_sigs);
-    int rc = pthread_create(&scout_thread, &attr, scout_thread_fn, NULL);
+    int rc = fa_pin_real_pthread_create(&scout_thread, &attr, scout_thread_fn, NULL);
     (void)pthread_sigmask(SIG_SETMASK, &old_sigs, NULL);
     pthread_attr_destroy(&attr);
 
@@ -1402,7 +1301,7 @@ static void scout_ensure_started(void) {
                 pthread_attr_init(&attr2);
                 pthread_attr_setstacksize(&attr2, 256ULL << 10);
                 (void)pthread_sigmask(SIG_SETMASK, &all_sigs, &old_sigs);
-                int rc2 = pthread_create(&scout2_thread, &attr2, scout2_thread_fn, NULL);
+                int rc2 = fa_pin_real_pthread_create(&scout2_thread, &attr2, scout2_thread_fn, NULL);
                 (void)pthread_sigmask(SIG_SETMASK, &old_sigs, NULL);
                 pthread_attr_destroy(&attr2);
                 if (rc2 == 0) {
@@ -1438,7 +1337,7 @@ static ScoutSurfaceHint *scout_surface_hint(void *arr) {
 static inline void scout_check_migration(void) {
     if (cfg_scout_cpu >= 0 && cfg_scout_cpu2 >= 0) return;
     if ((++scout_mig_check_cnt & 63U) != 0U) return;
-    int cur_cpu = sched_getcpu();
+    int cur_cpu = fa_pin_is_enabled() ? fa_pin_main_cpu() : sched_getcpu();
     if (cur_cpu < 0 || cur_cpu >= CPU_SETSIZE) return;
     int bad0 = (cfg_scout_cpu < 0) &&
                (!CPU_ISSET(cur_cpu, &scout_main_l3_mask) ||
@@ -1501,6 +1400,7 @@ static uint64_t scout2_wake(int job_kind, void *mgr_ptr, uint64_t start_tsc, int
 
 static inline void scout_call_enter(void *arr, void *iter, ScoutSurfaceHint **out_sh, int *out_skip,
                                     uint64_t *out_epoch) {
+    fa_pin_on_tick();
     if (__builtin_expect(!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE), 0)) {
         scout_ensure_started();
     } else if (__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE)) {

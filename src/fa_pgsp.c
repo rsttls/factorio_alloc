@@ -542,11 +542,13 @@ static void pgsp_record_eol_common(void *arr) {
 }
 
 static void hook_eol_update_3arg(void *arr, int flag, void *iter) {
+    fa_pin_on_tick();
     pgsp_record_eol_common(arr);
     ((pgsp_eol_3arg_fn)orig_eol_raw)(arr, flag, iter);
 }
 
 static void hook_eol_update_2arg(void *arr, void *iter) {
+    fa_pin_on_tick();
     pgsp_record_eol_common(arr);
     ((pgsp_eol_2arg_fn)orig_eol_raw)(arr, iter);
 }
@@ -998,6 +1000,7 @@ static void install_pgsp_hooks(void) {
     if (fa_eol.valid) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
+        pgsp_eol_hook_active = ok_eol ? 1 : 0;
     }
     if (fa_cbm.valid) {
         ok_cbm = install_trampoline_auto(fa_cbm.addr, fa_cbm.func_len,

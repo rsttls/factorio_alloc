@@ -1651,6 +1651,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_tlm, 0, sizeof(fa_tlm));
     memset(&fa_enm, 0, sizeof(fa_enm));
     memset(&fa_ffm, 0, sizeof(fa_ffm));
+    memset(&fa_tick, 0, sizeof(fa_tick));
 
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
@@ -1666,6 +1667,7 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_enm_2x = NULL;
     const SymEntry *s_enm_11 = NULL;
     const SymEntry *s_ffm = NULL;
+    const SymEntry *s_tick = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
 
@@ -1699,6 +1701,8 @@ static void fa_factorio_discover(void) {
             s_enm_11 = &sym_table[i];
         } else if (!s_ffm && strcmp(name, "_ZN16FluidFlowManager6updateEj") == 0) {
             s_ffm = &sym_table[i];
+        } else if (!s_tick && strcmp(name, "_ZN8Scenario10updateStepEv") == 0) {
+            s_tick = &sym_table[i];
         }
     }
 
@@ -1774,13 +1778,22 @@ static void fa_factorio_discover(void) {
         size_t flen = (size_t)(s_ffm->end - s_ffm->start);
         (void)fa_decode_ffm_code((const uint8_t *)addr, flen, addr, &fa_ffm);
     }
+
+    if (s_tick) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_tick->start;
+        size_t flen = (size_t)(s_tick->end - s_tick->start);
+        fa_tick.addr     = addr;
+        fa_tick.func_len = flen;
+        fa_tick.valid    = (flen >= 14U) ? 1 : 0;
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
         (!cb_detour_active && !tl_detour_active && !scout_detour_active &&
-         !scout_enm_detour_active && !scout_ffm_detour_active && !pgsp_rec_active)) {
+         !scout_enm_detour_active && !scout_ffm_detour_active && !pgsp_rec_active &&
+         !fa_tick.valid)) {
         buf[0] = '\0';
         return;
     }
@@ -1855,11 +1868,13 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if ((size_t)pos < cap) {
         if (fa_ffm.valid) {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d\n",
+                            "ffm:fl=0x%x,b=0x%x/0x%x,seg=0x%x,pre=%d%s\n",
                             fa_ffm.flag_off, fa_ffm.begin_off, fa_ffm.end_off,
-                            fa_ffm.seg_ptr_off, fa_ffm.pre_claimed);
+                            fa_ffm.seg_ptr_off, fa_ffm.pre_claimed,
+                            fa_tick.valid ? " | tick:ok" : "");
         } else {
-            pos += snprintf(buf + pos, cap - (size_t)pos, "ffm:off\n");
+            pos += snprintf(buf + pos, cap - (size_t)pos, "ffm:off%s\n",
+                            fa_tick.valid ? " | tick:ok" : "");
         }
     }
 }

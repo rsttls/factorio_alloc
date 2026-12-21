@@ -1,7 +1,7 @@
 CC      ?= gcc
 CFLAGS  ?= -O3 -march=native -Wall -Wextra -Werror
 FA_FLAGS := -fno-plt -shared -fPIC
-LDFLAGS ?= -pthread
+LDFLAGS ?= -pthread -ldl
 SRCS    := factorio_alloc.c $(wildcard src/*.h src/*.c)
 TARGET  := libfactorio_alloc.so
 

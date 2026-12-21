@@ -139,11 +139,18 @@ typedef struct {
     FaChildSpec ch[FA_MAX_CHILDREN];
 } FaListPlan;
 
-static FaEolInfo fa_eol;
-static FaCbmInfo fa_cbm;
-static FaTlmInfo fa_tlm;
-static FaEnmInfo fa_enm;
-static FaFfmInfo fa_ffm;
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    int       valid;
+} FaTickInfo;
+
+static FaEolInfo  fa_eol;
+static FaCbmInfo  fa_cbm;
+static FaTlmInfo  fa_tlm;
+static FaEnmInfo  fa_enm;
+static FaFfmInfo  fa_ffm;
+static FaTickInfo fa_tick;
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
@@ -401,6 +408,7 @@ static int             cfg_pgsp_inner_max = 0;     // max inner-object offset ac
 static int             cfg_pgsp_scan_max  = 4096;  // max slot body size (bytes) scanned by BFS
 static uint32_t        pgsp_cold_start_page = 0;
 static int             pgsp_rec_active    = 0;
+static int             pgsp_eol_hook_active = 0;
 
 typedef struct PgspOrdHdr {
     struct PgspOrdHdr *next_retired;
@@ -450,6 +458,8 @@ static int             cfg_scout_cpu      = -1;    // -1=auto physical core shar
 static int             cfg_scout_mgr      = 0;     // bit 0=ElectricNetworkManager, bit 1=FluidFlowManager
 static int             cfg_scout_threads  = 1;     // 1=single scout, 2=dual-scout split pipeline
 static int             cfg_scout_cpu2     = -1;    // -1=auto 2nd non-sibling physical core sharing L3
+static int             cfg_pin_threads    = 0;     // 0 off, 1 pin tick and scout, 2 confine workers to tick L3
+static int             cfg_main_cpu       = -1;    // auto best primary core, or explicit tick CPU
 static int             scout_detour_active = 0;
 static int             scout_enm_detour_active = 0;
 static int             scout_ffm_detour_active = 0;
@@ -722,6 +732,12 @@ static void    install_pgsp_hooks(void);
 static void    install_cbm_detour(void);
 static void    install_tl_detour(void);
 static void    install_scout_hook(void);
+static void    fa_pin_init(void);
+static void    install_pin_hook(void);
+static void    fa_pin_atfork_prepare(void);
+static void    fa_pin_atfork_parent(void);
+static void    fa_pin_atfork_child(void);
+static void    fa_pin_format_stats(char *buf, size_t cap);
 static void    scout_atfork_child(void);
 static void    scout_shutdown(void);
 static void    scout_format_stats(char *buf, size_t cap);

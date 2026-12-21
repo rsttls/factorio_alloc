@@ -3,6 +3,7 @@
 `factorio_alloc` includes two opt-in software-prefetching accelerators that run **universally across Factorio 1.1, 2.0, 2.1+, and future matching builds** with zero BuildID gates, zero hardcoded addresses, and zero hardcoded struct offsets.
 
 - **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` with optional `ElectricNetworkManager` / `FluidFlowManager` (`FA_SCOUT_MGR`) and dual-scout split pipeline (`FA_SCOUT_THREADS=2`).
+- **`FA_PIN_THREADS`** — automatic tick-thread and prefetcher CPU pinning (`src/fa_thread_pin.c`): pins the active tick thread (`Scenario::updateStep` / `EntityOrderList::update`, seamlessly following Main Menu → `GameUpdate` transitions) to `FA_MAIN_CPU` (or auto-selected highest-ranked primary core on the largest L3 domain), keeps all other game threads off that CPU via a `pthread_create` hook and `/proc/self/task` migration, and places `FA_SCOUT` thread(s) on `FA_SCOUT_CPU` (or the last allowed CPU(s) sharing that L3).
 - **`FA_CB_OPT`** — batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` (kept alongside `FA_SCOUT`).
 - **`FA_TL_OPT`** — universal `TransportLineManager::update` batched 2-ahead AMAC child-prefetch detour (Factorio `2.0` / `2.1+`, eliminating the old synchronous `n3` stall).
 
@@ -105,10 +106,16 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT` | `0` | Dedicated L3-pinned scout prefetch thread on `EntityOrderList::update` (`0`=off, `1`=`prefetcht0`, `2`=`prefetcht2`, `3`=demand load). |
 | `FA_SCOUT_LEAD_KB` | `0` *(auto)* | Scout lead window in KiB (`0`=auto `L3/16`, clamped `[256, 4096]` KiB; `1024 KiB` on 16 MiB L3). |
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
-| `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread). |
+| `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread, or the last allowed L3-peer CPU when `FA_PIN_THREADS>0`). |
 | `FA_SCOUT_MGR` | `0` | Opt-in bitmask for time-paced manager prefetching (`bit 0`=`ElectricNetworkManager`, `bit 1`=`FluidFlowManager`; `0..3`). |
 | `FA_SCOUT_THREADS` | `1` | `1`=single scout thread; `2`=dual-scout split pipeline (Scout 0 prefetches bodies, Scout 1 chases 1/2/3-hop children via 4096-entry SPSC ring or handles `FluidFlowManager`). Recommended mainly for `1.1 SE` or `8C+`/large-L3 CPUs (`-0.7%` to `-2.1%` on 6C/12T `2.1.28`). |
 | `FA_SCOUT_CPU2` | `-1` *(auto)* | Pin second scout thread to a specific logical CPU (`-1`=auto second distinct non-sibling physical core sharing L3). |
+
+### `FA_PIN_THREADS` (Tick Thread & Prefetcher CPU Pinning)
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_PIN_THREADS` | `0` | `0`=off; `1`=pin the active tick thread to one core, move all other game threads to the remaining CPUs of the process, and place `FA_SCOUT` on `FA_SCOUT_CPU` (or the last allowed L3-peer CPU when auto); `2`=also confine other game threads to the tick thread's L3 cache domain (e.g., X3D CCD0 without needing external `taskset`). |
+| `FA_MAIN_CPU` | `-1` *(auto)* | Explicit logical CPU for the active tick thread (`-1`=auto primary SMT thread with largest L3, highest CPPC/preferred-core rank or max frequency, avoiding CPU 0). |
 
 ### `FA_TL_OPT` (`TransportLineManager` Detour, Factorio `2.0`/`2.1+`)
 | Variable | Default | Description |

@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <elf.h>
 #include <pthread.h>
 #include <sched.h>
@@ -44,6 +45,7 @@
 #include "src/fa_factorio.c"
 #include "src/fa_cb.c"
 #include "src/fa_tl.c"
+#include "src/fa_thread_pin.c"
 #include "src/fa_pgsp.c"
 #include "src/fa_scout.c"
 #include "src/fa_alloc.c"

@@ -53,7 +53,7 @@ For maximum UPS on top of the core allocator, see:
 
 ## Building & Testing
 
-Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers). The codebase is organized under `src/` (`fa_types.h`, `fa_unwrap.c`, `fa_sym.c`, `fa_pool.c`, `fa_factorio.c`, `fa_cb.c`, `fa_tl.c`, `fa_pgsp.c`, `fa_scout.c`, `fa_alloc.c`) and unified through `factorio_alloc.c`:
+Requires only `gcc` and `glibc` (no `libmimalloc` or third-party headers). The codebase is organized under `src/` (`fa_types.h`, `fa_unwrap.c`, `fa_sym.c`, `fa_pool.c`, `fa_factorio.c`, `fa_cb.c`, `fa_tl.c`, `fa_thread_pin.c`, `fa_pgsp.c`, `fa_scout.c`, `fa_alloc.c`) and unified through `factorio_alloc.c`:
 
 ```bash
 make            # native build (-march=native)
@@ -134,7 +134,7 @@ FA_FORCE_INIT=1 FA_POOL_GB=-1 LD_PRELOAD=/path/to/libfactorio_alloc.so your_prog
 | `FA_ALLOW_8B` | `0` | Pack `1..8 B` allocations into `8 B` slots (`0` uses `16 B`). |
 | `FA_TIGHT` | `0` | Use uncolored tight slots for `2120 B` (`2128 B`) and `4640 B` (`4640 B`). |
 
-For `FA_PGSP_*` options see [PGSP.md](PGSP.md). For `FA_SCOUT_*` and `FA_CB_*` options see [PREFETCHING.md](PREFETCHING.md).
+For `FA_PGSP_*` options see [PGSP.md](PGSP.md). For `FA_SCOUT_*`, `FA_PIN_THREADS`/`FA_MAIN_CPU`, and `FA_CB_*` options see [PREFETCHING.md](PREFETCHING.md).
 
 ## Compatibility & Notes
 
