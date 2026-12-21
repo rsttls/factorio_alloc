@@ -65,7 +65,7 @@ static void ensure_init(void) {
         cfg_pgsp_children  = env_flag("FA_PGSP_CHILDREN",  1);
         cfg_pgsp_ext       = env_flag("FA_PGSP_EXT",       0);
         cfg_pgsp_cold_tier = env_flag("FA_PGSP_COLD_TIER", 0);
-        cfg_pgsp_hot_slice = env_flag("FA_PGSP_HOT_SLICE", 1);
+        cfg_pgsp_hot_slice = env_flag("FA_PGSP_HOT_SLICE", 0);
         cfg_pgsp_hops      = env_flag("FA_PGSP_HOPS",      0);
         cfg_pgsp_chunk     = env_flag("FA_PGSP_CHUNK",     0);
         cfg_pgsp_hub_cap   = env_flag("FA_PGSP_HUB_CAP",   32);
