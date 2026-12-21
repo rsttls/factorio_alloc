@@ -1669,18 +1669,24 @@ static void hook_eol_scout_3arg(void *arr, int flag, void *iter) {
     ScoutSurfaceHint *sh = NULL;
     int skip = 1;
     uint64_t ep = 0;
+    int set_sh = (cfg_surf_shard > 0 && !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE));
+    if (set_sh) tls_surf_shard = ((uint32_t)(hash64((uintptr_t)arr) & 7U)) + 1U;
     scout_call_enter(arr, iter, &sh, &skip, &ep);
     ((eol_update_3arg_fn)orig_scout_eol_raw)(arr, flag, iter);
     scout_call_exit(arr, sh, skip, ep);
+    if (set_sh) tls_surf_shard = 0U;
 }
 
 static void hook_eol_scout_2arg(void *arr, void *iter) {
     ScoutSurfaceHint *sh = NULL;
     int skip = 1;
     uint64_t ep = 0;
+    int set_sh = (cfg_surf_shard > 0 && !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE));
+    if (set_sh) tls_surf_shard = ((uint32_t)(hash64((uintptr_t)arr) & 7U)) + 1U;
     scout_call_enter(arr, iter, &sh, &skip, &ep);
     ((eol_update_2arg_fn)orig_scout_eol_raw)(arr, iter);
     scout_call_exit(arr, sh, skip, ep);
+    if (set_sh) tls_surf_shard = 0U;
 }
 
 static inline uint64_t scout_mgr_wake(int job_kind, void *mgr_ptr, uint64_t start_tsc) {

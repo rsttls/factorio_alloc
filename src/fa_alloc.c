@@ -31,6 +31,7 @@ static void ensure_init(void) {
         cfg_next_fit       = env_flag("FA_NEXT_FIT",       1);
         cfg_sym            = env_flag("FA_SYM",            1);
         cfg_sym_cat        = env_flag("FA_SYM_CAT",        0);
+        cfg_surf_shard     = env_flag("FA_SURF_SHARD",     0);
         cfg_tier           = env_flag("FA_TIER",           0);
         cfg_huge_text      = env_flag("FA_HUGE_TEXT",      0);
         cfg_cb_opt         = env_flag("FA_CB_OPT",         0);
@@ -504,6 +505,7 @@ static void atfork_child(void) {
     __atomic_store_n(&scout_init_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&pgsp_rec_lock, 0, __ATOMIC_RELEASE);
     fa_pin_atfork_child();
+    tls_surf_shard = 0U;
     scout_atfork_child();
 }
 
@@ -576,7 +578,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -589,7 +591,7 @@ static void on_exit_stats(void) {
         __atomic_load_n(&stat_wrap_misses, __ATOMIC_RELAXED),
         cfg_lazy, cfg_align64, cfg_odd64, cfg_pc_shift, cfg_color_kb,
         cfg_even_color, cfg_recycle_hyst, cfg_wtls, cfg_next_fit,
-        cfg_sym, sym_count, cfg_sym_cat, cfg_tier,
+        cfg_sym, sym_count, cfg_sym_cat, cfg_surf_shard, cfg_tier,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cfg_tl_opt, cfg_tl_batch, tl_detour_active,
@@ -681,8 +683,11 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
 
     int use_sym = (cfg_sym && sym_count > 0);
     uintptr_t bucket_pc = use_sym ? caller : (cfg_pc_shift ? (caller >> cfg_pc_shift) : caller);
+    uint64_t shard_tag = (__builtin_expect(cfg_surf_shard > 0 && tls_surf_shard != 0U, 0))
+                             ? (uint64_t)tls_surf_shard
+                             : 0ULL;
     uint64_t key = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
-                   ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL);
+                   ((shard_tag << 44) ^ ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL));
     uint64_t h64 = hash64(key);
     uint32_t tidx = (uint32_t)(h64 & (TLS_PC_CACHE_SIZE - 1));
     if (__builtin_expect(tls_pc_cache[tidx].key == key, 1)) {
@@ -750,6 +755,10 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
                     } else {
                         fkey = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
                                (se->start & 0x0000FFFFFFFFFFFFULL);
+                        if (shard_tag != 0ULL && next_arena < 6144U &&
+                            !(pgsp_entries && pgsp_find_entry(se->start, class_slots[bclass]) != NULL)) {
+                            fkey ^= (shard_tag << 44);
+                        }
                         aid = func_arena_find(fkey);
                     }
                 }

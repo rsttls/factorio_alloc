@@ -243,6 +243,7 @@ typedef struct WtlsCache {
 #define WTLS_EXITED ((WtlsCache *)(uintptr_t)1)
 
 static __thread __attribute__((tls_model("initial-exec"))) int tls_is_main;
+static __thread __attribute__((tls_model("initial-exec"))) uint32_t tls_surf_shard;
 static __thread __attribute__((tls_model("initial-exec"))) WtlsCache *tls_wtls_ptr;
 static pthread_key_t wtls_key;
 static int           wtls_key_ready;
@@ -528,6 +529,7 @@ static int            cfg_tight_big    = 0;
 static int            cfg_next_fit     = 1;  // keep filling the previous slab in slot order
 static int            cfg_sym          = 1;  // resolve ELF .symtab enclosing function per caller
 static int            cfg_sym_cat      = 0;  // semantic cross-function Factorio categorization (0 = sym_fn)
+static int            cfg_surf_shard   = 0;  // 1=per-surface post-load churn sharding (opt-in)
 static int            cfg_tier         = 0;  // 0=off, 1=load-tmp only, 2=+passive/cold, 3=+ForceData chart
 static int            cfg_huge_text    = 0;  // 0=off, 1=.text only, 2=.text+.rodata+.data.rel.ro
 static size_t         huge_text_bytes  = 0;
