@@ -1913,6 +1913,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_ffm, 0, sizeof(fa_ffm));
     memset(&fa_tick, 0, sizeof(fa_tick));
     memset(&fa_hbm, 0, sizeof(fa_hbm));
+    memset(&fa_map_load, 0, sizeof(fa_map_load));
 
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
@@ -1935,6 +1936,7 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_hbm_grp = NULL;
     const SymEntry *s_chunk_c2 = NULL;
     const SymEntry *s_chunk_c1 = NULL;
+    const SymEntry *s_map_load = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
 
@@ -1987,6 +1989,10 @@ static void fa_factorio_discover(void) {
                    strncmp(name, "_ZN5ChunkC1ER7SurfaceRK13ChunkPosition", 38) == 0 &&
                    !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
             s_chunk_c1 = &sym_table[i];
+        } else if (!s_map_load &&
+                   strncmp(name, "_ZN3Map8loadDataER15MapDeserialiser", 35) == 0 &&
+                   !strstr(name, ".clone") && !strstr(name, ".isra") && !strstr(name, ".part")) {
+            s_map_load = &sym_table[i];
         }
     }
 
@@ -2097,14 +2103,24 @@ static void fa_factorio_discover(void) {
             fa_chunk.valid    = 1;
         }
     }
+
+    if (s_map_load) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_map_load->start;
+        size_t flen = (size_t)(s_map_load->end - s_map_load->start);
+        if (flen >= 32U && fa_decode_prologue_len((const uint8_t *)addr, flen) >= 14U) {
+            fa_map_load.addr     = addr;
+            fa_map_load.func_len = flen;
+            fa_map_load.valid    = 1;
+        }
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
         (!cb_detour_active && !tl_detour_active && !scout_detour_active &&
-         !scout_enm_detour_active && !scout_ffm_detour_active && !pgsp_rec_active &&
-         !fa_tick.valid)) {
+         !scout_enm_detour_active && !scout_ffm_detour_active &&
+         !pgsp_rec_active && !auto_pgsp_hook_active && !fa_tick.valid)) {
         buf[0] = '\0';
         return;
     }
@@ -2200,14 +2216,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if ((size_t)pos < cap) {
         if (fa_hbm.valid) {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "hbm:v=0x%x/0x%x,nb=0x%x/0x%x(s=0x%x) | chunk:%s%s\n",
+                            "hbm:v=0x%x/0x%x,nb=0x%x/0x%x(s=0x%x) | chunk:%s | mapload:%s%s\n",
                             fa_hbm.vec_begin_off, fa_hbm.vec_end_off,
                             fa_hbm.net_buf_begin_off, fa_hbm.net_buf_end_off,
                             fa_hbm.buf_stride, fa_chunk.valid ? "on" : "off",
+                            fa_map_load.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         } else {
             pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "hbm:off | chunk:%s%s\n", fa_chunk.valid ? "on" : "off",
+                            "hbm:off | chunk:%s | mapload:%s%s\n",
+                            fa_chunk.valid ? "on" : "off",
+                            fa_map_load.valid ? "on" : "off",
                             fa_tick.valid ? " | tick:ok" : "");
         }
     }

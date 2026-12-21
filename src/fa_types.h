@@ -141,6 +141,12 @@ typedef struct {
 } FaChunkInfo;
 
 typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    int       valid;
+} FaMapLoadInfo;
+
+typedef struct {
     uint16_t off;
     uint16_t sub_off;
     uint16_t sub2_off;
@@ -176,7 +182,8 @@ static FaEnmInfo   fa_enm;
 static FaFfmInfo   fa_ffm;
 static FaHbmInfo   fa_hbm;
 static FaChunkInfo fa_chunk;
-static FaTickInfo  fa_tick;
+static FaTickInfo    fa_tick;
+static FaMapLoadInfo fa_map_load;
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
@@ -424,8 +431,13 @@ typedef struct {
 
 static char            cfg_pgsp_record_buf[4096];
 static char            cfg_pgsp_replay_buf[4096];
+static char            cfg_pgsp_auto_dir_buf[2048];
 static const char     *cfg_pgsp_record    = NULL;
 static const char     *cfg_pgsp_replay    = NULL;
+static const char     *cfg_pgsp_auto_dir  = NULL;
+static int             cfg_pgsp_auto      = 0;     // 1=opt-in Map::loadData auto record/replay
+static int             auto_pgsp_hook_active = 0;
+static int             auto_pgsp_done_write  = 0;
 static int             cfg_pgsp_start     = 50;
 static int             cfg_pgsp_end       = 1050;
 static int             cfg_pgsp_stride    = 10;
@@ -456,6 +468,7 @@ static uint32_t      **pgsp_slab_ord;
 static PgspOrdHdr     *pgsp_ord_retired_head;
 static uint32_t        pgsp_rec_ord[MAX_ARENAS];
 static uint32_t        pgsp_rec_snap_ord[MAX_ARENAS];
+static uint32_t        pgsp_rec_map_cap[MAX_ARENAS];
 static uint32_t       *pgsp_rank_map[MAX_ARENAS];
 static uint16_t       *pgsp_hit_cnt[MAX_ARENAS];
 static uint16_t       *pgsp_last_sample[MAX_ARENAS];
@@ -797,8 +810,14 @@ static void    pool_free_pages(uint32_t start_page, uint32_t npages);
 static inline void arena_heap_push(Arena *a, uint32_t pidx);
 static inline void arena_heap_remove(Arena *a, uint32_t pidx);
 static void    pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start);
+static void    pgsp_record_cbm_common(void *cbm_ptr);
+static void    pgsp_reset_record_state_locked(void);
+static void    pgsp_replay_finish(Arena *a, uint16_t aid);
+static void    pgsp_teardown_replay_all(void);
+static void    pgsp_maybe_finish_auto_record(uint32_t t);
 static void    pgsp_write_profile(void);
 static void    install_pgsp_hooks(void);
+static void    install_auto_pgsp_hook(void);
 static void    install_cbm_detour(void);
 static void    install_tl_detour(void);
 static void    install_scout_hook(void);

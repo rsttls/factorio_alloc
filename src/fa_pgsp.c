@@ -196,6 +196,7 @@ static int pgsp_ensure_arena_rec(uint16_t aid, uint32_t cap) {
         pgsp_hit_cnt[aid]     = hc;
         pgsp_last_sample[aid] = ls;
         pgsp_min_wave[aid]    = mw;
+        pgsp_rec_map_cap[aid] = cap;
     }
     if (cfg_pgsp_hops > 0 && !pgsp_fanin[aid]) {
         uint16_t *fi = (uint16_t *)mmap(NULL, (size_t)cap * sizeof(uint16_t),
@@ -860,6 +861,7 @@ static void pgsp_record_eol_common(void *arr) {
         }
     }
     futex_unlock(&pgsp_rec_lock);
+    pgsp_maybe_finish_auto_record(t);
 }
 
 static void hook_eol_update_3arg(void *arr, int flag, void *iter) {
@@ -874,11 +876,10 @@ static void hook_eol_update_2arg(void *arr, void *iter) {
     ((pgsp_eol_2arg_fn)orig_eol_raw)(arr, iter);
 }
 
-static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
-    if (worker_idx == 0U) {
-        uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
-        pgsp_maybe_snapshot(t);
-        if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
+static void pgsp_record_cbm_common(void *cbm_ptr) {
+    uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
+    pgsp_maybe_snapshot(t);
+    if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
             uint16_t sid = pgsp_sample_id_for_tick(t);
             uint8_t *cbm = (uint8_t *)cbm_ptr;
             void *const *begin = *(void *const *const *)(cbm + fa_cbm.begin_off);
@@ -1019,6 +1020,12 @@ static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
             }
             futex_unlock(&pgsp_rec_lock);
         }
+    pgsp_maybe_finish_auto_record(t);
+}
+
+static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
+    if (worker_idx == 0U) {
+        pgsp_record_cbm_common(cbm_ptr);
     }
     orig_cbm_update(cbm_ptr, worker_idx);
 }
@@ -1114,6 +1121,7 @@ static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
         pgsp_record_tlm_groups(gb, ge, t);
     }
     ((pgsp_tlm_11_fn)orig_tlm_raw)(tlm_ptr, map_tick, tp);
+    pgsp_maybe_finish_auto_record(t);
 }
 
 static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
@@ -1396,17 +1404,22 @@ static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
     int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_hbm = 0, ok_chk = 0;
-    if (fa_eol.valid) {
+    if (fa_eol.valid && !orig_eol_raw && !scout_detour_active) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
         pgsp_eol_hook_active = ok_eol ? 1 : 0;
+    } else if (orig_eol_raw || scout_detour_active) {
+        ok_eol = 1;
     }
-    if (fa_cbm.valid) {
+    if (fa_cbm.valid && !orig_cbm_update && !cb_detour_active) {
         ok_cbm = install_trampoline_auto(fa_cbm.addr, fa_cbm.func_len,
                                          (void *)&hook_cbm_record, (void **)&orig_cbm_update);
         if (ok_cbm) pgsp_has_tick_hook = 1;
+    } else if (orig_cbm_update || cb_detour_active) {
+        ok_cbm = 1;
+        pgsp_has_tick_hook = 1;
     }
-    if (fa_tlm.valid) {
+    if (fa_tlm.valid && !orig_tlm_raw && !tl_detour_active) {
         if (fa_tlm.is_v11) {
             ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
                                              (void *)&hook_tlm_record_11, &orig_tlm_raw);
@@ -1415,23 +1428,25 @@ static void install_pgsp_hooks(void) {
             ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
                                              (void *)&hook_tlm_record_2x, &orig_tlm_raw);
         }
+    } else if (orig_tlm_raw) {
+        ok_tlm = 1;
     }
     if (cfg_pgsp_ext > 0) {
-        if (fa_enm.valid) {
+        if (fa_enm.valid && !orig_enm_raw && !scout_enm_detour_active) {
             void *eh = fa_enm.is_v11 ? (void *)&hook_enm_record_11 : (void *)&hook_enm_record_2x;
             ok_enm = install_trampoline_auto(fa_enm.addr, fa_enm.func_len, eh, &orig_enm_raw);
         }
-        if (fa_ffm.valid) {
+        if (fa_ffm.valid && !orig_ffm_raw && !scout_ffm_detour_active) {
             size_t flen = fa_ffm.func_len - (fa_ffm.hook_addr - fa_ffm.addr);
             ok_ffm = install_trampoline_auto(fa_ffm.hook_addr, flen,
                                              (void *)&hook_ffm_record, &orig_ffm_raw);
         }
-        if (fa_hbm.valid) {
+        if (fa_hbm.valid && !orig_hbm_raw) {
             ok_hbm = install_trampoline_auto(fa_hbm.addr, fa_hbm.func_len,
                                              (void *)&hook_hbm_record, &orig_hbm_raw);
         }
     }
-    if (cfg_pgsp_chunk > 0 && fa_chunk.valid) {
+    if (cfg_pgsp_chunk > 0 && fa_chunk.valid && !orig_chunk_ctor) {
         ok_chk = install_trampoline_auto(fa_chunk.addr, fa_chunk.func_len,
                                          (void *)&hook_chunk_ctor, &orig_chunk_ctor);
     }
@@ -1711,6 +1726,15 @@ static void pgsp_write_profile_locked(void) {
         }
     }
 
+    if (cfg_pgsp_auto > 0 && nent == 0U) {
+        if (pgsp_chunks) {
+            munmap(pgsp_chunks, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec));
+            pgsp_chunks = NULL;
+            pgsp_chunk_cnt = 0U;
+        }
+        return;
+    }
+
     char tmp_path[sizeof(cfg_pgsp_record_buf) + 32];
     int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", cfg_pgsp_record, (int)getpid());
     if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) return;
@@ -1876,6 +1900,88 @@ static void pgsp_write_profile(void) {
     pgsp_write_profile_locked();
     pgsp_flush_retired_sord();
     futex_unlock(&pgsp_rec_lock);
+}
+
+static void pgsp_maybe_finish_auto_record(uint32_t t) {
+    if (cfg_pgsp_auto <= 0 || !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
+    if (t <= (uint32_t)cfg_pgsp_end) return;
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&auto_pgsp_done_write, &expected, 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        pgsp_write_profile();
+    }
+}
+
+// Caller holds pgsp_rec_lock
+static void pgsp_reset_record_state_locked(void) {
+    pgsp_tick = 0U;
+    __atomic_store_n(&pgsp_snapped, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&auto_pgsp_done_write, 0, __ATOMIC_RELEASE);
+    pgsp_w0_len = 0U;
+    pgsp_w0_sid = 0U;
+    pgsp_w0_tick = 0U;
+    pgsp_tick_arr_cnt = 0U;
+    pgsp_enm_last_tick = 0ULL;
+    pgsp_ffm_last_tick = 0ULL;
+    pgsp_hbm_last_tick = 0ULL;
+    pgsp_chunk_cnt = 0U;
+    pgsp_chunk_surf_cnt = 0U;
+    pgsp_chunk_last_poll_sid = 0U;
+    memset(pgsp_eol_plans, 0, sizeof(pgsp_eol_plans));
+    memset(pgsp_eol_plan_cnt, 0, sizeof(pgsp_eol_plan_cnt));
+    memset(&pgsp_tlm_plan, 0, sizeof(pgsp_tlm_plan));
+    memset(&pgsp_esg_plan, 0, sizeof(pgsp_esg_plan));
+    memset(&pgsp_ffm_plan, 0, sizeof(pgsp_ffm_plan));
+    memset(pgsp_cn_offs, 0, sizeof(pgsp_cn_offs));
+    pgsp_cn_noffs = 0U;
+    pgsp_cn_cal = 0U;
+    pgsp_bfs_waves_run = 0ULL;
+    pgsp_bfs_hub_skips = 0ULL;
+    memset(pgsp_bfs_wave_hits, 0, sizeof(pgsp_bfs_wave_hits));
+
+    uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+    for (uint16_t a = 0; a < na; a++) {
+        uint32_t cap = pgsp_rec_map_cap[a];
+        if (cap > 0U) {
+            if (pgsp_rank_map[a])     { munmap(pgsp_rank_map[a],     (size_t)cap * sizeof(uint32_t)); pgsp_rank_map[a]     = NULL; }
+            if (pgsp_hit_cnt[a])      { munmap(pgsp_hit_cnt[a],      (size_t)cap * sizeof(uint16_t)); pgsp_hit_cnt[a]      = NULL; }
+            if (pgsp_last_sample[a])  { munmap(pgsp_last_sample[a],  (size_t)cap * sizeof(uint16_t)); pgsp_last_sample[a]  = NULL; }
+            if (pgsp_min_wave[a])     { munmap(pgsp_min_wave[a],     (size_t)cap * sizeof(uint8_t));  pgsp_min_wave[a]     = NULL; }
+            if (pgsp_fanin[a])        { munmap(pgsp_fanin[a],        (size_t)cap * sizeof(uint16_t)); pgsp_fanin[a]        = NULL; }
+            if (pgsp_fanin_sid[a])    { munmap(pgsp_fanin_sid[a],    (size_t)cap * sizeof(uint16_t)); pgsp_fanin_sid[a]    = NULL; }
+            if (pgsp_bfs_seen_sid[a]) { munmap(pgsp_bfs_seen_sid[a], (size_t)cap * sizeof(uint16_t)); pgsp_bfs_seen_sid[a] = NULL; }
+            pgsp_rec_map_cap[a] = 0U;
+        }
+        pgsp_rec_ord[a] = 0U;
+        pgsp_rec_snap_ord[a] = 0U;
+        pgsp_rank_next[a] = 0U;
+        pgsp_max_hits[a] = 0U;
+        pgsp_cached_hot[a] = 0U;
+        pgsp_has_w0[a] = 0U;
+        pgsp_arena_is_chunk[a] = 0U;
+    }
+    pgsp_flush_retired_sord();
+}
+
+static void pgsp_teardown_replay_all(void) {
+    uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+    for (uint16_t a = 0; a < na; a++) {
+        if (!__atomic_load_n(&arena_pgsp_active[a], __ATOMIC_ACQUIRE)) continue;
+        futex_lock(&arenas[a].lock);
+        if (__atomic_load_n(&arena_pgsp_active[a], __ATOMIC_ACQUIRE) && arena_pgsp[a]) {
+            pgsp_replay_finish(&arenas[a], a);
+        }
+        futex_unlock(&arenas[a].lock);
+    }
+    if (pgsp_file_base && pgsp_file_size > 0U) {
+        munmap((void *)pgsp_file_base, pgsp_file_size);
+    }
+    pgsp_file_base = NULL;
+    pgsp_file_size = 0U;
+    pgsp_entries = NULL;
+    pgsp_num_entries = 0U;
+    __atomic_store_n(&pgsp_replay_matched, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&pgsp_replay_done, 0U, __ATOMIC_RELAXED);
 }
 
 static const PgspArenaEntry *pgsp_find_entry(uint64_t sym_start, uint32_t slot_size) {

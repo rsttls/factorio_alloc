@@ -73,6 +73,7 @@ static void ensure_init(void) {
         cfg_pgsp_hub_cap   = env_flag("FA_PGSP_HUB_CAP",   32);
         cfg_pgsp_inner_max = env_flag("FA_PGSP_INNER_MAX", 0);
         cfg_pgsp_scan_max  = env_flag("FA_PGSP_SCAN_MAX",  4096);
+        cfg_pgsp_auto      = env_flag("FA_PGSP_AUTO",      0);
 
         if (cfg_pgsp_start < 1) cfg_pgsp_start = 1;
         if (cfg_pgsp_end < cfg_pgsp_start) cfg_pgsp_end = cfg_pgsp_start;
@@ -96,6 +97,15 @@ static void ensure_init(void) {
             if (pp && pp[0] && !cfg_pgsp_record) {
                 snprintf(cfg_pgsp_replay_buf, sizeof(cfg_pgsp_replay_buf), "%s", pp);
                 cfg_pgsp_replay = cfg_pgsp_replay_buf;
+            }
+            if (cfg_pgsp_auto > 0 && !cfg_pgsp_record && !cfg_pgsp_replay) {
+                const char *ad = getenv("FA_PGSP_AUTO_DIR");
+                if (ad && ad[0]) {
+                    snprintf(cfg_pgsp_auto_dir_buf, sizeof(cfg_pgsp_auto_dir_buf), "%s", ad);
+                    cfg_pgsp_auto_dir = cfg_pgsp_auto_dir_buf;
+                }
+                if (!getenv("FA_PGSP_CHUNK")) cfg_pgsp_chunk = 1;
+                if (!getenv("FA_PGSP_EXT"))   cfg_pgsp_ext   = 1;
             }
         }
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
@@ -514,7 +524,7 @@ static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
     fa_pin_init();
-    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
+    if (cfg_target_proc && (pgsp_rec_active || cfg_pgsp_auto > 0 || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
         fa_factorio_discover();
     }
     if (pgsp_rec_active) {
@@ -523,6 +533,7 @@ static void on_load(void) {
         install_cbm_detour();
         install_tl_detour();
         install_scout_hook();
+        install_auto_pgsp_hook();
     }
     install_pin_hook();
     remap_exe_huge_segments();
@@ -578,7 +589,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d pgauto=%d(on=%d) build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -598,6 +609,7 @@ static void on_exit_stats(void) {
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_scout_threads,
         cfg_pin_threads, fa_pin_is_enabled(), fa_pin_main_cpu(),
         cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_chunk, cfg_pgsp_cold_tier, cfg_pgsp_hot_slice,
+        cfg_pgsp_auto, auto_pgsp_hook_active,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 

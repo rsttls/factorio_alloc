@@ -946,3 +946,113 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
 
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
+
+__attribute__((visibility("default")))
+int fa_test_auto_pgsp(void) {
+    int errs = 0;
+
+    // 1. Opt-in safety: default FA_PGSP_AUTO=0 never activates Map::loadData hook
+    if (cfg_pgsp_auto != 0 || auto_pgsp_hook_active != 0) errs++;
+
+    // 2. Sanitize stem edge cases
+    char buf[128];
+    auto_pgsp_sanitize_stem("/home/user/saves/My Base!.ZIP", buf, sizeof(buf));
+    if (strcmp(buf, "My_Base") != 0) errs++;
+    auto_pgsp_sanitize_stem("...hidden_save.zip", buf, sizeof(buf));
+    if (strcmp(buf, "hidden_save") != 0) errs++;
+    auto_pgsp_sanitize_stem("", buf, sizeof(buf));
+    if (strcmp(buf, "default") != 0) errs++;
+    auto_pgsp_sanitize_stem("/tmp/!!!.zip", buf, sizeof(buf));
+    if (strcmp(buf, "default") != 0) errs++;
+
+    // 3. Build path formatting
+    char pbuf[512];
+    auto_pgsp_build_path("/tmp/fa_test_dir", "/saves/ammo.zip", "abcdef0123456789", pbuf, sizeof(pbuf));
+    if (strcmp(pbuf, "/tmp/fa_test_dir/ammo_abcdef01.pgsp") != 0) errs++;
+    auto_pgsp_build_path("/tmp/fa_test_dir", "map.zip", "", pbuf, sizeof(pbuf));
+    if (strcmp(pbuf, "/tmp/fa_test_dir/map_nobuild0.pgsp") != 0) errs++;
+
+    // 4. Nested directory creation
+    char base_dir[256], nested_dir[320];
+    snprintf(base_dir, sizeof(base_dir), "/tmp/fa_auto_unit_%d", (int)getpid());
+    snprintf(nested_dir, sizeof(nested_dir), "%s/sub/dir", base_dir);
+    if (auto_pgsp_ensure_dir(nested_dir) != 0) errs++;
+
+    // 5. Miss -> empty auto profile guard (no 0-entry file created)
+    char saved_bid[65];
+    memcpy(saved_bid, exe_build_id, sizeof(saved_bid));
+    int saved_auto = cfg_pgsp_auto;
+    int saved_end = cfg_pgsp_end;
+    int saved_rec = pgsp_rec_active;
+    const char *saved_rec_path = cfg_pgsp_record;
+
+    snprintf(exe_build_id, sizeof(exe_build_id), "%s", "0123456789abcdef0123456789abcdef");
+    cfg_pgsp_auto = 1;
+    cfg_pgsp_end = 10;
+    auto_pgsp_done_write = 0;
+
+    char empty_path[512];
+    auto_pgsp_build_path(nested_dir, "empty.zip", exe_build_id, empty_path, sizeof(empty_path));
+    unlink(empty_path);
+    snprintf(cfg_pgsp_record_buf, sizeof(cfg_pgsp_record_buf), "%s", empty_path);
+    cfg_pgsp_record = cfg_pgsp_record_buf;
+    pgsp_rec_active = 1;
+    pgsp_maybe_finish_auto_record(11U);
+    if (access(empty_path, F_OK) == 0) errs++;
+    if (pgsp_rec_active != 0) errs++;
+
+    // 6. Miss -> record -> finish write -> load replay hit -> teardown & reset
+    char prof_path[512];
+    auto_pgsp_build_path(nested_dir, "ammo.zip", exe_build_id, prof_path, sizeof(prof_path));
+    unlink(prof_path);
+    if (auto_pgsp_load_replay_file(prof_path) != 0) errs++;
+
+    uint16_t a = next_arena;
+    if (a < MAX_ARENAS) {
+        init_arena(a, 0, 64, 0x20000ULL, 0);
+        arena_sym_start[a] = 0x20000ULL;
+        __atomic_store_n(&next_arena, (uint16_t)(a + 1U), __ATOMIC_RELEASE);
+        pgsp_rec_snap_ord[a] = 80U;
+        pgsp_has_w0[a] = 1U;
+        for (uint32_t i = 0; i < 80U; i++) {
+            pgsp_record_slot(a, i, 1U, 0U);
+        }
+        snprintf(cfg_pgsp_record_buf, sizeof(cfg_pgsp_record_buf), "%s", prof_path);
+        cfg_pgsp_record = cfg_pgsp_record_buf;
+        auto_pgsp_done_write = 0;
+        pgsp_rec_active = 1;
+        pgsp_maybe_finish_auto_record(11U);
+
+        if (access(prof_path, R_OK) != 0) errs++;
+        if (auto_pgsp_load_replay_file(prof_path) != 1) errs++;
+        if (pgsp_num_entries != 1U) errs++;
+
+        pgsp_teardown_replay_all();
+        if (pgsp_entries != NULL || pgsp_num_entries != 0U) errs++;
+
+        futex_lock(&pgsp_rec_lock);
+        pgsp_reset_record_state_locked();
+        futex_unlock(&pgsp_rec_lock);
+        if (pgsp_rec_map_cap[a] != 0U || pgsp_rank_map[a] != NULL) errs++;
+
+        arena_sym_start[a] = 0;
+    }
+
+    // Restore globals and clean up temp dir
+    cfg_pgsp_auto = saved_auto;
+    cfg_pgsp_end = saved_end;
+    pgsp_rec_active = saved_rec;
+    cfg_pgsp_record = saved_rec_path;
+    auto_pgsp_done_write = 0;
+    memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
+
+    unlink(prof_path);
+    unlink(empty_path);
+    rmdir(nested_dir);
+    char sub_dir[300];
+    snprintf(sub_dir, sizeof(sub_dir), "%s/sub", base_dir);
+    rmdir(sub_dir);
+    rmdir(base_dir);
+
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

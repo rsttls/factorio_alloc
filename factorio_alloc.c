@@ -47,5 +47,6 @@
 #include "src/fa_tl.c"
 #include "src/fa_thread_pin.c"
 #include "src/fa_pgsp.c"
+#include "src/fa_auto_pgsp.c"
 #include "src/fa_scout.c"
 #include "src/fa_alloc.c"
