@@ -1643,10 +1643,14 @@ static int fa_decode_ffm_code(const uint8_t *code, size_t len, uintptr_t base_ad
 
 static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out) {
     if (!code || len < 32U || !out) return 0;
-    size_t scan = (len < 1024U) ? len : 1024U;
-    int32_t outer_base = -1, outer_disp = -1, outer_beg_reg = -1;
-    int32_t inner_disp = -1;
-    uint32_t cat_stride = 0U;
+    size_t scan = (len < 1536U) ? len : 1536U;
+    struct {
+        int32_t  beg_reg;
+        int32_t  outer_disp;
+        int32_t  inner_disp;
+        uint32_t cat_stride;
+    } cands[16];
+    int nc = 0;
     int32_t last_base[16], last_disp[16];
     for (int r = 0; r < 16; r++) { last_base[r] = -1; last_disp[r] = -1; }
 
@@ -1657,31 +1661,40 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
             pos++;
             continue;
         }
-        // Look for pair of 64-bit loads from same base reg at disp and disp+8
         if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
             !ins.is_rip_rel && ins.mem_base >= 0 && ins.has_disp) {
-            if (outer_disp < 0 && ins.disp >= 0x40 && ins.disp <= 0x200) {
-                for (int r = 0; r < 16; r++) {
-                    if (last_base[r] == ins.mem_base && last_disp[r] + 8 == ins.disp) {
-                        outer_base    = ins.mem_base;
-                        outer_disp    = last_disp[r];
-                        outer_beg_reg = r;
-                        break;
-                    } else if (last_base[r] == ins.mem_base && last_disp[r] - 8 == ins.disp) {
-                        outer_base    = ins.mem_base;
-                        outer_disp    = ins.disp;
-                        outer_beg_reg = ins.reg;
-                        break;
+            // Check inner load pair for any tracked outer candidate
+            if (ins.disp >= 0x00 && ins.disp <= 0x40) {
+                for (int c = 0; c < nc; c++) {
+                    if (cands[c].beg_reg == ins.mem_base && cands[c].inner_disp < 0) {
+                        for (int r = 0; r < 16; r++) {
+                            if (last_base[r] == ins.mem_base && last_disp[r] + 8 == ins.disp) {
+                                cands[c].inner_disp = last_disp[r];
+                                break;
+                            } else if (last_base[r] == ins.mem_base && last_disp[r] - 8 == ins.disp) {
+                                cands[c].inner_disp = ins.disp;
+                                break;
+                            }
+                        }
                     }
                 }
-            } else if (outer_disp >= 0 && inner_disp < 0 && ins.mem_base == outer_beg_reg &&
-                       ins.disp >= 0x00 && ins.disp <= 0x40) {
+            }
+            // Record new outer vector candidate pairs (disp in 0x40..0x200)
+            if (ins.disp >= 0x40 && ins.disp <= 0x200 && nc < 16) {
                 for (int r = 0; r < 16; r++) {
-                    if (last_base[r] == outer_beg_reg && last_disp[r] + 8 == ins.disp) {
-                        inner_disp = last_disp[r];
+                    if (last_base[r] == ins.mem_base && last_disp[r] + 8 == ins.disp) {
+                        cands[nc].beg_reg    = r;
+                        cands[nc].outer_disp = last_disp[r];
+                        cands[nc].inner_disp = -1;
+                        cands[nc].cat_stride = 0U;
+                        nc++;
                         break;
-                    } else if (last_base[r] == outer_beg_reg && last_disp[r] - 8 == ins.disp) {
-                        inner_disp = ins.disp;
+                    } else if (last_base[r] == ins.mem_base && last_disp[r] - 8 == ins.disp) {
+                        cands[nc].beg_reg    = ins.reg;
+                        cands[nc].outer_disp = ins.disp;
+                        cands[nc].inner_disp = -1;
+                        cands[nc].cat_stride = 0U;
+                        nc++;
                         break;
                     }
                 }
@@ -1690,27 +1703,41 @@ static int fa_decode_en_cat_code(const uint8_t *code, size_t len, FaEnmInfo *out
                 last_base[ins.reg] = ins.mem_base;
                 last_disp[ins.reg] = ins.disp;
             }
-        } else if (outer_beg_reg >= 0 && cat_stride == 0U && ins.op_class == 1 &&
-                   (ins.op == 0x83 || ins.op == 0x81) && ins.mod == 3 && (ins.rex & 8U) &&
-                   ins.rm == (uint8_t)outer_beg_reg && ins.has_imm) {
+        } else if (ins.op_class == 1 && (ins.op == 0x83 || ins.op == 0x81) &&
+                   ins.mod == 3 && (ins.rex & 8U) && ins.has_imm) {
             int64_t step = (ins.reg == 0U) ? ins.imm : (ins.reg == 5U ? -ins.imm : 0);
             if (step >= 0x20 && step <= 0x80 && (step & 7) == 0) {
-                cat_stride = (uint32_t)step;
+                for (int c = 0; c < nc; c++) {
+                    if (cands[c].beg_reg == (int32_t)ins.rm && cands[c].cat_stride == 0U) {
+                        cands[c].cat_stride = (uint32_t)step;
+                        if (cands[c].inner_disp >= 0) {
+                            out->cat_begin_off = (uint32_t)cands[c].outer_disp;
+                            out->cat_end_off   = (uint32_t)(cands[c].outer_disp + 8);
+                            out->cat_stride    = cands[c].cat_stride;
+                            out->src_begin_off = (uint32_t)cands[c].inner_disp;
+                            out->src_end_off   = (uint32_t)(cands[c].inner_disp + 8);
+                            out->has_cat_loop  = 1;
+                            return 1;
+                        }
+                    }
+                }
             }
         }
-        (void)outer_base;
-        if (outer_disp >= 0 && inner_disp >= 0 && cat_stride > 0U) break;
         pos += ins.len;
     }
 
-    if (outer_disp < 0 || inner_disp < 0 || cat_stride == 0U) return 0;
-    out->cat_begin_off = (uint32_t)outer_disp;
-    out->cat_end_off   = (uint32_t)(outer_disp + 8);
-    out->cat_stride    = cat_stride;
-    out->src_begin_off = (uint32_t)inner_disp;
-    out->src_end_off   = (uint32_t)(inner_disp + 8);
-    out->has_cat_loop  = 1;
-    return 1;
+    for (int c = 0; c < nc; c++) {
+        if (cands[c].inner_disp >= 0 && cands[c].cat_stride > 0U) {
+            out->cat_begin_off = (uint32_t)cands[c].outer_disp;
+            out->cat_end_off   = (uint32_t)(cands[c].outer_disp + 8);
+            out->cat_stride    = cands[c].cat_stride;
+            out->src_begin_off = (uint32_t)cands[c].inner_disp;
+            out->src_end_off   = (uint32_t)(cands[c].inner_disp + 8);
+            out->has_cat_loop  = 1;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int fa_decode_hbm_code(const uint8_t *code, size_t len, uintptr_t base_addr,
@@ -2255,29 +2282,37 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
                                 uintptr_t pbase, size_t hw_bytes, FaListPlan *plan) {
     if (n < 8) return 0;
 
-    // Find mode (node_off, primary_aid) and min slot size among matching nodes
+    // Find mode (node_off, slot_size) so multi-constructor types (e.g. TransportLine)
+    // calibrate uniformly even when split across multiple arenas of the same slot size.
     uint32_t mode_inner = inners[0];
-    uint16_t mode_aid = aids[0];
+    uint32_t mode_ssz = sszs[0];
     int best_cnt = 0;
     for (int i = 0; i < n; i++) {
         int c = 0;
         for (int j = 0; j < n; j++) {
-            if (inners[j] == inners[i] && aids[j] == aids[i]) c++;
+            if (inners[j] == inners[i] && sszs[j] == sszs[i]) c++;
         }
         if (c > best_cnt) {
             best_cnt = c;
             mode_inner = inners[i];
-            mode_aid = aids[i];
+            mode_ssz = sszs[i];
         }
     }
 
-    uint32_t min_ssz = UINT32_MAX;
+    uint16_t mode_aid = aids[0];
+    int best_aid_cnt = 0;
     for (int i = 0; i < n; i++) {
-        if (inners[i] == mode_inner && aids[i] == mode_aid && sszs[i] < min_ssz) {
-            min_ssz = sszs[i];
+        if (inners[i] != mode_inner || sszs[i] != mode_ssz) continue;
+        int c = 0;
+        for (int j = 0; j < n; j++) {
+            if (inners[j] == mode_inner && sszs[j] == mode_ssz && aids[j] == aids[i]) c++;
+        }
+        if (c > best_aid_cnt) {
+            best_aid_cnt = c;
+            mode_aid = aids[i];
         }
     }
-    if (min_ssz == UINT32_MAX) return 0;
+    uint32_t min_ssz = mode_ssz;
 
     plan->node_off    = (uint16_t)mode_inner;
     plan->primary_aid = mode_aid;
@@ -2293,8 +2328,8 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
     uint32_t scan_lim = plan->body_bytes & ~7U;
 
     // Save prev-offset candidate info for std::vector (begin, end, cap) detection
-    uintptr_t prev_cand[64];
-    uint32_t  prev_tssz[64];
+    uintptr_t prev_cand[128];
+    uint32_t  prev_tssz[128];
     memset(prev_cand, 0, sizeof(prev_cand));
     memset(prev_tssz, 0, sizeof(prev_tssz));
 
@@ -2312,23 +2347,29 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
             memset(prev_tssz, 0, sizeof(prev_tssz));
             continue;
         }
-        int valid_cnt = 0, vec_tail_cnt = 0, distinct_cnt = 0;
+        int valid_cnt = 0, vec_tail_cnt = 0, distinct_cnt = 0, invalid_nonzero_cnt = 0;
         uint64_t sum_tssz = 0;
-        uintptr_t seen[64];
+        uintptr_t seen[128];
         uint8_t  *tmp_ptrs[32];
         uint16_t  tmp_aids[32];
         uint32_t  tmp_sszs[32];
         int tmp_n = 0;
 
         for (int i = 0; i < n; i++) {
-            if (inners[i] != mode_inner || aids[i] != mode_aid) continue;
+            if (inners[i] != mode_inner || sszs[i] != mode_ssz) continue;
             if (!fa_safe_mem(objs[i] + off, 8, pbase, hw_bytes)) {
                 prev_cand[i] = 0;
                 prev_tssz[i] = 0;
                 continue;
             }
             uintptr_t raw = *(const uintptr_t *)(objs[i] + off);
+            if (raw == 0ULL) {
+                prev_cand[i] = 0;
+                prev_tssz[i] = 0;
+                continue;
+            }
             if ((raw & 7ULL) != 0ULL || (raw - pbase) >= hw_bytes) {
+                invalid_nonzero_cnt++;
                 prev_cand[i] = 0;
                 prev_tssz[i] = 0;
                 continue;
@@ -2348,6 +2389,7 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
             uint32_t tssz = 0, tinner = 0;
             if (!fa_resolve_live_slot_info((const void *)raw, pbase, hw_bytes, 64U,
                                            &taid, &tbase, &tssz, &tinner)) {
+                invalid_nonzero_cnt++;
                 prev_cand[i] = 0;
                 prev_tssz[i] = 0;
                 continue;
@@ -2357,7 +2399,8 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
                 prev_tssz[i] = 0;
                 continue;
             }
-            if (taid == mode_aid && (tinner > 0U || !allow_same_arena_zero_off)) {
+            if (tbase == objs[i] ||
+                (taid == aids[i] && (tinner > 0U || !allow_same_arena_zero_off))) {
                 prev_cand[i] = 0;
                 prev_tssz[i] = 0;
                 continue;
@@ -2369,7 +2412,7 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
             for (int d = 0; d < distinct_cnt; d++) {
                 if (seen[d] == (uintptr_t)tbase) { dup = 1; break; }
             }
-            if (!dup && distinct_cnt < 64) seen[distinct_cnt++] = (uintptr_t)tbase;
+            if (!dup && distinct_cnt < 128) seen[distinct_cnt++] = (uintptr_t)tbase;
 
             sum_tssz += tssz;
             valid_cnt++;
@@ -2382,9 +2425,9 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
         }
 
         if (valid_cnt >= 4 &&
-            valid_cnt * 4 >= best_cnt &&
             vec_tail_cnt * 2 < valid_cnt &&
-            distinct_cnt * 4 >= valid_cnt) {
+            distinct_cnt * 4 >= valid_cnt &&
+            (valid_cnt * 4 >= best_cnt || invalid_nonzero_cnt == 0)) {
             uint32_t avg_tssz = (uint32_t)(sum_tssz / (uint64_t)valid_cnt);
             uint32_t score = (uint32_t)(valid_cnt * 2 + distinct_cnt + ((avg_tssz >= 64U) ? 8 : 0));
 
@@ -2572,26 +2615,30 @@ static int fa_calibrate_list_plan(const void *head, const void *sent,
     memset(plan, 0, sizeof(*plan));
     if (!head || head == sent) return 0;
 
-    uint8_t  *objs[64];
-    uint16_t  aids[64];
-    uint32_t  sszs[64];
-    uint32_t  inners[64];
+    uint8_t  *objs[128];
+    uint16_t  aids[128];
+    uint32_t  sszs[128];
+    uint32_t  inners[128];
     int n = 0;
 
     const void *cur = head;
-    while (cur && cur != sent && n < 64) {
-        uint16_t aid = 0;
-        uint8_t *base = NULL;
-        uint32_t ssz = 0, inner = 0;
-        if (!fa_resolve_live_slot_info(cur, pbase, hw_bytes, 1024U, &aid, &base, &ssz, &inner)) {
-            break;
+    size_t walked = 0;
+    while (cur && cur != sent && n < 128 && walked < 1024ULL) {
+        if (walked < 32ULL || ((walked & 3ULL) == 0ULL)) {
+            uint16_t aid = 0;
+            uint8_t *base = NULL;
+            uint32_t ssz = 0, inner = 0;
+            if (!fa_resolve_live_slot_info(cur, pbase, hw_bytes, 1024U, &aid, &base, &ssz, &inner)) {
+                break;
+            }
+            objs[n]   = base;
+            aids[n]   = aid;
+            sszs[n]   = ssz;
+            inners[n] = inner;
+            n++;
         }
-        objs[n]   = base;
-        aids[n]   = aid;
-        sszs[n]   = ssz;
-        inners[n] = inner;
-        n++;
         cur = *(const void *const *)cur;
+        walked++;
     }
 
     return fa_calibrate_samples(objs, aids, sszs, inners, n,
@@ -2606,14 +2653,14 @@ static int fa_calibrate_ptr_array_plan(void *const *ptrs, size_t count,
     memset(plan, 0, sizeof(*plan));
     if (!ptrs || count < 8U) return 0;
 
-    uint8_t  *objs[64];
-    uint16_t  aids[64];
-    uint32_t  sszs[64];
-    uint32_t  inners[64];
+    uint8_t  *objs[128];
+    uint16_t  aids[128];
+    uint32_t  sszs[128];
+    uint32_t  inners[128];
     int n = 0;
 
-    size_t step = (count > 64U) ? (count / 64U) : 1U;
-    for (size_t i = 0; i < count && n < 64; i += step) {
+    size_t step = (count > 128U) ? (count / 128U) : 1U;
+    for (size_t i = 0; i < count && n < 128; i += step) {
         if (!fa_safe_mem(&ptrs[i], 8, pbase, hw_bytes)) continue;
         uint16_t aid = 0;
         uint8_t *base = NULL;

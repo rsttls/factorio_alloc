@@ -687,6 +687,24 @@ static void test_en_cat_and_hbm_decoders(void) {
           "decode 1.1 ElectricNetwork category loop");
     CHECK(fa_test_decode_en_cat(en11, 10, out) == 0, "reject truncated en_cat");
 
+    // 1.1.110 ElectricNetwork::update with earlier 0x78/0x80(%rdi) vector decoy
+    static const uint8_t en11_decoy[] = {
+        0x48, 0x8b, 0x4f, 0x78,                   // mov 0x78(%rdi),%rcx
+        0x48, 0x8b, 0xb7, 0x80, 0x00, 0x00, 0x00, // mov 0x80(%rdi),%rsi
+        0x48, 0x8b, 0x93, 0xc8, 0x00, 0x00, 0x00, // mov 0xc8(%rbx),%rdx
+        0x48, 0x8b, 0xb3, 0xd0, 0x00, 0x00, 0x00, // mov 0xd0(%rbx),%rsi
+        0x48, 0x8b, 0x42, 0x10,                   // mov 0x10(%rdx),%rax
+        0x48, 0x8b, 0x4a, 0x18,                   // mov 0x18(%rdx),%rcx
+        0x48, 0x83, 0xc2, 0x40,                   // add $0x40,%rdx
+        0x48, 0x39, 0xd6,                         // cmp %rdx,%rsi
+        0x90, 0x90, 0x90, 0x90
+    };
+    memset(out, 0, sizeof(out));
+    CHECK(fa_test_decode_en_cat(en11_decoy, sizeof(en11_decoy), out) == 1 &&
+          out[0] == 0xc8 && out[1] == 0xd0 && out[2] == 0x40 &&
+          out[3] == 0x10 && out[4] == 0x18,
+          "decode 1.1.110 en_cat skips earlier 0x78/0x80 decoy");
+
     // 2.1 HeatBufferManager::update
     static const uint8_t hbm21[] = {
         0x55, 0x48, 0x89, 0xe5,                   // push %rbp; mov %rsp,%rbp

@@ -261,8 +261,8 @@ int main(void) {
     sent.prev = prev;
 
     uint16_t node_off = 0, body = 0;
-    uint8_t nch = 0, ch_sub[6] = {0}, ch_sub2[6] = {0};
-    uint16_t ch_offs[6] = {0}, ch_sub_off[6] = {0};
+    uint8_t nch = 0, ch_sub[8] = {0}, ch_sub2[8] = {0};
+    uint16_t ch_offs[8] = {0}, ch_sub_off[8] = {0};
     CHECK(sizeof(SynthEnt) >= 192, "SynthEnt >= 192B");
     CHECK(fa_test_calibrate_list_ext(sent.next, &sent, 0, &node_off, &body, &nch, ch_offs, ch_sub, ch_sub_off) == 1,
           "calibrate synthetic list");

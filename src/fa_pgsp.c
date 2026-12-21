@@ -491,7 +491,20 @@ static inline void pgsp_record_plan_children(const FaListPlan *plan, const void 
                 (size_t)cs->sub_off + 8ULL <= cssz &&
                 fa_safe_mem(cbase + cs->sub_off, 8ULL, pbase, hw_bytes)) {
                 const void *sub = *(const void *const *)(cbase + cs->sub_off);
-                if (fa_safe_mem(sub, 8ULL, pbase, hw_bytes)) pgsp_record_ptr(sub, sid, 1U);
+                if (fa_safe_mem(sub, 8ULL, pbase, hw_bytes)) {
+                    pgsp_record_ptr(sub, sid, 1U);
+                    if (cs->has_sub2) {
+                        uint16_t said = 0;
+                        uint8_t *sbase = NULL;
+                        uint32_t sssz = 0, sinner = 0;
+                        if (fa_resolve_live_slot_info(sub, pbase, hw_bytes, 0U, &said, &sbase, &sssz, &sinner) &&
+                            (size_t)cs->sub2_off + 8ULL <= sssz &&
+                            fa_safe_mem(sbase + cs->sub2_off, 8ULL, pbase, hw_bytes)) {
+                            const void *sub2 = *(const void *const *)(sbase + cs->sub2_off);
+                            if (fa_safe_mem(sub2, 8ULL, pbase, hw_bytes)) pgsp_record_ptr(sub2, sid, 1U);
+                        }
+                    }
+                }
             }
         }
     }
@@ -769,9 +782,13 @@ static void pgsp_record_eol_common(void *arr) {
         for (size_t k = 0; k < list_count; k++) {
             uint8_t *sent = (uint8_t *)arr + k * stride;
             void *node = *(void *const *)sent;
-            if (do_ch && node && node != sent && pgsp_eol_plans[k].state == 0U &&
+            if (do_ch && node && node != sent &&
+                (pgsp_eol_plans[k].state == 0U ||
+                 (pgsp_eol_plans[k].n_children == 0U && pgsp_eol_plans[k].runs_seen < 8U)) &&
                 ptr_in_pool(node, pbase, hw_bytes)) {
+                uint8_t prev_runs = pgsp_eol_plans[k].runs_seen;
                 (void)fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &pgsp_eol_plans[k]);
+                pgsp_eol_plans[k].runs_seen = (prev_runs < 255U) ? (uint8_t)(prev_runs + 1U) : 255U;
             }
             size_t steps = 0;
             while (node && node != sent && steps < 4000000ULL) {
@@ -995,9 +1012,13 @@ static void pgsp_record_tlm_groups(void *const *gb, void *const *ge, uint32_t t)
             if (!ptr_in_pool(grp, pbase, psz)) continue;
             uint8_t *sent = grp + sent_off;
             void *node = *(void *const *)sent;
-            if (do_ch && node && node != sent && pgsp_tlm_plan.state == 0U &&
+            if (do_ch && node && node != sent &&
+                (pgsp_tlm_plan.state == 0U ||
+                 (pgsp_tlm_plan.n_children == 0U && pgsp_tlm_plan.runs_seen < 8U)) &&
                 ptr_in_pool(node, pbase, hw_bytes)) {
+                uint8_t prev_runs = pgsp_tlm_plan.runs_seen;
                 (void)fa_calibrate_list_plan(node, sent, 1, pbase, hw_bytes, &pgsp_tlm_plan);
+                pgsp_tlm_plan.runs_seen = (prev_runs < 255U) ? (uint8_t)(prev_runs + 1U) : 255U;
             }
             size_t steps = 0;
             while (node && node != sent && steps < 4000000ULL) {
@@ -1745,16 +1766,18 @@ static void pgsp_write_profile_locked(void) {
                     for (uint8_t w = 0; w <= max_wave; w++) {
                         for (uint32_t r = 0; r < rcnt; r++) {
                             uint32_t ord = r2o[r];
-                            if (mw[ord] == w && hc[ord] >= hot_thresh) tmap[ord] = slot++;
+                            if (ord != 0xFFFFFFFFU && mw[ord] == w && hc[ord] >= hot_thresh) tmap[ord] = slot++;
                         }
+                    }
+                    for (uint8_t w = 0; w <= max_wave; w++) {
                         for (uint32_t r = 0; r < rcnt; r++) {
                             uint32_t ord = r2o[r];
-                            if (mw[ord] == w && hc[ord] < hot_thresh) tmap[ord] = slot++;
+                            if (ord != 0xFFFFFFFFU && mw[ord] == w && hc[ord] < hot_thresh) tmap[ord] = slot++;
                         }
                     }
                     for (uint32_t r = 0; r < rcnt; r++) {
                         uint32_t ord = r2o[r];
-                        if (mw[ord] > max_wave) tmap[ord] = slot++;
+                        if (ord != 0xFFFFFFFFU && mw[ord] > max_wave) tmap[ord] = slot++;
                     }
                     for (uint32_t ord = 0; ord < snap; ord++) {
                         if (rm[ord] == 0xFFFFFFFFU) tmap[ord] = slot++;

@@ -28,7 +28,7 @@
 #define KIND_LARGE_TAIL   4
 
 #define FA_MAX_EOL_LISTS  256
-#define FA_MAX_CHILDREN   6
+#define FA_MAX_CHILDREN   8
 
 typedef struct {
     uintptr_t addr;
