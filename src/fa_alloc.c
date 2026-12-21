@@ -65,6 +65,7 @@ static void ensure_init(void) {
         cfg_pgsp_children  = env_flag("FA_PGSP_CHILDREN",  1);
         cfg_pgsp_ext       = env_flag("FA_PGSP_EXT",       0);
         cfg_pgsp_cold_tier = env_flag("FA_PGSP_COLD_TIER", 0);
+        cfg_pgsp_hot_slice = env_flag("FA_PGSP_HOT_SLICE", 1);
         cfg_pgsp_hops      = env_flag("FA_PGSP_HOPS",      0);
         cfg_pgsp_chunk     = env_flag("FA_PGSP_CHUNK",     0);
         cfg_pgsp_hub_cap   = env_flag("FA_PGSP_HUB_CAP",   32);
@@ -269,6 +270,52 @@ static void ensure_init(void) {
             uint32_t hot_gb = (uint32_t)cfg_pool_gb;
             uint32_t cp = hot_gb << 14;
             if (cp < pool_total_pages) pgsp_cold_start_page = cp;
+        }
+        pgsp_zone1_start_page = 0;
+        pgsp_zone2_start_page = 0;
+        if (cfg_pgsp_hot_slice > 0 && pgsp_entries && pgsp_num_entries > 0 && target_proc) {
+            uint64_t tot_hot_p = 0, tot_cold_p = 0;
+            const size_t slab_bytes = 32ULL << PAGE_SHIFT; // 2 MiB
+            for (uint32_t i = 0; i < pgsp_num_entries; i++) {
+                const PgspArenaEntry *ent = &pgsp_entries[i];
+                if (ent->slot_size == 0U || ent->total_ord == 0U) continue;
+                size_t min_slack = (cfg_color_kb > 0) ? ((size_t)cfg_color_kb << 10) : 0ULL;
+                if (cfg_even_color) {
+                    uint32_t s = ent->slot_size;
+                    if (s >= 192U && (s & 63U) == 0 && (((s >> 6) & 1U) == 1U)) min_slack = 0ULL;
+                }
+                size_t max_slack = (slab_bytes >> 4) & ~63ULL;
+                if (min_slack > max_slack) min_slack = max_slack;
+                uint32_t nslots = (uint32_t)((slab_bytes - min_slack) / ent->slot_size);
+                if (nslots == 0U) continue;
+                uint64_t nslabs = ((uint64_t)ent->total_ord + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
+                uint64_t hslabs = ((uint64_t)ent->ranked_cnt + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
+                if (hslabs > nslabs) hslabs = nslabs;
+                tot_hot_p  += hslabs * 32ULL;
+                tot_cold_p += (nslabs - hslabs) * 32ULL;
+            }
+            if (tot_hot_p > 0ULL && tot_hot_p + 512ULL < (uint64_t)(pool_total_pages >> 1)) {
+                pgsp_zone1_start_page = (uint32_t)((tot_hot_p + 256ULL + 255ULL) & ~255ULL);
+            }
+            if (cfg_pgsp_cold_tier > 0 && pgsp_cold_start_page > 0U) {
+                pgsp_zone2_start_page = pgsp_cold_start_page;
+            } else if (tot_cold_p > 0ULL && pgsp_zone1_start_page > 0U) {
+                if (cfg_pool_gb > 0) {
+                    uint32_t huge_p = (uint32_t)cfg_pool_gb << 14;
+                    if ((uint64_t)pgsp_zone1_start_page + tot_cold_p + (2ULL << 14) <= (uint64_t)huge_p) {
+                        pgsp_zone2_start_page = (uint32_t)(((uint64_t)huge_p - tot_cold_p) & ~31ULL);
+                    } else {
+                        uint32_t z2 = pgsp_zone1_start_page + (2U << 14);
+                        if (huge_p > (1U << 14) && z2 < huge_p - (1U << 14)) {
+                            z2 = huge_p - (1U << 14);
+                        }
+                        if (z2 < pool_total_pages) pgsp_zone2_start_page = z2 & ~31U;
+                    }
+                } else {
+                    uint32_t z2 = pgsp_zone1_start_page + (4U << 14);
+                    if (z2 < pool_total_pages) pgsp_zone2_start_page = z2 & ~31U;
+                }
+            }
         }
         page_bm_set_range(0, pool_total_pages);
 
@@ -523,7 +570,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -542,7 +589,7 @@ static void on_exit_stats(void) {
         cfg_tl_opt, cfg_tl_batch, tl_detour_active,
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_scout_threads,
         cfg_pin_threads, fa_pin_is_enabled(), fa_pin_main_cpu(),
-        cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_chunk, cfg_pgsp_cold_tier,
+        cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_chunk, cfg_pgsp_cold_tier, cfg_pgsp_hot_slice,
         exe_build_id[0] ? exe_build_id : "none");
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
@@ -838,7 +885,9 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
             spages <<= shift;
             if (spages > max_p) spages = max_p;
         }
-        uint32_t min_p = (arena_tier[aid] == TIER_COLD) ? cold_start_page : 0U;
+        uint32_t min_p = (arena_tier[aid] == TIER_COLD && cold_start_page > 0U)
+                             ? cold_start_page
+                             : pgsp_zone1_start_page;
         int32_t np = pool_alloc_pages_from(min_p, spages, NULL);
         if (__builtin_expect(np < 0 && spages > a->min_slab_pages, 0)) {
             spages = a->min_slab_pages;

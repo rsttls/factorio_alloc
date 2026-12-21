@@ -876,3 +876,59 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
     pgsp_chunk_node_offs[1] = saved_noff1;
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
+
+FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
+    int errs = 0;
+
+    // 1. Critical-path priority override: wave 4 overridden by wave 0 makes pgsp_rank_next > snap
+    int saved_hops = cfg_pgsp_hops;
+    cfg_pgsp_hops = 0;
+    uint16_t a = pgsp_test_make_arena(128, 0x888000ULL);
+    pgsp_rec_snap_ord[a] = 80;
+    pgsp_rank_next[a] = 0;
+    pgsp_max_hits[a] = 0;
+    pgsp_has_w0[a] = 0;
+    for (uint32_t i = 0; i < 80; i++) {
+        // First seen by ENM (wave 4), then half overridden by EOL (wave 0)
+        pgsp_record_slot(a, i, 1, 4U);
+        if (i < 40) pgsp_record_slot(a, i, 1, 0U);
+    }
+    if (pgsp_rank_next[a] != 120U) errs++; // 80 + 40 overrides > snap(80)
+    if (!pgsp_has_w0[a]) errs++;
+    for (uint32_t i = 0; i < 40; i++) {
+        if (pgsp_min_wave[a][i] != 0U) errs++;
+    }
+    for (uint32_t i = 40; i < 80; i++) {
+        if (pgsp_min_wave[a][i] != 4U) errs++;
+    }
+    // Verify unique ranked count is 80 and r2o skips superseded entries cleanly
+    uint32_t uniq = 0;
+    for (uint32_t ord = 0; ord < 80; ord++) {
+        if (pgsp_rank_map[a][ord] != 0xFFFFFFFFU) uniq++;
+    }
+    if (uniq != 80U) errs++;
+    if (!pgsp_arena_should_emit(a, uniq, 80U, 80U)) errs++;
+    pgsp_test_cleanup_arena_rec(a, 80);
+    cfg_pgsp_hops = saved_hops;
+
+    // 2. 3-zone placement: Zone 1 >= pgsp_zone1_start_page, Zone 2 >= pgsp_zone2_start_page
+    uint32_t sz1 = pgsp_zone1_start_page;
+    uint32_t sz2 = pgsp_zone2_start_page;
+    if (pool_total_pages > 2048U) {
+        pgsp_zone1_start_page = 256U;
+        pgsp_zone2_start_page = 512U;
+        int32_t p_z1 = pool_alloc_pages(1U, NULL);
+        int32_t p_z2 = pool_alloc_pages_from(pgsp_zone2_start_page, 1U, NULL);
+        int32_t p_z0 = pool_alloc_pages_from(0U, 1U, NULL);
+        if (p_z1 < 0 || (uint32_t)p_z1 < 256U) errs++;
+        if (p_z2 < 0 || (uint32_t)p_z2 < 512U) errs++;
+        if (p_z0 < 0 || (uint32_t)p_z0 >= 256U) errs++;
+        if (p_z0 >= 0) pool_free_pages((uint32_t)p_z0, 1U);
+        if (p_z1 >= 0) pool_free_pages((uint32_t)p_z1, 1U);
+        if (p_z2 >= 0) pool_free_pages((uint32_t)p_z2, 1U);
+    }
+    pgsp_zone1_start_page = sz1;
+    pgsp_zone2_start_page = sz2;
+
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

@@ -131,6 +131,7 @@ int main(int argc, char **argv) {
     CHECK(fa_test_pgsp_setup_bad_entries() == 0, "pgsp_setup_replay_arena rejects 7 malformed entries");
     CHECK(fa_test_pgsp_hardening() == 0, "pgsp sid wraparound and stderr snprintf clamp");
     CHECK(fa_test_pgsp_chunk_morton() == 0, "pgsp chunk morton 2D packing, 1-ring, bijection");
+    CHECK(fa_test_pgsp_priority_and_zones() == 0, "pgsp priority override and 3-zone placement");
 
     char ppath[128];
     snprintf(ppath, sizeof(ppath), "/tmp/fa_pgsp_full_%d.bin", (int)getpid());

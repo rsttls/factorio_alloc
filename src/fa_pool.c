@@ -237,7 +237,7 @@ got_pages:;
 }
 
 static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
-    return pool_alloc_pages_from(0U, npages, is_fresh);
+    return pool_alloc_pages_from(pgsp_zone1_start_page, npages, is_fresh);
 }
 
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {

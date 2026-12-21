@@ -432,6 +432,9 @@ static int             cfg_pgsp_children  = 1;
 static int             cfg_pgsp_ext       = 0;     // 0=EOL+CBM+TLM only, 1=+ENM+FFM Wave-0 recording
 static int             cfg_pgsp_chunk     = 0;     // 0=off, 1=2D spatial Morton Chunk packing
 static int             cfg_pgsp_cold_tier = 0;
+static int             cfg_pgsp_hot_slice = 1;     // 1=3-zone hot-first HugeTLB packing on replay
+static uint32_t        pgsp_zone1_start_page = 0;
+static uint32_t        pgsp_zone2_start_page = 0;
 static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 1..6=generic BFS N-hop scanner
 static int             cfg_pgsp_hub_cap   = 32;    // max per-sample fan-in before skipping BFS expansion
 static int             cfg_pgsp_inner_max = 0;     // max inner-object offset accepted by BFS slot resolver
