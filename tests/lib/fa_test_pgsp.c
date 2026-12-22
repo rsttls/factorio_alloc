@@ -1976,6 +1976,14 @@ static uint64_t pgsp_test_step(void *counter) {
     return ++*(uint32_t *)counter;
 }
 
+static void pgsp_test_eol2(void *arr, void *iter) {
+    if (arr) ++*(int *)iter;
+}
+
+static void pgsp_test_eol3(void *arr, int flag, void *iter) {
+    if (arr) *(int *)iter += flag;
+}
+
 int fa_test_pgsp_clock(void) {
     int active = pgsp_rec_active, step = pgsp_step_clock, clock = pgsp_clock;
     int start = cfg_pgsp_start, snap = pgsp_snapped, errs = 0;
@@ -2005,6 +2013,27 @@ int fa_test_pgsp_clock(void) {
     if (hook_pin_tick(&count) != 2 || pgsp_tick != 5) errs++;
     pgsp_rec_active = 0;
     if (hook_pin_tick(&count) != 3 || pgsp_tick != 5) errs++;
+    // Simulate an Auto-PGSP miss with the pin fallback already installed.
+    void *eol = orig_pin_eol_raw;
+    int auto_mode = cfg_pgsp_auto, called = 0;
+    cfg_pgsp_auto = 1;
+    pgsp_step_clock = 0;
+    pgsp_rec_active = 1;
+    pgsp_record_cbm_common(NULL);
+    orig_pin_eol_raw = (void *)&pgsp_test_eol2;
+    hook_pin_eol_2arg(&count, &called);
+    hook_pin_eol_2arg(&other, &called);
+    if (called != 2 || pgsp_tick != 6 || pgsp_clock != PGSP_CLOCK_CBM) errs++;
+    orig_pin_eol_raw = (void *)&pgsp_test_eol3;
+    hook_pin_eol_3arg(&count, 7, &called);
+    pgsp_record_cbm_common(NULL);
+    if (called != 9 || pgsp_tick != 7 || pgsp_clock != PGSP_CLOCK_EOL) errs++;
+    pgsp_rec_active = 0;
+    hook_pin_eol_3arg(&count, 4, &called);
+    if (called != 13 || pgsp_tick != 7) errs++;
+    orig_pin_eol_raw = eol;
+    cfg_pgsp_auto = auto_mode;
+    pgsp_last_cbm_tick = 0;
     orig_pin_tick_raw = orig;
     cfg_pgsp_start = start;
     pgsp_tick_arr_cnt = 0;

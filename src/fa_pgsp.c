@@ -95,6 +95,7 @@ static uint8_t             pgsp_has_w0[MAX_ARENAS];
 #define PGSP_TICK_ARRS 256U
 static void               *pgsp_tick_arrs[PGSP_TICK_ARRS];
 static uint32_t            pgsp_tick_arr_cnt;
+static uint32_t            pgsp_last_cbm_tick;
 enum { PGSP_CLOCK_UNSET, PGSP_CLOCK_CBM, PGSP_CLOCK_EOL, PGSP_CLOCK_TLM };
 static int pgsp_clock;
 
@@ -537,14 +538,26 @@ static inline void pgsp_record_plan_children(const FaListPlan *plan, const void 
     }
 }
 
-// Without a tick hook a new tick starts when a surface repeats
+// A manager may stop running mid-recording. A repeated surface without
+// another CBM callback hands the clock to EOL for the rest of this map.
 static int pgsp_eol_tick_advance(void *arr) {
+    if (pgsp_step_clock) return 0;
+    int eol = pgsp_clock_is(PGSP_CLOCK_EOL);
+    if (!eol && !pgsp_clock_is(PGSP_CLOCK_CBM)) return 0;
     futex_lock(&pgsp_rec_lock);
-    int fresh = (pgsp_tick_arr_cnt == 0U);
+    if (!eol) {
+        uint32_t tick = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
+        if (tick != pgsp_last_cbm_tick) pgsp_tick_arr_cnt = 0;
+        pgsp_last_cbm_tick = tick;
+    }
+    int fresh = eol && pgsp_tick_arr_cnt == 0U;
     for (uint32_t i = 0; i < pgsp_tick_arr_cnt && !fresh; i++) {
         if (pgsp_tick_arrs[i] == arr) fresh = 1;
     }
-    if (fresh) pgsp_tick_arr_cnt = 0U;
+    if (fresh) {
+        if (!eol) __atomic_store_n(&pgsp_clock, PGSP_CLOCK_EOL, __ATOMIC_RELEASE);
+        pgsp_tick_arr_cnt = 0U;
+    }
     if (pgsp_tick_arr_cnt < PGSP_TICK_ARRS) pgsp_tick_arrs[pgsp_tick_arr_cnt++] = arr;
     futex_unlock(&pgsp_rec_lock);
     return fresh;
@@ -808,7 +821,7 @@ static void pgsp_advance_clock(void) {
 
 static void pgsp_record_eol_common(void *arr) {
     if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
-    if (pgsp_clock_is(PGSP_CLOCK_EOL) && pgsp_eol_tick_advance(arr)) pgsp_advance_clock();
+    if (pgsp_eol_tick_advance(arr)) pgsp_advance_clock();
     uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE)) return;
 
@@ -1450,11 +1463,12 @@ static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
     int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_hbm = 0, ok_chk = 0;
-    if (fa_eol.valid && !orig_eol_raw && !scout_detour_active) {
+    // Pinning may already own the fallback EOL trampoline on an Auto-PGSP miss.
+    if (fa_eol.valid && !orig_eol_raw && !scout_detour_active && !orig_pin_eol_raw) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
         pgsp_eol_hook_active = ok_eol ? 1 : 0;
-    } else if (orig_eol_raw || scout_detour_active) {
+    } else if (orig_eol_raw || scout_detour_active || orig_pin_eol_raw) {
         ok_eol = 1;
     }
     if (fa_cbm.valid && !orig_cbm_update && !cb_detour_active) {
@@ -1990,6 +2004,7 @@ static void pgsp_reset_record_state_locked(void) {
     pgsp_w0_sid = 0U;
     pgsp_w0_tick = 0U;
     pgsp_tick_arr_cnt = 0U;
+    pgsp_last_cbm_tick = 0U;
     pgsp_enm_last_tick = 0ULL;
     pgsp_ffm_last_tick = 0ULL;
     pgsp_hbm_last_tick = 0ULL;

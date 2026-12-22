@@ -468,6 +468,7 @@ static inline void fa_pin_on_tick(void) {
 // start and stop recording on successive map loads after installation.
 static int pgsp_step_clock;
 static void pgsp_advance_clock(void);
+static void pgsp_record_eol_common(void *arr);
 
 static uint64_t hook_pin_tick(void *this_ptr) {
     fa_pin_on_tick();
@@ -479,11 +480,13 @@ static uint64_t hook_pin_tick(void *this_ptr) {
 
 static void hook_pin_eol_3arg(void *arr, int flag, void *iter) {
     fa_pin_on_tick();
+    if (cfg_pgsp_auto > 0) pgsp_record_eol_common(arr);
     ((fa_pin_eol_3arg_fn)orig_pin_eol_raw)(arr, flag, iter);
 }
 
 static void hook_pin_eol_2arg(void *arr, void *iter) {
     fa_pin_on_tick();
+    if (cfg_pgsp_auto > 0) pgsp_record_eol_common(arr);
     ((fa_pin_eol_2arg_fn)orig_pin_eol_raw)(arr, iter);
 }
 
