@@ -10,8 +10,11 @@ TDEPS   := $(wildcard lib/*.c lib/*.h)
 
 LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -ldl
 # Tests write the whole usable size, which fortified builds report as overflow
-T_FLAGS   := -O2 -g -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra -Wno-use-after-free \
-             -Wno-alloc-size-larger-than -Wno-free-nonheap-object -Wno-unused-function -pthread -Ilib
+T_FLAGS   := -O2 -g -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra \
+             -Wno-free-nonheap-object -Wno-unused-function -pthread -Ilib
+GCC_TEST_WARNINGS := -Wno-use-after-free -Wno-alloc-size-larger-than
+C_TEST_WARNINGS   := $(if $(findstring clang,$(shell $(CC) --version)),,$(GCC_TEST_WARNINGS))
+CXX_TEST_WARNINGS := $(if $(findstring clang,$(shell $(CXX) --version)),,$(GCC_TEST_WARNINGS))
 HEADERS   := $(wildcard lib/*.h)
 
 LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa_clang.so \
@@ -40,14 +43,14 @@ $(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 	$(CLANG) -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -ldl -Wno-unknown-attributes $< -o $@
 
 $(B)/%: cases/%.c $(HEADERS) | $(B)
-	$(CC) $(T_FLAGS) $< -o $@ -ldl
+	$(CC) $(T_FLAGS) $(C_TEST_WARNINGS) $< -o $@ -ldl
 
 $(B)/cxx_dyn: cases/cxx.cc $(HEADERS) | $(B)
-	$(CXX) $(T_FLAGS) $< -o $@
+	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) $< -o $@
 
 # Links libstdc++ statically like the Factorio binary
 $(B)/cxx_static: cases/cxx.cc $(HEADERS) | $(B)
-	$(CXX) $(T_FLAGS) -static-libstdc++ -static-libgcc $< -o $@
+	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) -static-libstdc++ -static-libgcc $< -o $@
 
 $(B):
 	mkdir -p $@

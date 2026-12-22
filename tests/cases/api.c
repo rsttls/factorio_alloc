@@ -240,13 +240,16 @@ static void test_alignment(void) {
     CHECK(rc == EINVAL || rc == ENOMEM || rc == 0, "posix_memalign 2 GiB alignment = %d", rc);
     if (rc == 0) free(p);
     errno = 0;
-    void *odd = aligned_alloc(3, 16);
+    // Pass invalid alignments at runtime to exercise the allocator's checks.
+    volatile size_t invalid_align = 3;
+    void *odd = aligned_alloc(invalid_align, 16);
     int odd_err = errno;
     // glibc before 2.38 accepts an alignment that is not a power of two
     CHECK(odd ? malloc_from_libc() : odd_err == EINVAL, "aligned_alloc(3) must fail with EINVAL");
     free(odd);
     errno = 0;
-    CHECK(aligned_alloc(0, 16) == NULL && errno == EINVAL, "aligned_alloc(0) must fail with EINVAL");
+    invalid_align = 0;
+    CHECK(aligned_alloc(invalid_align, 16) == NULL && errno == EINVAL, "aligned_alloc(0) must fail with EINVAL");
 
     // 1 GiB alignment goes to the OS fallback, its usable size may be close to 1 GiB
     // so only the requested bytes are written

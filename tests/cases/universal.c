@@ -1,6 +1,12 @@
 // Universal decoder, auto calibrator, and hook tests
 #include "common.h"
 
+#if __has_attribute(noipa)
+#define PATCH_TARGET __attribute__((noinline, noipa, aligned(32)))
+#else
+#define PATCH_TARGET __attribute__((noinline, aligned(32)))
+#endif
+
 typedef struct ListNode {
     struct ListNode *next;
     struct ListNode *prev;
@@ -38,7 +44,7 @@ typedef struct {
     uint64_t tail[16];      // pad >= 192 B
 } SynthEnt;
 
-__attribute__((noinline, noipa, aligned(32)))
+PATCH_TARGET
 static int tramp_target(int x) {
     __asm__ volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
@@ -54,7 +60,7 @@ static int tramp_hook(int x) {
     return orig_tramp_target(x) + 1;
 }
 
-__attribute__((noinline, noipa, aligned(32)))
+PATCH_TARGET
 static int tramp_target_2(int x) {
     __asm__ volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
@@ -70,7 +76,7 @@ static int tramp_hook_2(int x) {
     return orig_tramp_target_2(x) + 2;
 }
 
-__attribute__((noinline, noipa, aligned(32)))
+PATCH_TARGET
 static int detour_target(int x) {
     __asm__ volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
