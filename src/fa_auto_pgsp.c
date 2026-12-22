@@ -133,6 +133,23 @@ static int auto_pgsp_is_non_save_zip(const char *path) {
             strstr(path, "/core/") != NULL);
 }
 
+// /proc/self/cmdline is a sequence of NUL-terminated arguments. A short
+// read can end mid-argument, so only consider complete paths.
+static int auto_pgsp_cmdline_stem(const char *args, size_t len, char *out, size_t cap) {
+    while (len) {
+        const char *end = memchr(args, 0, len);
+        if (!end) break;
+        size_t n = (size_t)(end - args);
+        if (auto_pgsp_ends_with_ci(args, n, ".zip", 4)) {
+            auto_pgsp_sanitize_stem(args, out, cap);
+            return 1;
+        }
+        args = end + 1;
+        len -= n + 1;
+    }
+    return 0;
+}
+
 static void auto_pgsp_detect_save_stem(char *out, size_t cap) {
     if (!out || cap == 0) return;
     char best[1024];
@@ -168,20 +185,9 @@ static void auto_pgsp_detect_save_stem(char *out, size_t cap) {
         int cfd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
         if (cfd >= 0) {
             char cbuf[4096];
-            ssize_t nr = read(cfd, cbuf, sizeof(cbuf) - 1);
+            ssize_t nr = read(cfd, cbuf, sizeof(cbuf));
             close(cfd);
-            if (nr > 0) {
-                cbuf[nr] = '\0';
-                for (ssize_t i = 0; i < nr;) {
-                    const char *arg = cbuf + i;
-                    size_t alen = strlen(arg);
-                    if (auto_pgsp_ends_with_ci(arg, alen, ".zip", 4)) {
-                        snprintf(best, sizeof(best), "%s", arg);
-                        break;
-                    }
-                    i += (ssize_t)alen + 1;
-                }
-            }
+            if (nr > 0 && auto_pgsp_cmdline_stem(cbuf, (size_t)nr, out, cap)) return;
         }
     }
 

@@ -1426,6 +1426,18 @@ int fa_test_auto_pgsp_e2e(void) {
     auto_pgsp_sanitize_stem("x.zip", NULL, 0);
     auto_pgsp_sanitize_stem("x.zip", sbuf, 0);
 
+    // A long directory prefix must not displace the save name. Ignore
+    // incomplete arguments even when the last bytes happen to be ".zip".
+    char args[1400];
+    const char prefix[] = "factorio\0--benchmark";
+    const char suffix[] = "/My Base.ZIP";
+    memcpy(args, prefix, sizeof(prefix));
+    memset(args + sizeof(prefix), 'a', sizeof(args) - sizeof(prefix) - sizeof(suffix));
+    memcpy(args + sizeof(args) - sizeof(suffix), suffix, sizeof(suffix));
+    if (auto_pgsp_cmdline_stem(args, sizeof(args) - 1, sbuf, sizeof(sbuf))) errs++;
+    if (!auto_pgsp_cmdline_stem(args, sizeof(args), sbuf, sizeof(sbuf)) ||
+        strcmp(sbuf, "My_Base") != 0) errs++;
+
     // 2. auto_pgsp_resolve_dir() custom vs default
     const char *saved_auto_dir = cfg_pgsp_auto_dir;
     char dbuf[512];
