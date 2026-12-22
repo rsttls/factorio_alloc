@@ -2,6 +2,11 @@
 
 Changes since public release `22b329b`.
 
+## Scout experiments
+
+- `FA_SCOUT_WAIT=1` uses bounded hardware waits between jobs on supported CPUs. `FA_KEEPALIVE=1` lets a single Scout periodically prefetch shared allocation headers found during entity-list calibration. Both flags default to `0`. [Configuration guide](PREFETCHING.md#experimental-low-power-waits)
+- The six-save, two-server screen found no consistent gain from hardware waits. Keep-alive improved median UPS by 0.64% on Ryzen `clux` against fixed-lead Scout over three 2,000-tick repetitions. [Benchmark results](BENCHMARKS.md#scout-hardware-waits-and-keep-alive-hints-2026-12-22)
+
 ## Added
 
 ### Universal Allocator & Code Layout (all programs / Factorio 1.1, 2.0, 2.1+)

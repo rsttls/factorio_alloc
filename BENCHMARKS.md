@@ -10,7 +10,7 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 Both servers built commit `59da52e` natively. Each of four configurations ran three shuffled 2,000-tick repetitions on all six saves per server. The values are median whole-tick ms/tick with the minimum and maximum in brackets. All enabled Scout configurations used a fixed lead of 1024 KiB on Ryzen and 1600 KiB on Intel. The two options were tested separately.
 
-All runs used `FA_STATS=1 FA_HUGE_TEXT=2`, the host `pgsp_v2_all_<save>.bin`, one Scout, `FA_SCOUT_AUTO=0 FA_SCOUT_PIPE=0 FA_FB_BUDGET=0` and no manager. The two Space Exploration saves used Factorio 1.1.110 with `FA_CB_OPT=0`, and the other saves used Factorio 2.1.28 with `FA_CB_OPT=2`.
+All runs used the host's `pgsp_v2_all_<save>.bin` with `FA_STATS=1 FA_HUGE_TEXT=2 FA_PGSP_TIGHT=0 FA_SCOUT_AUTO=0 FA_SCOUT_PIPE=0 FA_FB_BUDGET=0 FA_SCOUT_MGR=0`. The enabled Scout configurations used `FA_SCOUT=1 FA_SCOUT_THREADS=1 FA_SCOUT_CHILDREN=1`. The wait and keep-alive configurations set `FA_SCOUT_WAIT=1` and `FA_KEEPALIVE=1`, respectively. The two Space Exploration saves used Factorio 1.1.110 with `FA_CB_OPT=0`, and the other saves used Factorio 2.1.28 with `FA_CB_OPT=2`.
 
 | CPU | Save | Scout off | Scout | Scout + wait | Scout + keep-alive |
 | --- | --- | ---: | ---: | ---: | ---: |

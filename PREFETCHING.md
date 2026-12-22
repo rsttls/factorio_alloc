@@ -68,6 +68,8 @@ With `FA_STATS=1`, inspect `[FA SCOUT FB]` for the effective mode, estimated kne
 
 With `FA_STATS=1`, check `[FA SCOUT WAIT]` for the selected mode and number of hardware waits issued per worker. The count includes early returns and does not measure time in a low-power state. For a comparison, hold Scout lead and placement fixed and vary only `FA_SCOUT_WAIT`.
 
+Hardware waits showed no consistent whole-tick gain across the six saves on the Ryzen 5 5500 and Core i7-12700KF. The option defaults to `0`. [Benchmark results](BENCHMARKS.md#scout-hardware-waits-and-keep-alive-hints-2026-12-22)
+
 ### Experimental keep-alive hints
 
 `FA_KEEPALIVE=1` reuses Scout's entity list calibration samples. A field that points to the same validated allocation at least eight times contributes the allocation's first cache line. Candidates follow the existing child filters, including the slot size limit of less than 4 KiB. Scout keeps up to 2,048 distinct lines (128 KiB of targets) across lists. This needs no extra recording pass or profile change.
@@ -75,6 +77,8 @@ With `FA_STATS=1`, check `[FA SCOUT WAIT]` for the selected mode and number of h
 Scout rotates through up to 16 lines at the start of a surface walk and roughly every 4 MiB of nominal prefetch traffic at pacing checks. It checks the pool bounds and page bitmap before issuing each `PREFETCHT2`. An address can be reused after calibration, so Scout never dereferences a saved address. These hints do not advance the lead counter. The hardware decides whether to fetch or retain a line.
 
 With `FA_STATS=1`, inspect `[FA SCOUT KEEP]` for eligibility (`active`), distinct lines, hints issued and stale or out-of-range hints skipped. A run with zero hints did not exercise the optimization. Compare against the same fixed lead with `FA_KEEPALIVE=0`.
+
+On the Ryzen 5 5500, keep-alive improved median UPS by 0.64% on `clux` versus fixed-lead Scout and was faster in all three 2,000-tick pairs. Steady-state validation is pending, and the option defaults to `0`. [Benchmark results](BENCHMARKS.md#scout-hardware-waits-and-keep-alive-hints-2026-12-22)
 
 ### Key Properties
 - **Tick-1 speedup without PGSP:** `+4.75%–5.96%` over `base` on Factorio 2.1.28 and `+0.97%–3.01%` over `base` on Factorio 1.1.110 SE with no profile recording needed.
