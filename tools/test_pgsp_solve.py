@@ -1,8 +1,12 @@
+import random
 import unittest
 
 from pgsp_format import parse
 from pgsp_solve import path_order, solve
-from test_pgsp_project import profile
+from pgsp_plan import compile_plan
+from pgsp_project import project
+from pgsp_trace import SIGNATURE
+from test_pgsp_project import profile, sample
 from test_pgsp_trace import trace
 
 
@@ -43,6 +47,29 @@ class SolverTest(unittest.TestCase):
                 rows.extend((v, i, 0, consumer, 1, sample, 1, 0)
                             for i, v in enumerate(self.path))
         self.assertEqual(solve(self.data, trace(self.data, rows)), (self.data, []))
+
+    def test_combined_layout_has_disjoint_edits(self):
+        for delta in (-23, 0, 29):
+            src, dst = sample(delta)
+            data = profile(src, dst)
+            order = dst[1].copy()
+            random.Random(7).shuffle(order)
+            rows = []
+            for sid in (1, 2, 3):
+                rows.append((len(order), 0, SIGNATURE, 0, 1, sid, 0, 0))
+                rows.extend((v, i, 1, 0, 1, sid, 1, 1) for i, v in enumerate(order))
+                rows.extend((v, 0, 1, 259, 0, sid, 4, 1) for v in dst[1])
+            log = trace(data, rows)
+            projected, _ = project(data)
+            solved, _ = solve(data, log)
+            both, reports = solve(data, log, project_cold=True)
+            self.assertEqual(len(reports), 3)  # cold projection plus hot and warm solves
+            original, cold, ranked, result = (parse(d)[1] for d in (data, projected, solved, both))
+            for i, slot in enumerate(original.slots):
+                expected = ranked if slot < original.ranked else cold
+                self.assertEqual(result.slots[i], expected.slots[i])
+            for layout in (data, projected, solved, both):
+                self.assertTrue(compile_plan(data, log, layout))
 
     def test_graph_cycle_and_ties(self):
         edges = {(2, 0): 3, (0, 2): 5, (1, 2): 5, (2, 1): 2}
