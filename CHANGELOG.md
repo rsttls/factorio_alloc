@@ -2,6 +2,13 @@
 
 Changes since public release `22b329b`.
 
+## Experimental PGSP layouts and Scout hints
+
+- Cross-arena projection infers traversal order for unranked allocations from a related arena and preserves the hot and warm slot assignments. The offline solver uses a traversal trace to find an order that improves its training and validation scores while keeping the primary entity walk score at least as high. Both tools produce ordinary v2 replay files and can be combined. [Offline PGSP workflow](PGSP.md#experimental-offline-workflow)
+- Manual recording can capture up to eight sampled ticks with `FA_PGSP_TRACE`. A trace can also produce a layout-specific plan for a single Scout with `FA_SCOUT_PLAN`. The helper resolves hints through slab placement and issues prefetch instructions without reading the predicted objects. [Compiled PGSP hints](PREFETCHING.md#compiled-pgsp-hints)
+- On 2.x, the recorder can advance from observed entity-list updates when control behavior callbacks are absent or stop running. Opt in to the shared scenario step clock with `FA_PGSP_STEP=1`. Replay also rejects malformed tier counts, overlapping profile tables and slot assignments in slab padding. [PGSP recording](PGSP.md#2-two-pass-primary-then-children-recording)
+- Functional tests cover the offline tools and synthetic record-to-replay workflow. UPS and Factorio checksum results for these experiments are pending.
+
 ## Scout experiments
 
 - `FA_SCOUT_WAIT=1` uses bounded hardware waits between jobs on supported CPUs. `FA_KEEPALIVE=1` lets a single Scout periodically prefetch shared allocation headers found during entity-list calibration. Both flags default to `0`. [Configuration guide](PREFETCHING.md#experimental-low-power-waits)

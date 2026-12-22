@@ -152,11 +152,23 @@ The Python 3 tool compares v2 profiles offline. It counts a later-active allocat
 
 Use the same save and executable for all recordings. Profiles identify the executable but do not identify the save. Even when counts match, allocation order can vary between runs. Treat this as an estimate and measure whole-tick replay time separately.
 
-## See Also
-- [README.md](README.md) — Core allocator architecture, build/test instructions, and base environment variables
-- [PREFETCHING.md](PREFETCHING.md) — Universal binary discovery, `FA_SCOUT`, and `FA_CB_OPT`
-- [BENCHMARKS.md](BENCHMARKS.md) — Round 5 universal benchmarks and `10k→36k` steady-state deep dive
-- [CHANGELOG.md](CHANGELOG.md) — Optimization history and pruned experiments
+## Experimental offline workflow
+
+1. Follow [Pass 1](#pass-1--record-a-profile) with a fresh `FA_PGSP_RECORD=original.pgsp`, `FA_PGSP_HOPS=0`, `FA_PGSP_TRACE=3` and `FA_STATS=1`. On 2.x, add `FA_PGSP_STEP=1` to request the scenario step clock. On 1.1, the recorder uses the transport line clock when discovered. Check `clock=`, `ticks_seen=`, the recorded arena count and the trace stats. Projection only requires the profile. The solver and hint compiler need at least two complete trace samples.
+2. From the repository root, build candidates with Python 3. Use a fresh output path for each command.
+
+   ```sh
+   python3 -B tools/pgsp_project.py original.pgsp projected.pgsp
+   python3 -B tools/pgsp_solve.py original.pgsp original.pgsp.trace solved.pgsp
+   python3 -B tools/pgsp_solve.py original.pgsp original.pgsp.trace combined.pgsp --project
+   python3 -B tools/pgsp_plan.py original.pgsp original.pgsp.trace combined.plan --layout combined.pgsp
+   ```
+
+   The last command requires a produced `combined.pgsp`. Omit `--layout` to compile hints for `original.pgsp`. The layout tools can skip writing when they find no qualifying changes, and the hint compiler can skip writing when it finds no usable surface.
+
+3. Use [Pass 2a](#pass-2a--replay-as-pure-ld_preload-zero-binary-patching) with the selected v2 file as `FA_PGSP_REPLAY`. Check the replay stats with `FA_STATS=1`. For compiled hints, set `FA_SCOUT=1` and `FA_SCOUT_PLAN` to the plan compiled for that exact file. See [compiled Scout options and diagnostics](PREFETCHING.md#compiled-pgsp-hints).
+
+Keep the save, game build, mods and allocator settings fixed. A profile identifies the game build and a plan identifies the replay file. Compare actual tick checksums and UPS with the working original profile before adopting a candidate.
 
 ### Cross-arena projection
 
@@ -175,3 +187,10 @@ PGT1 stores visits before duplicate suppression, grouped by sample, surface and 
 Run `python3 -B tools/pgsp_solve.py original.pgsp original.pgsp.trace solved.pgsp`. Use a trace with at least two samples. The last sample is reserved for validation. The solver builds a weighted directed graph of consecutive visits for each arena, hot/warm tier and minimum wave. It joins the strongest edges first, rejects cycles and breaks ties by original slot. Each window spans 65,536 slots to bound graph memory. Only shared objects and their neighboring streams in qualifying windows participate.
 
 The score rewards forward adjacency, reverse adjacency and distances under 4 KiB and 16 KiB. An ordering must improve the weighted score on both training and validation without lowering the primary entity walk score on either. These are layout scores. Measure UPS separately. The command produces a new v2 file only if a group passes. Unvisited and cold slots stay fixed. Add `--project` for the combined layout. Both algorithms read the original training profile and modify disjoint sets of slots.
+
+## See Also
+
+- [README.md](README.md) — Core allocator architecture, build/test instructions, and base environment variables
+- [PREFETCHING.md](PREFETCHING.md) — Universal binary discovery, `FA_SCOUT`, and `FA_CB_OPT`
+- [BENCHMARKS.md](BENCHMARKS.md) — Round 5 universal benchmarks and `10k→36k` steady-state deep dive
+- [CHANGELOG.md](CHANGELOG.md) — Optimization history and pruned experiments
