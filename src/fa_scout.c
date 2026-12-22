@@ -528,9 +528,54 @@ static inline int scout_pipe_mode(void) {
            cfg_scout_children ? cfg_scout_pipe : 0;
 }
 
-static inline uint32_t scout_pipe_pop(ScoutPipe *q, const FaListPlan *plan,
+static inline uint32_t scout_sparse_body(const FaListPlan *plan, const uint8_t *obj,
+                                         int mode, uintptr_t base, size_t hw, uint64_t *sink) {
+    // Calibration sorts child fields by offset. Compare actual lines since
+    // slot bases need not be cache-line aligned.
+    uintptr_t node_line = ((uintptr_t)obj + plan->node_off) >> 6;
+    uintptr_t prev = (uintptr_t)obj >> 6;
+    uint32_t hints = 0;
+    if (prev != node_line) {
+        scout_touch(obj, mode, base, hw, sink);
+        hints++;
+    }
+    for (uint8_t c = 0; c < plan->n_children; c++) {
+        uint32_t off = plan->ch[c].off;
+        if (off + sizeof(void *) > plan->body_bytes) continue;
+        uintptr_t line = (uintptr_t)(obj + off) >> 6;
+        if (line == prev || line == node_line) continue;
+        scout_touch(obj + off, mode, base, hw, sink);
+        prev = line;
+        hints++;
+    }
+    return hints;
+}
+
+static inline uint32_t scout_sparse_children(const FaListPlan *plan, const uint8_t *obj,
+                                             int mode, uintptr_t base, size_t hw, uint64_t *sink) {
+    if (!fa_safe_mem(obj, plan->body_bytes, base, hw)) return 0;
+    uintptr_t seen[FA_MAX_CHILDREN];
+    uint32_t count = 0;
+    for (uint8_t c = 0; c < plan->n_children; c++) {
+        uint32_t off = plan->ch[c].off;
+        if (off + sizeof(void *) > plan->body_bytes) continue;
+        const void *child;
+        memcpy(&child, obj + off, sizeof(child));
+        if (!fa_safe_prefetch(child, 64U, base, hw)) continue;
+        uintptr_t line = (uintptr_t)child >> 6;
+        uint32_t i = 0;
+        while (i < count && seen[i] != line) i++;
+        if (i != count) continue;
+        seen[count++] = line;
+        scout_touch(child, mode, base, hw, sink);
+    }
+    return count;
+}
+
+static inline uint32_t scout_pipe_pop(ScoutPipe *q, const FaListPlan *plan, int sparse,
                                       int mode, uintptr_t base, size_t hw, uint64_t *sink) {
     const uint8_t *obj = q->objects[q->rd++ % SCOUT_PIPE_DEPTH];
+    if (sparse) return scout_sparse_children(plan, obj, mode, base, hw, sink);
     uint32_t lines = 0;
     scout_chase_children(plan, obj, mode, base, hw, &lines, sink);
     return lines;
@@ -616,9 +661,11 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
         }
 
         const int list_offload = (offload_ch && plan->uniform && plan->n_children > 0U);
-        const int piped = pipe_mode && plan->uniform && !list_offload && plan->n_children;
+        const int piped = pipe_mode && plan->uniform && !list_offload &&
+                          (pipe_mode == 2 || plan->n_children);
         const uint32_t list_ch_lines = (list_offload || piped) ? scout_plan_ch_lines(plan) : 0U;
-        // Charge the full plan at enqueue time, as with dual-scout offload.
+        // Both pipelines pay the same nominal full-plan cost per entity.
+        // Fewer hints must not accidentally move the sparse walker farther ahead.
         const uint32_t body_lines = (plan->body_bytes + 63U) >> 6;
         const uint32_t weight = body_lines - ((plan->node_off >> 6) < body_lines) + list_ch_lines;
         ScoutPipe q;
@@ -632,10 +679,16 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             if (piped) {
                 const uint8_t *obj = (const uint8_t *)((uintptr_t)node - plan->node_off);
                 if (scout_safe_ptr(obj, plan->body_bytes, pbase, hw_bytes)) {
-                    scout_full_body(plan, obj, mode, pbase, hw_bytes, &sink);
-                    if (q.wr - q.rd == SCOUT_PIPE_DEPTH)
-                        scout_pipe_pop(&q, plan, mode, pbase, hw_bytes, &sink);
-                    q.objects[q.wr++ % SCOUT_PIPE_DEPTH] = obj;
+                    if (pipe_mode == 2) {
+                        scout_sparse_body(plan, obj, mode, pbase, hw_bytes, &sink);
+                    } else {
+                        scout_full_body(plan, obj, mode, pbase, hw_bytes, &sink);
+                    }
+                    if (plan->n_children) {
+                        if (q.wr - q.rd == SCOUT_PIPE_DEPTH)
+                            scout_pipe_pop(&q, plan, pipe_mode == 2, mode, pbase, hw_bytes, &sink);
+                        q.objects[q.wr++ % SCOUT_PIPE_DEPTH] = obj;
+                    }
                 }
                 scout_lines += weight ? weight : 1U;
             } else {
@@ -755,7 +808,7 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
                 __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch)
                 goto done_walk;
-            scout_pipe_pop(&q, plan, mode, pbase, hw_bytes, &sink);
+            scout_pipe_pop(&q, plan, pipe_mode == 2, mode, pbase, hw_bytes, &sink);
         }
 next_list:;
     }

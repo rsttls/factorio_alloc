@@ -44,6 +44,14 @@ Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was
 
 Single-threaded `entityUpdate` is often `47%–63%` of a megabase tick while other physical cores sharing the same L3 cache sit idle. `FA_SCOUT` spawns one helper thread that walks ahead of Factorio's `EntityOrderList::update` loop using its own core's MSHRs/load buffers and **zero main-thread inner-loop instructions**.
 
+### Experimental child prefetch pipeline
+
+With `FA_SCOUT_PIPE=1`, Scout requests the entity body first and reads its child pointers after visiting eight more entities. Each list has a separate queue. Scout drains the remaining entries at the sentinel and discards queued work when it skips ahead. The existing page checks run again before reading a queued object's fields.
+
+`FA_SCOUT_PIPE=2` uses the same queue but limits body hints to the first line and lines containing child pointers. It skips the list node's line, combines duplicate field hints and fetches only the first line of each distinct child target. It never follows a child to a deeper object. Both modes charge the estimated full plan against the lead window, so reducing the number of hints does not automatically increase the distance in entities. The automatic tuner can still change that window or turn Scout off.
+
+These options affect only single-threaded Scout prefetch hints on uniform entity lists. Demand-load mode, two-Scout operation, manager walks and body-only mode keep their original behavior. `FA_STATS=1` reports the effective pipeline as `pipe=` and the tuner's decision as `auto=`.
+
 ### Key Properties
 - **Tick-1 speedup without PGSP:** `+4.75%–5.96%` over `base` on Factorio 2.1.28 and `+0.97%–3.01%` over `base` on Factorio 1.1.110 SE with no profile recording needed.
 - **Stacks synergistically with PGSP:** Beats hardcoded `r3_all` (`FA_EOL_OPT=1`) on all 4 Factorio 2.1.28 megabases (`+0.58%` to `+3.46%`).
@@ -109,7 +117,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT_LEAD_KB` | `0` *(auto)* | Scout lead window in KiB (`0`=auto `L3/16`, clamped `[256, 4096]` KiB; `1024 KiB` on 16 MiB L3). |
 | `FA_SCOUT_AUTO` | `1` | Hardware-agnostic online main-thread `rdtsc` A/B auto-tuner across `{off, L3/32, L3/16, L3/8}` when `FA_SCOUT_LEAD_KB=0` (warmup 32 ticks, 2×4×16=128 ticks, re-arms every 16,384 ticks) plus per-surface lag backoff. Automatically turns Scout `off` on saves/CPUs where it contends with L3/DRAM (e.g., turning `1.1.110 SE` `fse` on i7-12700KF from `-2.83%` to `+4.40%`). |
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
-| `FA_SCOUT_PIPE` | `0` | Experimental single-Scout pipeline. Set to `1` to delay child reads by eight entities on calibrated uniform lists. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and child prefetching. |
+| `FA_SCOUT_PIPE` | `0` | Experimental single-Scout pipeline. Set to `1` to delay child reads by eight entities on calibrated uniform lists, or `2` to also reduce the number of lines fetched. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and child prefetching. |
 | `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread, or the last allowed L3-peer CPU when `FA_PIN_THREADS>0`). |
 | `FA_SCOUT_MGR` | `0` | Opt-in bitmask for time-paced manager prefetching (`bit 0`=`ElectricNetworkManager`, `bit 1`=`FluidFlowManager`; `0..3`). |
 | `FA_SCOUT_THREADS` | `1` | `1`=single scout thread; `2`=dual-scout split pipeline (Scout 0 prefetches bodies, Scout 1 chases 1/2/3-hop children via 4096-entry SPSC ring or handles `FluidFlowManager`). Recommended mainly for `1.1 SE` or `8C+`/large-L3 CPUs (`-0.7%` to `-2.1%` on 6C/12T `2.1.28`). |

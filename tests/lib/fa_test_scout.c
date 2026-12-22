@@ -126,8 +126,43 @@ int fa_test_scout_walk_eol_full(void) {
     uint64_t sink = 0;
     uintptr_t base = (uintptr_t)pool_base;
     size_t hw = (size_t)pool_high_water << PAGE_SHIFT;
-    if (scout_pipe_pop(&q, &plan, 1, base, hw, &sink) != 0U ||
-        scout_pipe_pop(&q, &plan, 1, base, hw, &sink) != 2U || q.rd != q.wr) errs++;
+    if (scout_pipe_pop(&q, &plan, 0, 1, base, hw, &sink) != 0U ||
+        scout_pipe_pop(&q, &plan, 0, 1, base, hw, &sink) != 2U || q.rd != q.wr) errs++;
+    // Sparse hints must have identical pacing, including the invalid child.
+    cfg_scout_pipe = 2;
+    cfg_scout = 2;
+    scout_shared.epoch = ++ep;
+    scout_walk_eol(arr, &iter, ep);
+    uint32_t sparse_seq = 0;
+    if (scout_pipe_mode() != 2 ||
+        !scout_ht_lookup((uintptr_t)ents[2][N - 1], (uint32_t)ep, &sparse_seq) ||
+        sparse_seq != seq) errs++;
+
+    // Deliberately offset the object by 16 bytes. Fields at 48 and 64
+    // share a physical line, and the node's line is already in cache.
+    uint8_t *raw = (uint8_t *)calloc(1, 512);
+    if (!raw) {
+        errs++;
+    } else {
+        uint8_t *obj = (uint8_t *)(((uintptr_t)raw + 63U) & ~(uintptr_t)63U) + 16U;
+        void *kid = obj + 240;
+        void *alias = obj + 248;
+        void *bad = (void *)(uintptr_t)1;
+        FaListPlan sp = { .node_off = 128, .body_bytes = 224, .uniform = 1, .n_children = 6,
+                          .ch = {{ .off = 8, .lines = 3, .has_sub = 1, .sub_lines = 2 },
+                                 { .off = 48 }, { .off = 64 }, { .off = 136 },
+                                 { .off = 184 }, { .off = 224 }} };
+        memcpy(obj + 8, &kid, sizeof(kid));
+        memcpy(obj + 48, &bad, sizeof(bad));
+        memcpy(obj + 64, &alias, sizeof(alias));
+        memcpy(obj + 136, &kids[0][4], sizeof(void *));
+        memcpy(obj + 224, &kids[0][5], sizeof(void *));
+        hw = (size_t)pool_high_water << PAGE_SHIFT;
+        if (scout_sparse_body(&sp, obj, 2, base, hw, &sink) != 3U) errs++;
+        if (scout_sparse_children(&sp, obj, 2, base, hw, &sink) != 2U) errs++;
+        if (scout_sparse_children(&sp, obj, 2, base, (uintptr_t)obj - base + 223U, &sink)) errs++;
+        free(raw);
+    }
     cfg_scout_threads = 2;
     if (scout_pipe_mode()) errs++;
     cfg_scout_threads = 1;

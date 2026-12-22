@@ -47,7 +47,7 @@ static void ensure_init(void) {
         if (cfg_tl_batch > 16) cfg_tl_batch = 16;
         cfg_scout          = env_flag("FA_SCOUT",          0);
         cfg_scout_pipe     = env_flag("FA_SCOUT_PIPE",     0);
-        if (cfg_scout_pipe < 0 || cfg_scout_pipe > 1) cfg_scout_pipe = 0;
+        if (cfg_scout_pipe < 0 || cfg_scout_pipe > 2) cfg_scout_pipe = 0;
         cfg_scout_lead_kb  = env_flag("FA_SCOUT_LEAD_KB",  0);
         cfg_scout_children = env_flag("FA_SCOUT_CHILDREN", 1);
         cfg_scout_cpu      = env_flag("FA_SCOUT_CPU",      -1);
