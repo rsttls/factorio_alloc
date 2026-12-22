@@ -426,6 +426,7 @@ typedef struct {
     uint32_t        total_ord;
     uint32_t        cur_ord;
     uint32_t        hot_slabs;
+    uint32_t        entry_index;
     uint32_t        tail_slack;
 } PgspReplay;
 
@@ -819,6 +820,7 @@ static int32_t pool_alloc_pages_from(uint32_t min_page, uint32_t npages, int *is
 static void    pool_free_pages(uint32_t start_page, uint32_t npages);
 static inline void arena_heap_push(Arena *a, uint32_t pidx);
 static inline void arena_heap_remove(Arena *a, uint32_t pidx);
+static void    pgsp_plan_release(uint32_t head);
 static void    pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start);
 static void    pgsp_record_cbm_common(void *cbm_ptr);
 static void    pgsp_reset_record_state_locked(void);

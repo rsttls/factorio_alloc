@@ -85,6 +85,7 @@ suite_quick() {
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
     run "detours_cb_tl"                       300 libfa_test.so $T -- $B/detours_cb_tl
     run "pgsp"                                300 libfa_test.so $T -- $B/pgsp
+    run "pgsp pipeline"                       300 none -- python3 -B pgsp_pipeline.py
     run "scout"                               300 libfa_test.so $T -- $B/scout
     run "thread_pin"                          300 libfa_test.so $T -- $B/thread_pin
 

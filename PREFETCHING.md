@@ -44,6 +44,22 @@ Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was
 
 Single-threaded `entityUpdate` is often `47%–63%` of a megabase tick while other physical cores sharing the same L3 cache sit idle. `FA_SCOUT` spawns one helper thread that walks ahead of Factorio's `EntityOrderList::update` loop using its own core's MSHRs/load buffers and **zero main-thread inner-loop instructions**.
 
+### Compiled PGSP hints
+
+This experimental path uses the [manual traversal trace](PGSP.md#optional-traversal-trace). Give the compiler the original training profile and its trace, even when testing a different layout. Use a new output file for every combination.
+
+```sh
+python3 -B tools/pgsp_plan.py original.pgsp original.pgsp.trace original.plan
+python3 -B tools/pgsp_plan.py original.pgsp original.pgsp.trace projected.plan --layout projected.pgsp --mode children
+```
+
+Set `FA_PGSP_REPLAY=projected.pgsp FA_SCOUT=1 FA_SCOUT_PLAN=projected.plan FA_STATS=1` for the second example. The replay file must match the layout used at compilation. Use a fresh process for each save. The profile format does not identify a save or a mod set.
+
+- The compiler pairs visits by surface, list, ordinal and primary or child role across the first and last captured EOL samples. It merges the two passes by parent position. Default `--mode residual` skips successive forward slots in each stream. `--mode all` retains forward runs and `--mode children` restricts the plan to children. All modes suppress immediate repeats. Each hint targets the slot's first cache line. The compiler limits plans to 64 surfaces and 4,194,304 hints.
+- The loader checks the replay and plan CRCs, sorted references, bounds and unique stream positions. It retains a read-only index. Minting a slab publishes pool-relative lines using its actual stride and color. Recycling the slab clears its entries. A hint can be stale if a slot changes hands inside a live slab.
+- The EOL owner compares list counts before entering the original update. Fewer than 128 entities, more than 25% aggregate count deviation, or multiple plausible surfaces skip the job. The helper issues range-checked prefetch instructions only. It never follows the iterator or reads predicted objects. Cancellation is checked every 16 entries. The first call is limited to one lead window. Subsequent calls use the surface's smoothed duration to pace the stream.
+- Use manual PGSP replay with a single Scout in mode 1 or 2. Manager walks, dual Scout, the child pipeline, keep-alive, fill-buffer probing and mode 3 are incompatible. A rejected file or configuration disables Scout. `FA_SCOUT_CHILDREN` does not filter a compiled plan. The existing tuner can still turn Scout off. Inspect `[FA SCOUT PLAN]` for total hints, hints issued, unavailable slots and unmatched surface calls.
+
 ### Experimental child prefetch pipeline
 
 With `FA_SCOUT_PIPE=1`, Scout requests the entity body first and reads its child pointers after visiting eight more entities. Each list has a separate queue. Scout drains the remaining entries at the sentinel and discards queued work when it skips ahead. The existing page checks run again before reading a queued object's fields.
@@ -145,6 +161,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT_LEAD_KB` | `0` *(auto)* | Scout lead window in KiB (`0`=auto `L3/16`, clamped `[256, 4096]` KiB; `1024 KiB` on 16 MiB L3). |
 | `FA_SCOUT_AUTO` | `1` | Hardware-agnostic online main-thread `rdtsc` A/B auto-tuner across `{off, L3/32, L3/16, L3/8}` when `FA_SCOUT_LEAD_KB=0` (warmup 32 ticks, 2×4×16=128 ticks, re-arms every 16,384 ticks) plus per-surface lag backoff. Automatically turns Scout `off` on saves/CPUs where it contends with L3/DRAM (e.g., turning `1.1.110 SE` `fse` on i7-12700KF from `-2.83%` to `+4.40%`). |
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
+| `FA_SCOUT_PLAN` | *(unset)* | Read a [compiled hint stream](#compiled-pgsp-hints) paired with a manual PGSP replay file. |
 | `FA_SCOUT_PIPE` | `0` | Experimental single-Scout pipeline. Set to `1` to delay child reads by eight entities on calibrated uniform lists, or `2` to also reduce the number of lines fetched. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and child prefetching. |
 | `FA_FB_BUDGET` | `0` | Experimental Scout hint cap. Set to `1` for the startup probe or `2` for a fixed cap. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and `FA_SCOUT_PIPE=0`. |
 | `FA_SCOUT_WAIT` | `0` | Set to `1` to use bounded hardware waits between jobs on supported CPUs. |

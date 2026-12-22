@@ -2142,6 +2142,9 @@ static uint32_t pgsp_replay_mint(Arena *a, uint16_t aid, PgspReplay *rs, uint32_
     rs->map_page[h] = pidx;
     rs->map_slab[h] = (uint16_t)si;
     rs->slab_pidx[si] = pidx;
+    if (pgsp_plan.header) {
+        pgsp_plan_mint(rs->entry_index, si * nslots, nslots, pidx, bias, a->slot_size);
+    }
 
     a->live_pages += spages;
     if (a->live_pages > a->peak_pages) a->peak_pages = a->live_pages;
@@ -2284,6 +2287,7 @@ static void pgsp_setup_replay_sized(uint16_t aid, uint64_t sym_start, uint32_t r
     memset(rs->map_page, 0xFF, (size_t)map_size * sizeof(uint32_t));
     for (uint32_t i = 0; i < ent->total_ord; i++) rs->slab_pending[tslots[i] / nslots]++;
 
+    rs->entry_index    = (uint32_t)(ent - pgsp_entries);
     rs->target_slot    = tslots;
     rs->nslabs         = nslabs;
     rs->slots_per_slab = nslots;

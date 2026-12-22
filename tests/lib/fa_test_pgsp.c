@@ -2003,3 +2003,69 @@ int fa_test_pgsp_clock(void) {
     pgsp_snapped = snap;
     return errs;
 }
+
+// Driven by tests/pgsp_pipeline.py in separate record and replay processes.
+// Exercise the real environment loader, recorder, mint, handoff and release.
+int fa_test_pgsp_pipeline(int mode) {
+    ensure_init();
+    if (mode == 2) return !pgsp_entries || pgsp_plan.header || cfg_scout;
+    enum { N = 256, SIZE = 16384 };
+    struct List { void *node; uint32_t count; } list = {NULL, N};
+    fa_eol.list_count = 1;
+    fa_eol.entry_stride = sizeof(list);
+    fa_eol.count_off = offsetof(struct List, count);
+    uint16_t aid = pgsp_test_make_arena(SIZE, 0x970000ULL);
+    if (aid >= MAX_ARENAS) return 2;
+    if (mode) {
+        if (!pgsp_plan.header || pgsp_plan.header->hints != N || !cfg_scout) return 3;
+        pgsp_setup_replay_arena(aid, arena_sym_start[aid]);
+        if (!arena_pgsp_active[aid] || arena_pgsp[aid]->nslabs < 2) return 4;
+    }
+    void *obj[N];
+    for (unsigned i = 0; i < N; i++) {
+        obj[i] = arena_alloc(aid, SIZE, 0);
+        if (!obj[i]) return 5;
+    }
+    if (!mode) {
+        if (!pgsp_rec_active || !pgsp_trace.limit) return 6;
+        void **tail = &list.node;
+        for (unsigned i = 0; i < N; i++) {
+            *tail = obj[(73 * i) % N];
+            tail = *tail;
+        }
+        *tail = &list;
+        for (unsigned i = 0; i < 3; i++) {
+            pgsp_record_eol_common(&list);
+            pgsp_trace_begin(pgsp_tick, TRACE_CBM);
+            for (unsigned j = 0; j < N; j++) pgsp_record_slot(aid, j, i + 1, 3);
+            pgsp_trace.active = 0;
+        }
+        pgsp_write_profile();
+    } else {
+        if (arena_pgsp_active[aid] || scout_plan_match((uint8_t *)&list) != 0) return 7;
+        list.count = 900;
+        if (scout_plan_match((uint8_t *)&list) >= 0) return 8;
+        for (unsigned i = 0; i < N; i++) {
+            size_t off = (uintptr_t)obj[(73 * i) % N] - (uintptr_t)pool_base;
+            if (pgsp_plan.lines[i] != (off >> 6) + 1U) return 9;
+        }
+        scout_shared.epoch = 9;
+        scout_shared.state = 2;
+        scout_set_lead(32);
+        scout_walk_plan(0, 0, 8);
+        if (pgsp_plan.issued) return 10;
+        scout_walk_plan(0, 0, 9);
+        if (pgsp_plan.issued != 32) return 11;
+        pgsp_plan.duration[0] = 10000;
+        scout_walk_plan(0, 0, 9);
+        if (pgsp_plan.issued != 32 + N) return 12;
+    }
+    for (unsigned i = 0; i < N; i++) dispatch_free(obj[i]);
+    if (mode) {
+        if (arenas[aid].live_pages) return 13;
+        scout_walk_plan(0, 0, 9);
+        if (pgsp_plan.missing != N || pgsp_plan.issued != 32 + N) return 14;
+        scout_shared.state = 0;
+    }
+    return 0;
+}

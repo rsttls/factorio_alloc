@@ -241,6 +241,7 @@ static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
 }
 
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {
+    if (npages == 32U) pgsp_plan_release(start_page);
     futex_lock(&pool_lock);
     page_live_bm_clear_range(start_page, npages);
     for (uint32_t k = 0; k < npages; k++) {

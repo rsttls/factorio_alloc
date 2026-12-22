@@ -101,6 +101,7 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_RECORD` | *(unset)* | Output path for Pass-1 PGSP v2 recording (`.symtab` + auto-decoded offsets across Factorio 1.1, 2.0, 2.1+). |
 | `FA_PGSP_REPLAY` | *(unset)* | Input path for Pass-2 PGSP v2 replay (pure `LD_PRELOAD`, zero binary patching, strictly BuildID-verified). |
 | `FA_PGSP_TIGHT` | `0` | Experimental manual replay. Set to `16` or `32` to round new streaming arenas to that byte quantum. Reuse the same v2 profile for both runs. |
+| `FA_PGSP_TRACE` | `0` | Capture the first 1–8 sampled ticks in an [optional traversal trace](#optional-traversal-trace) during manual two-pass recording. |
 | `FA_PGSP_STEP` | `0` | Request the shared scenario-step recording clock on 2.x. |
 | `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
 | `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
@@ -167,7 +168,7 @@ The tool looks for two arenas with similar ordinal counts (within 64) and differ
 
 Set `FA_PGSP_TRACE=3` with a manual `FA_PGSP_RECORD=original.pgsp` and `FA_PGSP_HOPS=0`. Values 1 through 8 select the number of initial sampled ticks to capture. The allocator also writes `original.pgsp.trace` beside the ordinary profile. Auto-PGSP and BFS do not generate traces. The log reserves up to 256 MiB, commits on demand, and discards the incomplete sample if it hits the cap. Check `trace events=` and `capped=` under `FA_STATS=1`. Each trace is paired with the exact training file using CRC-32. Use a fresh output name per recording.
 
-PGT1 stores visits before duplicate suppression, grouped by sample, surface and entity list or manager. Each visit contains the entry index, allocation ordinal, traversal wave, final minimum wave and position within an entity list. Children carry their parent's position. Surface markers hold list counts. The log omits addresses, filtered arenas and Morton-ordered chunks. These are traversal observations, not measured hardware cache misses.
+PGT1 stores visits before duplicate suppression, grouped by sample, surface and entity list or manager. Each visit contains the entry index, allocation ordinal, traversal wave, final minimum wave and position within an entity list. Children carry their parent's position. Surface markers hold list counts. The log omits addresses, filtered arenas and Morton-ordered chunks. The events describe traversal order. Hardware cache misses are not sampled. The trace also feeds [compiled Scout hints](PREFETCHING.md#compiled-pgsp-hints).
 
 ### Multi-consumer layout solver
 

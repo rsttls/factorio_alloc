@@ -86,3 +86,9 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 `.github/workflows/tests.yml` runs every suite on each push and pull request,
 one parallel job per suite. The huge job reserves one 1 GiB page first and skips
 its tests when the runner cannot.
+
+### PGSP pipeline
+
+The quick suite runs `python3 -B tests/pgsp_pipeline.py` from the repository root via the test runner. This synthetic test records three list traversals, checks the solver, compiles a hint plan and replays it in fresh processes. It checks slot-to-line translation across slabs, cancellation, recycling, bounds, profile mismatches and invalid plans with recomputed checksums. Set `FA_TEST_LIB_PATH` to an absolute path to select a different test library when running it independently.
+
+Run `python3 -B -m unittest discover -s tools` for offline profile validation, projection, solver and plan tests.

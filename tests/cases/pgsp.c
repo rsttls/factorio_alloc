@@ -117,6 +117,9 @@ static void test_pgsp_loader_validation(const char *self, const char *lib_path) 
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--pipeline") == 0) {
+        return has_test_hooks() ? fa_test_pgsp_pipeline(atoi(argv[2])) : 200;
+    }
     if (argc >= 2 && strcmp(argv[1], "--query-loaded") == 0) {
         if (!has_test_hooks()) return 200;
         int n = fa_test_pgsp_loaded_entries();

@@ -279,6 +279,7 @@ static void ensure_init(void) {
         }
 
         pool_total_pages = (uint32_t)(mapped_sz >> PAGE_SHIFT);
+        pgsp_plan_configure();
         cold_start_page = 0;
         pgsp_cold_start_page = 0;
         pool_hot_hw = 0;
