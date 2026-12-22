@@ -49,6 +49,7 @@ static void ensure_init(void) {
         cfg_scout_pipe     = env_flag("FA_SCOUT_PIPE",     0);
         cfg_fb_budget      = env_flag("FA_FB_BUDGET",      0);
         cfg_scout_wait     = env_flag("FA_SCOUT_WAIT",     0) == 1;
+        cfg_keepalive      = env_flag("FA_KEEPALIVE",      0) == 1;
         if (cfg_fb_budget < 0 || cfg_fb_budget > 2) cfg_fb_budget = 0;
         if (cfg_scout_pipe < 0 || cfg_scout_pipe > 2) cfg_scout_pipe = 0;
         cfg_scout_lead_kb  = env_flag("FA_SCOUT_LEAD_KB",  0);

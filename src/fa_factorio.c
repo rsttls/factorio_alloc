@@ -2328,8 +2328,9 @@ static const void *fa_rb_tree_next(const void *node, const void *hdr,
 static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
                                 const uint32_t *sszs, const uint32_t *inners,
                                 int n, int allow_same_arena_zero_off, int is_list,
-                                uintptr_t pbase, size_t hw_bytes, FaListPlan *plan) {
-    if (n < 8) return 0;
+                                uintptr_t pbase, size_t hw_bytes, FaListPlan *plan,
+                                void (*on_hub)(uintptr_t)) {
+    if (n < 8 || n > 128) return 0;
 
     // Find mode (node_off, slot_size) so multi-constructor types (e.g. TransportLine)
     // calibrate uniformly even when split across multiple arenas of the same slot size.
@@ -2399,6 +2400,7 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
         int valid_cnt = 0, vec_tail_cnt = 0, distinct_cnt = 0, invalid_nonzero_cnt = 0;
         uint64_t sum_tssz = 0;
         uintptr_t seen[128];
+        uint8_t refs[128];
         uint8_t  *tmp_ptrs[32];
         uint16_t  tmp_aids[32];
         uint32_t  tmp_sszs[32];
@@ -2457,11 +2459,16 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
             prev_cand[i] = raw;
             prev_tssz[i] = tssz;
 
-            int dup = 0;
-            for (int d = 0; d < distinct_cnt; d++) {
-                if (seen[d] == (uintptr_t)tbase) { dup = 1; break; }
+            // Count shared headers separately from the high-cardinality
+            // children below. Only Scout EOL calibration supplies a callback.
+            int d = 0;
+            while (d < distinct_cnt && seen[d] != (uintptr_t)tbase) d++;
+            if (d == distinct_cnt) {
+                seen[distinct_cnt++] = (uintptr_t)tbase;
+                refs[d] = 1;
+            } else if (on_hub && ++refs[d] == 8) {
+                on_hub(seen[d]);
             }
-            if (!dup && distinct_cnt < 128) seen[distinct_cnt++] = (uintptr_t)tbase;
 
             sum_tssz += tssz;
             valid_cnt++;
@@ -2657,10 +2664,10 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
     return 1;
 }
 
-static int fa_calibrate_list_plan(const void *head, const void *sent,
-                                  int allow_same_arena_zero_off,
-                                  uintptr_t pbase, size_t hw_bytes,
-                                  FaListPlan *plan) {
+static int fa_calibrate_list_with_hubs(const void *head, const void *sent,
+                                       int allow_same_arena_zero_off,
+                                       uintptr_t pbase, size_t hw_bytes,
+                                       FaListPlan *plan, void (*on_hub)(uintptr_t)) {
     memset(plan, 0, sizeof(*plan));
     if (!head || head == sent) return 0;
 
@@ -2691,7 +2698,15 @@ static int fa_calibrate_list_plan(const void *head, const void *sent,
     }
 
     return fa_calibrate_samples(objs, aids, sszs, inners, n,
-                                allow_same_arena_zero_off, 1, pbase, hw_bytes, plan);
+                                allow_same_arena_zero_off, 1, pbase, hw_bytes, plan, on_hub);
+}
+
+static int fa_calibrate_list_plan(const void *head, const void *sent,
+                                  int allow_same_arena_zero_off,
+                                  uintptr_t pbase, size_t hw_bytes,
+                                  FaListPlan *plan) {
+    return fa_calibrate_list_with_hubs(head, sent, allow_same_arena_zero_off,
+                                       pbase, hw_bytes, plan, NULL);
 }
 
 __attribute__((unused))
@@ -2725,5 +2740,5 @@ static int fa_calibrate_ptr_array_plan(void *const *ptrs, size_t count,
     }
 
     return fa_calibrate_samples(objs, aids, sszs, inners, n,
-                                allow_same_arena_zero_off, 0, pbase, hw_bytes, plan);
+                                allow_same_arena_zero_off, 0, pbase, hw_bytes, plan, NULL);
 }

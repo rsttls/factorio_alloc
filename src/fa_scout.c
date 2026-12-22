@@ -837,6 +837,49 @@ static inline int scout_ht_insert(uintptr_t node, uint32_t seq, uint32_t epoch) 
     return 1;
 }
 
+// Scout0 owns this table. At most 128 KiB of distinct cache lines, with
+// linear deduplication confined to the two calibration passes per list.
+#define SCOUT_KEEP_LINES 2048U
+#define SCOUT_KEEP_BURST 16U
+#define SCOUT_KEEP_INTERVAL (4U * 1024U * 1024U / 64U)
+typedef struct {
+    uintptr_t lines[SCOUT_KEEP_LINES];
+    uint32_t count, cursor;
+    unsigned long long hints, skipped;
+} ScoutKeep;
+
+static ScoutKeep scout_keep;
+
+static inline int scout_keep_enabled(void) {
+    return cfg_keepalive && cfg_scout_threads == 1 && cfg_scout_children &&
+           (cfg_scout == 1 || cfg_scout == 2) && !cfg_scout_pipe && !cfg_fb_budget;
+}
+
+static void scout_keep_add(uintptr_t target) {
+    uintptr_t line = target & ~(uintptr_t)63;
+    if (scout_keep.count == SCOUT_KEEP_LINES) return;
+    for (uint32_t i = 0; i < scout_keep.count; ++i)
+        if (scout_keep.lines[i] == line) return;
+    scout_keep.lines[scout_keep.count++] = line;
+}
+
+static void scout_keep_refresh(uintptr_t base, size_t hw) {
+    uint32_t n = scout_keep.count;
+    if (n > SCOUT_KEEP_BURST) n = SCOUT_KEEP_BURST;
+    for (uint32_t i = 0; i < n; ++i) {
+        const void *line = (const void *)scout_keep.lines[scout_keep.cursor++];
+        if (scout_keep.cursor == scout_keep.count) scout_keep.cursor = 0;
+        // A stored address can outlive its allocation. Only issue a
+        // non-faulting hint on a live pool page, never load from the target.
+        if (fa_safe_mem(line, 64, base, hw)) {
+            __builtin_prefetch(line, 0, 1); // PREFETCHT2
+            scout_keep.hints++;
+        } else {
+            scout_keep.skipped++;
+        }
+    }
+}
+
 static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
     const uint32_t epoch    = (uint32_t)(my_epoch & 0xFFFFFFFFU);
     const size_t list_count = (size_t)fa_eol.list_count;
@@ -848,6 +891,8 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
     const int mode  = cfg_scout;
     const int do_ch = cfg_scout_children;
     const int pipe_mode = scout_pipe_mode();
+    const int keep = scout_keep_enabled();
+    uint32_t keep_mark = 0;
     const uint32_t ring_ep16 = __atomic_load_n(&scout_shared.ring_ep16, __ATOMIC_ACQUIRE);
     const int offload_ch = (do_ch &&
                             ring_ep16 != 0U &&
@@ -879,7 +924,8 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
         if (plan->state == 0U || (plan->state == 1U && scout_plans_runs[k] >= 16U)) {
             uint8_t next_st = (plan->state == 0U) ? 1U : 2U;
             FaListPlan tmp;
-            if (fa_calibrate_list_plan(node, sent, 0, pbase, hw_bytes, &tmp)) {
+            if (fa_calibrate_list_with_hubs(node, sent, 0, pbase, hw_bytes, &tmp,
+                                            keep ? scout_keep_add : NULL)) {
                 tmp.state = next_st;
                 scout_eol_plan_put(k, &tmp);
                 plan = scout_eol_plan_get(k);
@@ -888,6 +934,10 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             scout_plans_runs[k]++;
         }
 
+        if (keep && !keep_mark && scout_keep.count) {
+            scout_keep_refresh(pbase, hw_bytes);
+            keep_mark = scout_lines + SCOUT_KEEP_INTERVAL;
+        }
         const int list_offload = (offload_ch && plan->uniform && plan->n_children > 0U);
         const int piped = pipe_mode && plan->uniform && !list_offload &&
                           (pipe_mode == 2 || plan->n_children);
@@ -940,6 +990,10 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             steps++;
 
             if ((steps & 63U) == 0U || (scout_lines - main_lines) >= lead_hi) {
+                if (keep && keep_mark && scout_lines >= keep_mark) {
+                    scout_keep_refresh(pbase, hw_bytes);
+                    keep_mark = scout_lines + SCOUT_KEEP_INTERVAL;
+                }
                 for (;;) {
                     if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
                         __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch) {
@@ -2174,6 +2228,12 @@ static void install_scout_hook(void) {
 }
 
 static void scout_atfork_child(void) {
+    if (scout_keep_enabled()) {
+        memset(&scout_keep, 0, sizeof(scout_keep));
+        // The child's first walk must be able to rediscover its own targets.
+        memset(scout_plans_buf, 0, sizeof(scout_plans_buf));
+        memset(scout_plans_runs, 0, sizeof(scout_plans_runs));
+    }
     memset(scout_idle, 0, sizeof(scout_idle));
     memset(&scout_fb, 0, sizeof(scout_fb));
     if (scout_ht && scout_ht_sets > 0) {
@@ -2293,6 +2353,11 @@ static void scout_format_stats(char *buf, size_t cap) {
                         scout_fb_mode(), scout_fb.knee, scout_fb.latency, scout_fb.burst,
                         scout_fb.groups * scout_fb.burst, scout_fb.issued, scout_fb.nominal,
                         scout_fb.throttled);
+    }
+    if (cfg_keepalive && pos > 0 && (size_t)pos < cap) {
+        pos += snprintf(buf + pos, cap - (size_t)pos,
+                        "[FA SCOUT KEEP] active=%d lines=%u hints=%llu skipped=%llu\n",
+                        scout_keep_enabled(), scout_keep.count, scout_keep.hints, scout_keep.skipped);
     }
     if (cfg_scout_wait && pos > 0 && (size_t)pos < cap) {
         static const char *const names[] = { "pause", "umwait", "mwaitx" };

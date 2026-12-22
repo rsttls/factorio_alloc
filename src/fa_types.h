@@ -507,6 +507,7 @@ static int             cfg_scout          = 0;     // 0=off, 1=prefetcht0, 2=pre
 static int             cfg_scout_pipe     = 0;     // 1=delayed children, 2=delayed sparse hints
 static int             cfg_fb_budget      = 0;     // Scout EOL hints, 1=probe, 2=fixed cap
 static int             cfg_scout_wait     = 0;     // monitored idle grace period
+static int             cfg_keepalive      = 0;     // refresh shared targets discovered by Scout
 static int             cfg_scout_lead_kb  = 0;     // 0=auto (L3/16 clamped [256, 4096] KiB)
 static int             cfg_scout_children = 1;     // 1=entity-aware children + generic fallback, 0=body only
 static int             cfg_scout_cpu      = -1;    // -1=auto physical core sharing L3 with main thread

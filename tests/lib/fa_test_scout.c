@@ -100,6 +100,59 @@ static int scout_test_fb(ScoutTestEolEntry *arr, void **iter, uint64_t *ep,
     return errs;
 }
 
+static int scout_test_keep(ScoutTestEolEntry *arr, void **iter, uint64_t *ep,
+                           ScoutTestEnt **ents, void **kids) {
+    ScoutKeep saved = scout_keep;
+    int saved_keep = cfg_keepalive, saved_fb = cfg_fb_budget, saved_pipe = cfg_scout_pipe;
+    int saved_mode = cfg_scout;
+    int errs = 0;
+    memset(&scout_keep, 0, sizeof(scout_keep));
+    cfg_scout = 1;
+    cfg_fb_budget = 0;
+    cfg_scout_pipe = 0;
+    // Two targets on the same field of a 20-element list. Only the one
+    // with eight references should qualify. Other lists have unique children.
+    for (int i = 0; i < 15; ++i) ents[i]->child = kids[i < 8 ? 0 : 1];
+    FaListPlan blank = {0};
+    uint32_t seq[2] = {0};
+    for (int r = 0; r < 2; ++r) {
+        cfg_keepalive = r;
+        scout_eol_plan_put(1, &blank);
+        scout_shared.epoch = ++*ep;
+        scout_walk_eol(arr, iter, *ep);
+        if (!scout_ht_lookup((uintptr_t)ents[19], (uint32_t)*ep, &seq[r])) errs++;
+        if (scout_keep.count != (uint32_t)r || scout_keep.hints != (unsigned)r) errs++;
+    }
+    if (seq[0] != seq[1] || scout_keep.lines[0] != ((uintptr_t)kids[0] & ~(uintptr_t)63)) errs++;
+    for (int i = 0; i < 15; ++i) ents[i]->child = kids[i];
+
+    // Aliases share a line. Limit work per burst and rotate over the tail.
+    scout_keep_add(scout_keep.lines[0] + 8);
+    if (scout_keep.count != 1) errs++;
+    for (unsigned i = 1; i < 20; ++i) scout_keep_add((uintptr_t)kids[i]);
+    uintptr_t base = (uintptr_t)pool_base;
+    size_t hw = (size_t)pool_high_water << PAGE_SHIFT;
+    scout_keep_refresh(base, hw);
+    if (scout_keep.hints != 1 + SCOUT_KEEP_BURST || scout_keep.cursor != SCOUT_KEEP_BURST) errs++;
+    scout_keep_refresh(base, 0);
+    if (scout_keep.skipped != SCOUT_KEEP_BURST ||
+        scout_keep.cursor != (2 * SCOUT_KEEP_BURST) % 20) errs++;
+    cfg_fb_budget = 2;
+    if (scout_keep_enabled()) errs++;
+    cfg_fb_budget = 0;
+    cfg_scout_pipe = 1;
+    if (scout_keep_enabled()) errs++;
+    cfg_scout_pipe = 0;
+    cfg_scout = 3;
+    if (scout_keep_enabled()) errs++;
+    cfg_keepalive = saved_keep;
+    cfg_scout = saved_mode;
+    cfg_fb_budget = saved_fb;
+    cfg_scout_pipe = saved_pipe;
+    scout_keep = saved;
+    return errs;
+}
+
 int fa_test_scout_walk_eol_full(void) {
     ensure_init();
     FaEolInfo s_eol = fa_eol;
@@ -179,6 +232,7 @@ int fa_test_scout_walk_eol_full(void) {
     // leave the lead unchanged. Exercise ring wrap and short final batches.
     int old_pipe = cfg_scout_pipe, old_threads = cfg_scout_threads;
     cfg_scout_threads = 1;
+    errs += scout_test_keep(arr, &iter, &ep, ents[1], kids[1]);
     cfg_scout_pipe = 1;
     cfg_scout = 1;
     FaListPlan plan = { .state = 2, .uniform = 1, .body_bytes = sizeof(ScoutTestEnt),
