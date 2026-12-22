@@ -1749,7 +1749,8 @@ static void pgsp_write_profile_locked(void) {
     hdr.reserved = 0;
     if (exe_build_id[0]) {
         size_t blen = strlen(exe_build_id);
-        if (blen >= sizeof(hdr.build_id)) blen = sizeof(hdr.build_id) - 1U;
+        // The on-disk field is fixed width and can hold a full 32-byte Build ID in hex.
+        if (blen > sizeof(hdr.build_id)) blen = sizeof(hdr.build_id);
         memcpy(hdr.build_id, exe_build_id, blen);
     }
 

@@ -1406,7 +1406,8 @@ int fa_test_auto_pgsp_e2e(void) {
     snprintf(bad_path, sizeof(bad_path), "/tmp/fa_auto_bad_%d.pgsp", (int)getpid());
     char saved_bid[65];
     memcpy(saved_bid, exe_build_id, sizeof(saved_bid));
-    snprintf(exe_build_id, sizeof(exe_build_id), "%s", "0123456789abcdef0123456789abcdef");
+    memcpy(exe_build_id, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+           sizeof(exe_build_id));
 
     struct {
         PgspFileHeader hdr;
@@ -1416,10 +1417,9 @@ int fa_test_auto_pgsp_e2e(void) {
     bad_f.hdr.magic = PGSP_MAGIC;
     bad_f.hdr.version = PGSP_VERSION;
     bad_f.hdr.num_entries = 1U;
-    memcpy(bad_f.hdr.build_id, exe_build_id, sizeof(bad_f.hdr.build_id) - 1U);
-    bad_f.hdr.build_id[sizeof(bad_f.hdr.build_id) - 1U] = '\0';
+    memcpy(bad_f.hdr.build_id, exe_build_id, sizeof(bad_f.hdr.build_id));
 
-    for (int tc = 0; tc < 5; tc++) {
+    for (int tc = 0; tc < 6; tc++) {
         size_t wsz = sizeof(bad_f);
         PgspFileHeader saved_h = bad_f.hdr;
         if (tc == 0) bad_f.hdr.magic = 0x12345678U;
@@ -1427,6 +1427,7 @@ int fa_test_auto_pgsp_e2e(void) {
         else if (tc == 2) bad_f.hdr.num_entries = 0U;
         else if (tc == 3) wsz = sizeof(PgspFileHeader) - 4U;
         else if (tc == 4) snprintf(bad_f.hdr.build_id, sizeof(bad_f.hdr.build_id), "%s", "deadbeef");
+        else if (tc == 5) bad_f.hdr.build_id[sizeof(bad_f.hdr.build_id) - 1U] = '0';
         int bfd = open(bad_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (bfd >= 0) {
             ssize_t wr = write(bfd, &bad_f, wsz);
