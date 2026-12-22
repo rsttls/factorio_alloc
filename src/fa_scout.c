@@ -471,6 +471,18 @@ static inline void scout_ring_push(uintptr_t node, uint16_t plan_idx, uint16_t e
     __atomic_store_n(&scout_ring_wr, wr + 1ULL, __ATOMIC_RELEASE);
 }
 
+static inline uint32_t scout_full_body(const FaListPlan *plan, const uint8_t *obj,
+                                        int mode, uintptr_t base, size_t hw, uint64_t *sink) {
+    uint32_t skip_line = (uint32_t)plan->node_off & ~63U;
+    uint32_t lines = 0;
+    for (uint32_t o = 0; o < plan->body_bytes; o += 64U) {
+        if (o == skip_line) continue;
+        scout_touch(obj + o, mode, base, hw, sink);
+        lines++;
+    }
+    return lines;
+}
+
 static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *node,
                                            int mode, int do_ch,
                                            uintptr_t pbase, size_t hw_bytes, uint64_t *sink) {
@@ -479,12 +491,7 @@ static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *n
         const uint8_t *e = (const uint8_t *)node - (size_t)plan->node_off;
         size_t bbytes = (size_t)plan->body_bytes;
         if (scout_safe_ptr(e, bbytes, pbase, hw_bytes)) {
-            uint32_t skip_line = (uint32_t)plan->node_off & ~63U;
-            for (uint32_t o = 0; o < (uint32_t)bbytes; o += 64U) {
-                if (o == skip_line) continue;
-                scout_touch(e + o, mode, pbase, hw_bytes, sink);
-                lines++;
-            }
+            lines = scout_full_body(plan, e, mode, pbase, hw_bytes, sink);
             if (do_ch) {
                 scout_chase_children(plan, e, mode, pbase, hw_bytes, &lines, sink);
             }
@@ -505,6 +512,27 @@ static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *n
         scout_touch(obj + o, mode, pbase, hw_bytes, sink);
         lines++;
     }
+    return lines;
+}
+
+// Delay child loads until the parent hints have had time to reach cache.
+// A queue belongs to one list and one walk. Never carry it across a resync.
+#define SCOUT_PIPE_DEPTH 8U
+typedef struct {
+    const uint8_t *objects[SCOUT_PIPE_DEPTH];
+    uint32_t rd, wr;
+} ScoutPipe;
+
+static inline int scout_pipe_mode(void) {
+    return cfg_scout_threads == 1 && (cfg_scout == 1 || cfg_scout == 2) &&
+           cfg_scout_children ? cfg_scout_pipe : 0;
+}
+
+static inline uint32_t scout_pipe_pop(ScoutPipe *q, const FaListPlan *plan,
+                                      int mode, uintptr_t base, size_t hw, uint64_t *sink) {
+    const uint8_t *obj = q->objects[q->rd++ % SCOUT_PIPE_DEPTH];
+    uint32_t lines = 0;
+    scout_chase_children(plan, obj, mode, base, hw, &lines, sink);
     return lines;
 }
 
@@ -546,6 +574,7 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
     const uintptr_t pbase = (uintptr_t)pool_base;
     const int mode  = cfg_scout;
     const int do_ch = cfg_scout_children;
+    const int pipe_mode = scout_pipe_mode();
     const uint32_t ring_ep16 = __atomic_load_n(&scout_shared.ring_ep16, __ATOMIC_ACQUIRE);
     const int offload_ch = (do_ch &&
                             ring_ep16 != 0U &&
@@ -587,16 +616,33 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
         }
 
         const int list_offload = (offload_ch && plan->uniform && plan->n_children > 0U);
-        const uint32_t list_ch_lines = list_offload ? scout_plan_ch_lines(plan) : 0U;
+        const int piped = pipe_mode && plan->uniform && !list_offload && plan->n_children;
+        const uint32_t list_ch_lines = (list_offload || piped) ? scout_plan_ch_lines(plan) : 0U;
+        // Charge the full plan at enqueue time, as with dual-scout offload.
+        const uint32_t body_lines = (plan->body_bytes + 63U) >> 6;
+        const uint32_t weight = body_lines - ((plan->node_off >> 6) < body_lines) + list_ch_lines;
+        ScoutPipe q;
+        q.rd = q.wr = 0;
         uint16_t cur_list_aid = scout_arena_of(node, pbase, hw_bytes);
         size_t steps = 0;
         while (node && node != sent && steps < 4000000ULL) {
             if (!fa_safe_mem(node, 8ULL, pbase, hw_bytes)) break;
             if (!scout_ht_insert((uintptr_t)node, scout_lines, epoch)) break;
 
-            scout_lines += scout_prefetch_plan(plan, node, mode,
-                                               list_offload ? 0 : do_ch,
-                                               pbase, hw_bytes, &sink);
+            if (piped) {
+                const uint8_t *obj = (const uint8_t *)((uintptr_t)node - plan->node_off);
+                if (scout_safe_ptr(obj, plan->body_bytes, pbase, hw_bytes)) {
+                    scout_full_body(plan, obj, mode, pbase, hw_bytes, &sink);
+                    if (q.wr - q.rd == SCOUT_PIPE_DEPTH)
+                        scout_pipe_pop(&q, plan, mode, pbase, hw_bytes, &sink);
+                    q.objects[q.wr++ % SCOUT_PIPE_DEPTH] = obj;
+                }
+                scout_lines += weight ? weight : 1U;
+            } else {
+                scout_lines += scout_prefetch_plan(plan, node, mode,
+                                                   list_offload ? 0 : do_ch,
+                                                   pbase, hw_bytes, &sink);
+            }
             if (list_offload) {
                 scout_ring_push((uintptr_t)node, (uint16_t)k, ring_ep16);
                 scout_lines += list_ch_lines;
@@ -635,6 +681,7 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
                                     }
                                     if (warp && warp != sent && scout_safe_ptr(warp, 8ULL, pbase, hw_bytes)) {
                                         next = warp;
+                                        q.rd = q.wr;
                                         main_lines = scout_lines;
                                     }
                                     break;
@@ -703,6 +750,12 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
                 }
             }
             node = next;
+        }
+        while (q.rd != q.wr && node == sent) {
+            if (__atomic_load_n(&scout_shared.state, __ATOMIC_ACQUIRE) != 2 ||
+                __atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != my_epoch)
+                goto done_walk;
+            scout_pipe_pop(&q, plan, mode, pbase, hw_bytes, &sink);
         }
 next_list:;
     }
@@ -1960,14 +2013,14 @@ static void scout_format_stats(char *buf, size_t cap) {
                            (scout_auto_choice == 2) ? "L3/16" :
                            (scout_auto_choice == 3) ? "L3/8" : "warmup";
     int pos = snprintf(buf, cap,
-             "[FA SCOUT] mode=%d thr=%d cpu=%d cpu2=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK auto=%s ch=%d cal=%u runs=%llu ents=%llu ch2=%llu sk2=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
+             "[FA SCOUT] mode=%d thr=%d cpu=%d cpu2=%d l2=%.0fK l3=%.0fM ht=%uK lead=%uK auto=%s ch=%d pipe=%d cal=%u runs=%llu ents=%llu ch2=%llu sk2=%llu waits=%llu resyncs=%llu repins=%llu enm=%d ffm=%d mgr_runs=%llu mgr_objs=%llu\n",
              cfg_scout, cfg_scout_threads,
              __atomic_load_n(&scout_pinned_cpu, __ATOMIC_RELAXED),
              __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_RELAXED),
              (double)scout_l2_bytes / 1024.0,
              (double)scout_l3_bytes / (1024.0 * 1024.0),
              (uint32_t)((scout_ht_sets * 2U * sizeof(ScoutHtEntry)) >> 10),
-             (__atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED) << 6) >> 10, auto_str, cfg_scout_children, cal_cnt,
+             (__atomic_load_n(&scout_lead_lines, __ATOMIC_RELAXED) << 6) >> 10, auto_str, cfg_scout_children, scout_pipe_mode(), cal_cnt,
              __atomic_load_n(&scout_stat_runs, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_ents, __ATOMIC_RELAXED),
              __atomic_load_n(&scout2_stat_ents, __ATOMIC_RELAXED),

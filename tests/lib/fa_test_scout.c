@@ -104,6 +104,41 @@ int fa_test_scout_walk_eol_full(void) {
     if (scout_eol_plan_get(0)->state != 2U) errs++;
     if (scout_eol_plan_get(0)->uniform != 1U || scout_eol_plan_get(0)->n_children == 0U) errs++;
 
+    // Give each list a known five-line cost. Even a bad child pointer should
+    // leave the lead unchanged. Exercise ring wrap and short final batches.
+    int old_pipe = cfg_scout_pipe, old_threads = cfg_scout_threads;
+    cfg_scout_threads = 1;
+    cfg_scout_pipe = 1;
+    cfg_scout = 1;
+    FaListPlan plan = { .state = 2, .uniform = 1, .body_bytes = sizeof(ScoutTestEnt),
+                        .n_children = 1, .ch = {{ .off = offsetof(ScoutTestEnt, child), .lines = 2 }} };
+    for (int k = 0; k < 3; k++) scout_eol_plan_put(k, &plan);
+    if (scout_pipe_mode() != 1) errs++;
+    scout_shared.epoch = ++ep;
+    scout_walk_eol(arr, &iter, ep);
+    uint32_t seq = 0;
+    if (!scout_ht_lookup((uintptr_t)ents[2][N - 1], (uint32_t)ep, &seq) ||
+        seq != (3U * N - 1U) * 5U) errs++;
+
+    ScoutPipe q = { .rd = SCOUT_PIPE_DEPTH - 1U, .wr = SCOUT_PIPE_DEPTH + 1U };
+    q.objects[SCOUT_PIPE_DEPTH - 1U] = (const uint8_t *)ents[0][3];
+    q.objects[0] = (const uint8_t *)ents[0][4];
+    uint64_t sink = 0;
+    uintptr_t base = (uintptr_t)pool_base;
+    size_t hw = (size_t)pool_high_water << PAGE_SHIFT;
+    if (scout_pipe_pop(&q, &plan, 1, base, hw, &sink) != 0U ||
+        scout_pipe_pop(&q, &plan, 1, base, hw, &sink) != 2U || q.rd != q.wr) errs++;
+    cfg_scout_threads = 2;
+    if (scout_pipe_mode()) errs++;
+    cfg_scout_threads = 1;
+    cfg_scout_children = 0;
+    if (scout_pipe_mode()) errs++;
+    cfg_scout_children = 1;
+    cfg_scout = 3;
+    if (scout_pipe_mode()) errs++;
+    cfg_scout_threads = old_threads;
+    cfg_scout_pipe = old_pipe;
+
     // Sentinel jump iter pointing at list 2 sentinel skips list 1
     iter = &arr[2];
     cfg_scout = 3;
