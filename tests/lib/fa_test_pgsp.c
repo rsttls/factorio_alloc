@@ -293,9 +293,38 @@ int fa_test_pgsp_replay_full(const char *path) {
     if (pgsp_arena_should_emit(a_w1, pgsp_rank_next[a_w1], N1, 70) != 1) errs++;
     if (pgsp_arena_should_emit(a_sp, pgsp_rank_next[a_sp], NSP, 10) != 0) errs++;
 
+    // A trace retains revisits but must drop the filtered arena and map
+    // the two retained IDs to the profile table. Positions pair the passes.
+    if (pgsp_crc32("123456789", 9) != 0xcbf43926U) errs++;
+    pgsp_trace.limit = 1;
+    pgsp_trace_begin((uint32_t)cfg_pgsp_start, 0);
+    pgsp_trace_add(UINT16_MAX, 64, 0);
+    pgsp_trace.position = 7;
+    pgsp_record_slot(a_w0, 159, 2, 0);
+    pgsp_record_slot(a_sp, 0, 4, 1);
+    pgsp_record_slot(a_w1, 0, 2, 1);
+    pgsp_trace_begin((uint32_t)cfg_pgsp_start, TRACE_TLM);
+    pgsp_record_slot(a_w0, 159, 2, 2);
+    pgsp_trace_begin((uint32_t)(cfg_pgsp_start + cfg_pgsp_stride), 0);
+    if (pgsp_trace.active || pgsp_trace.count != 5) errs++;
     pgsp_rec_active = 1;
     cfg_pgsp_record = path;
     pgsp_write_profile();
+    if (pgsp_trace.events || pgsp_trace.limit) errs++;
+    char trace_path[256];
+    snprintf(trace_path, sizeof(trace_path), "%s.trace", path);
+    int tf = open(trace_path, O_RDONLY | O_CLOEXEC);
+    uint32_t header[4] = {0};
+    PgspVisit v[4];
+    if (tf < 0 || read(tf, header, sizeof(header)) != sizeof(header) ||
+        read(tf, v, sizeof(v)) != sizeof(v) || header[0] != 0x31544750U ||
+        header[2] != 4 || header[3] != pgsp_crc32(v, sizeof(v)) ||
+        v[0].entry != UINT16_MAX || v[0].ord != 64 || v[0].surface != 1 ||
+        v[1].entry != 0 || v[1].ord != 159 || v[1].position != 7 ||
+        v[2].entry != 1 || v[2].position != 7 || v[2].min_wave != 1 ||
+        v[3].consumer != TRACE_TLM || v[3].wave != 2 || v[3].min_wave != 0) errs++;
+    if (tf >= 0) close(tf);
+    unlink(trace_path);
 
     pgsp_test_cleanup_arena_rec(a_w0, N0);
     pgsp_test_cleanup_arena_rec(a_w1, N1);
@@ -311,7 +340,8 @@ int fa_test_pgsp_replay_full(const char *path) {
         close(fd);
         if (rmap != MAP_FAILED) {
             const PgspFileHeader *hdr = (const PgspFileHeader *)rmap;
-            if (hdr->magic != PGSP_MAGIC || hdr->version != PGSP_VERSION || hdr->num_entries != 2U) {
+            if (header[1] != pgsp_crc32(rmap, fsz) || hdr->magic != PGSP_MAGIC ||
+                hdr->version != PGSP_VERSION || hdr->num_entries != 2U) {
                 errs++;
             } else {
                 pgsp_file_base = (const uint8_t *)rmap;

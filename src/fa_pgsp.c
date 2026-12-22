@@ -51,7 +51,6 @@ typedef struct {
 
 static PgspChunkRec *pgsp_chunks;
 static uint32_t      pgsp_chunk_cnt;
-static uint8_t       pgsp_arena_is_chunk[MAX_ARENAS];
 static const void   *pgsp_chunk_surfs[PGSP_CHUNK_MAX_SURFS];
 static uint32_t      pgsp_chunk_surf_cnt;
 static uint16_t      pgsp_chunk_node_offs[2];
@@ -308,6 +307,7 @@ static inline void pgsp_record_slot(uint16_t aid, uint32_t ord, uint16_t sid, ui
     uint32_t cap = pgsp_rec_snap_ord[aid];
     if (ord >= cap) return;
     if (!pgsp_ensure_arena_rec(aid, cap)) return;
+    if (__builtin_expect(pgsp_trace.active, 0)) pgsp_trace_add(aid, ord, wave);
     // Critical-path priority: earlier wave overrides rank assignment so e.g. ENM/FFM/HBM
     // (wave 4/5) never hijack first-sight order on arenas shared with EOL (wave 0/1).
     if (pgsp_rank_map[aid][ord] == 0xFFFFFFFFU || wave < pgsp_min_wave[aid][ord]) {
@@ -829,6 +829,7 @@ static void pgsp_record_eol_common(void *arr) {
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
 
     futex_lock(&pgsp_rec_lock);
+    pgsp_trace_begin(t, 0);
     pgsp_poll_chunks_locked(sid);
     if (cfg_pgsp_hops > 0) {
         for (size_t k = 0; k < list_count; k++) {
@@ -849,6 +850,11 @@ static void pgsp_record_eol_common(void *arr) {
             uint8_t *sent = (uint8_t *)arr + k * stride;
             void *node = *(void *const *)sent;
             uint32_t cur_cnt = *(const uint32_t *)(sent + fa_eol.count_off);
+            if (pgsp_trace.active) {
+                pgsp_trace.consumer = (uint16_t)k;
+                pgsp_trace.position = 0;
+                if (cur_cnt) pgsp_trace_add(UINT16_MAX, cur_cnt, 0); // surface signature
+            }
             int want_cal = (pgsp_eol_plans[k].state == 0U ||
                             (pgsp_eol_plans[k].n_children == 0U && pgsp_eol_plans[k].runs_seen < 8U) ||
                             (cur_cnt >= 64U && cur_cnt > pgsp_eol_plan_cnt[k] * 4U));
@@ -865,6 +871,7 @@ static void pgsp_record_eol_common(void *arr) {
             size_t steps = 0;
             while (node && node != sent && steps < 4000000ULL) {
                 if (!ptr_in_pool(node, pbase, psz)) break;
+                if (pgsp_trace.active) pgsp_trace.position = (uint32_t)steps;
                 pgsp_record_ptr(node, sid, 0U);
                 node = *(void *const *)node;
                 steps++;
@@ -875,11 +882,13 @@ static void pgsp_record_eol_common(void *arr) {
             for (size_t k = 0; k < list_count; k++) {
                 const FaListPlan *pl = &pgsp_eol_plans[k];
                 if (!pl->uniform || pl->n_children == 0U) continue;
+                if (pgsp_trace.active) pgsp_trace.consumer = (uint16_t)k;
                 uint8_t *sent = (uint8_t *)arr + k * stride;
                 void *node = *(void *const *)sent;
                 size_t steps = 0;
                 while (node && node != sent && steps < 4000000ULL) {
                     if (!ptr_in_pool(node, pbase, psz)) break;
+                    if (pgsp_trace.active) pgsp_trace.position = (uint32_t)steps;
                     pgsp_record_plan_children(pl, node, sid, pbase, hw_bytes, 1U);
                     node = *(void *const *)node;
                     steps++;
@@ -887,6 +896,7 @@ static void pgsp_record_eol_common(void *arr) {
             }
         }
     }
+    pgsp_trace.active = 0;
     futex_unlock(&pgsp_rec_lock);
 }
 
@@ -915,6 +925,7 @@ static void pgsp_record_cbm_common(void *cbm_ptr) {
             size_t hw_bytes = pgsp_hw_bytes();
             uintptr_t pbase = (uintptr_t)pool_base;
             futex_lock(&pgsp_rec_lock);
+            pgsp_trace_begin(t, TRACE_CBM);
             pgsp_poll_chunks_locked(sid);
             if (cfg_pgsp_hops > 0) {
                 for (void *const *p = begin; p < end; p++) {
@@ -1045,6 +1056,7 @@ static void pgsp_record_cbm_common(void *cbm_ptr) {
                     }
                 }
             }
+            pgsp_trace.active = 0;
             futex_unlock(&pgsp_rec_lock);
         }
 }
@@ -1066,6 +1078,7 @@ static void pgsp_record_tlm_groups(void *const *gb, void *const *ge, uint32_t t)
     const size_t sent_off = (size_t)fa_tlm.grp_sent_off;
 
     futex_lock(&pgsp_rec_lock);
+    pgsp_trace_begin(t, TRACE_TLM);
     pgsp_poll_chunks_locked(sid);
     if (cfg_pgsp_hops > 0) {
         for (void *const *gp = gb; gp < ge; gp++) {
@@ -1122,6 +1135,7 @@ static void pgsp_record_tlm_groups(void *const *gb, void *const *ge, uint32_t t)
             }
         }
     }
+    pgsp_trace.active = 0;
     futex_unlock(&pgsp_rec_lock);
 }
 
@@ -1166,6 +1180,7 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
 
     if (!pgsp_claim_tick(&pgsp_enm_last_tick, t)) return;
     futex_lock(&pgsp_rec_lock);
+    pgsp_trace_begin(t, TRACE_ENM);
 
     size_t net_steps = 0;
     while (net && net != net_hdr && net_steps < 65536ULL) {
@@ -1300,6 +1315,7 @@ static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
         net = *(const uint8_t *const *)net;
         net_steps++;
     }
+    pgsp_trace.active = 0;
     futex_unlock(&pgsp_rec_lock);
     pgsp_finish_tick(&pgsp_enm_last_tick, t);
 }
@@ -1334,6 +1350,7 @@ static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
 
     if (!pgsp_claim_tick(&pgsp_ffm_last_tick, t)) return;
     futex_lock(&pgsp_rec_lock);
+    pgsp_trace_begin(t, TRACE_FFM);
 
     if (cfg_pgsp_hops > 0) {
         for (size_t i = 0; i < cnt; i++) {
@@ -1371,6 +1388,7 @@ static void pgsp_record_ffm_common(void *ffm_ptr, uint32_t t) {
             }
         }
     }
+    pgsp_trace.active = 0;
     futex_unlock(&pgsp_rec_lock);
     pgsp_finish_tick(&pgsp_ffm_last_tick, t);
 }
@@ -1399,6 +1417,7 @@ static void pgsp_record_hbm_common(void *hbm_ptr, uint32_t t) {
 
     if (!pgsp_claim_tick(&pgsp_hbm_last_tick, t)) return;
     futex_lock(&pgsp_rec_lock);
+    pgsp_trace_begin(t, TRACE_HBM);
     for (size_t i = 0; i < cnt; i++) {
         if (!fa_safe_mem(&vb[i], 8U, pbase, hw_bytes)) break;
         const uint8_t *hn = (const uint8_t *)vb[i];
@@ -1416,6 +1435,7 @@ static void pgsp_record_hbm_common(void *hbm_ptr, uint32_t t) {
             }
         }
     }
+    pgsp_trace.active = 0;
     futex_unlock(&pgsp_rec_lock);
     pgsp_finish_tick(&pgsp_hbm_last_tick, t);
 }
@@ -1727,7 +1747,7 @@ static void pgsp_write_profile_locked(void) {
     uint32_t nent = 0;
     uint64_t est_off = sizeof(PgspFileHeader);
     uint8_t emit_mask[MAX_ARENAS];
-    memset(emit_mask, 0, na);
+    memset(emit_mask, 0, sizeof(emit_mask));
     uint32_t uniq_ranked[MAX_ARENAS];
     memset(uniq_ranked, 0, sizeof(uint32_t) * na);
     for (uint16_t a = 0; a < na; a++) {
@@ -1770,7 +1790,8 @@ static void pgsp_write_profile_locked(void) {
     char tmp_path[sizeof(cfg_pgsp_record_buf) + 32];
     int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", cfg_pgsp_record, (int)getpid());
     if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) return;
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int access_mode = pgsp_trace.limit ? O_RDWR : O_WRONLY;
+    int fd = open(tmp_path, access_mode | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return;
 
     PgspFileHeader hdr;
@@ -1891,9 +1912,8 @@ static void pgsp_write_profile_locked(void) {
             if (tmap != MAP_FAILED) munmap(tmap, tbytes);
             wei++;
         }
-        if (!write_err && lseek(fd, (off_t)sizeof(PgspFileHeader), SEEK_SET) == (off_t)sizeof(PgspFileHeader)) {
-            if (write_all(fd, ents, entries_bytes) != 0) write_err = 1;
-        }
+        if (!write_err && (lseek(fd, (off_t)sizeof(PgspFileHeader), SEEK_SET) != (off_t)sizeof(PgspFileHeader) ||
+                           write_all(fd, ents, entries_bytes) != 0)) write_err = 1;
     }
     if (pgsp_chunks) {
         munmap(pgsp_chunks, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec));
@@ -1907,6 +1927,16 @@ static void pgsp_write_profile_locked(void) {
         tot_ords   += ents[i].total_ord;
     }
     if (ents) munmap(ents, entries_bytes);
+    uint32_t crc = 0;
+    int have_crc = 0;
+    if (!write_err && pgsp_trace.limit && pgsp_trace.count) {
+        void *map = mmap(NULL, est_off, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED) {
+            crc = pgsp_crc32(map, est_off);
+            have_crc = 1;
+            munmap(map, est_off);
+        }
+    }
     if (close(fd) != 0) write_err = 1;
     if (write_err) {
         unlink(tmp_path);
@@ -1917,6 +1947,10 @@ static void pgsp_write_profile_locked(void) {
         return;
     }
 
+    if (pgsp_trace.limit && (!have_crc || !pgsp_trace_write(emit_mask, crc))) {
+        static const char warn[] = "[FA PGSP] no trace emitted (empty, capped or write failed)\n";
+        fa_write_stderr(warn, sizeof(warn) - 1);
+    }
     char msg[384];
     int n = snprintf(msg, sizeof(msg),
         "[FA PGSP] recorded %u arenas (ticks %d..%d stride %d rotate=%d ch=%d hops=%d hub=%d inner=%d scan=%d hub_skips=%llu waves=%llu), %llu hot / %llu active / %llu total objects -> %s\n",
@@ -1931,6 +1965,7 @@ static void pgsp_write_profile(void) {
     if (!__atomic_exchange_n(&pgsp_rec_active, 0, __ATOMIC_ACQ_REL) || !cfg_pgsp_record) return;
     futex_lock(&pgsp_rec_lock);
     pgsp_write_profile_locked();
+    pgsp_trace_reset();
     pgsp_flush_retired_sord();
     futex_unlock(&pgsp_rec_lock);
 }

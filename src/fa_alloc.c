@@ -100,6 +100,10 @@ static void ensure_init(void) {
             if (pr && pr[0]) {
                 snprintf(cfg_pgsp_record_buf, sizeof(cfg_pgsp_record_buf), "%s", pr);
                 cfg_pgsp_record = cfg_pgsp_record_buf;
+                int samples = env_flag("FA_PGSP_TRACE", 0);
+                if (samples > 0 && samples <= 8 && cfg_pgsp_hops == 0) {
+                    pgsp_trace.limit = (uint8_t)samples;
+                }
             }
             if (pp && pp[0] && !cfg_pgsp_record) {
                 snprintf(cfg_pgsp_replay_buf, sizeof(cfg_pgsp_replay_buf), "%s", pp);

@@ -476,6 +476,7 @@ static uint16_t       *pgsp_hit_cnt[MAX_ARENAS];
 static uint16_t       *pgsp_last_sample[MAX_ARENAS];
 static uint16_t        pgsp_max_hits[MAX_ARENAS];
 static uint32_t        pgsp_rank_next[MAX_ARENAS];
+static uint8_t       pgsp_arena_is_chunk[MAX_ARENAS];
 static uint8_t        *pgsp_min_wave[MAX_ARENAS];
 static uint16_t       *pgsp_fanin[MAX_ARENAS];
 static uint16_t       *pgsp_fanin_sid[MAX_ARENAS];
