@@ -29,6 +29,77 @@ static void scout_test_free_maps(void) {
     }
 }
 
+static int scout_test_fb(ScoutTestEolEntry *arr, void **iter, uint64_t *ep,
+                         FaListPlan *plan, ScoutTestEnt *last) {
+    ScoutFb saved = scout_fb, fb = {0};
+    int saved_policy = cfg_fb_budget, saved_pipe = cfg_scout_pipe;
+    int saved_mode = cfg_scout, saved_threads = cfg_scout_threads;
+    int errs = 0;
+    uint32_t penalty[33] = {0};
+    penalty[8] = 300; // an isolated outlier is not a knee
+    scout_fb_classify(&fb, penalty, 240);
+    if (fb.burst) errs++;
+    for (unsigned i = 13; i <= 32; ++i) penalty[i] = 150;
+    scout_fb_classify(&fb, penalty, 240);
+    if (fb.knee != 12 || fb.burst != 3 || fb.groups != 2) errs++;
+    if (scout_fb_reserve(&fb, 1000) != 3 || scout_fb_reserve(&fb, 1010) != 3 ||
+        scout_fb_reserve(&fb, 1239) != 0 || scout_fb_reserve(&fb, 1240) != 3 ||
+        scout_fb_reserve(&fb, 1249) != 0 || scout_fb_reserve(&fb, 1250) != 3 ||
+        fb.throttled != 2) errs++;
+    memset(&fb, 0, sizeof(fb));
+    for (unsigned i = 9; i <= 12; ++i) penalty[i] = 150;
+    penalty[8] = 0;
+    scout_fb_classify(&fb, penalty, 240);
+    if (fb.burst != 2 || fb.groups != 1) errs++;
+
+    cfg_fb_budget = 2;
+    cfg_scout_threads = 2;
+    cfg_scout_pipe = 0;
+    if (scout_fb_mode()) errs++;
+    cfg_scout_threads = 1;
+    cfg_scout = 3;
+    if (scout_fb_mode()) errs++;
+    cfg_scout = 1;
+    cfg_scout_pipe = 1;
+    if (scout_fb_mode()) errs++;
+    cfg_scout_pipe = 0;
+
+    // Both walks include an invalid child, so compare actual sequence
+    // offsets with each other, not the pipelined nominal weight.
+    uint32_t before = 0, after = 0;
+    cfg_fb_budget = 0;
+    scout_fb_start();
+    scout_shared.epoch = ++*ep;
+    scout_walk_eol(arr, iter, *ep);
+    if (!scout_ht_lookup((uintptr_t)last, (uint32_t)*ep, &before)) errs++;
+    cfg_fb_budget = 2;
+    scout_fb_start();
+    scout_shared.epoch = ++*ep;
+    scout_walk_eol(arr, iter, *ep);
+    if (!scout_ht_lookup((uintptr_t)last, (uint32_t)*ep, &after) || after != before ||
+        !scout_fb.issued || scout_fb.issued > 60U * 3U || scout_fb.nominal != 60U * 5U - 2U) errs++;
+
+    uint64_t sink = 0;
+    uintptr_t base = (uintptr_t)pool_base;
+    size_t hw = (size_t)pool_high_water << PAGE_SHIFT;
+    for (uint32_t n = 0; n <= 3; n++) {
+        uint32_t left = n;
+        if (scout_prefetch_plan(plan, last, 1, 1, base, hw, &sink, &left) != 5 || left) errs++;
+        left = n;
+        if (scout_prefetch_plan(NULL, last, 2, 0, base, hw, &sink, &left) < 4 || left) errs++;
+    }
+    cfg_fb_budget = 1;
+    scout_fb_start(); // Hardware dependent. Check bounds only.
+    if (scout_fb.burst && (scout_fb.burst > 3 || !scout_fb.groups ||
+        scout_fb.groups * scout_fb.burst + 4 >= scout_fb.knee)) errs++;
+    scout_fb = saved;
+    cfg_fb_budget = saved_policy;
+    cfg_scout_pipe = saved_pipe;
+    cfg_scout = saved_mode;
+    cfg_scout_threads = saved_threads;
+    return errs;
+}
+
 int fa_test_scout_walk_eol_full(void) {
     ensure_init();
     FaEolInfo s_eol = fa_eol;
@@ -137,6 +208,7 @@ int fa_test_scout_walk_eol_full(void) {
     if (scout_pipe_mode() != 2 ||
         !scout_ht_lookup((uintptr_t)ents[2][N - 1], (uint32_t)ep, &sparse_seq) ||
         sparse_seq != seq) errs++;
+    errs += scout_test_fb(arr, &iter, &ep, &plan, ents[2][N - 1]);
 
     // Deliberately offset the object by 16 bytes. Fields at 48 and 64
     // share a physical line, and the node's line is already in cache.

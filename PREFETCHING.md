@@ -52,6 +52,16 @@ With `FA_SCOUT_PIPE=1`, Scout requests the entity body first and reads its child
 
 These options affect only single-threaded Scout prefetch hints on uniform entity lists. Demand-load mode, two-Scout operation, manager walks and body-only mode keep their original behavior. `FA_STATS=1` reports the effective pipeline as `pipe=` and the tuner's decision as `auto=`.
 
+### Experimental Scout fill-buffer budget
+
+With `FA_FB_BUDGET=1`, the single Scout thread measures the issue time of 1–32 hints on warm and flushed private cache lines after startup pinning. It looks for three consecutive burst sizes where the median penalty exceeds one third of a cold load. A flat ramp, unavailable CLFLUSH or an implausible latency leaves issuing uncapped. The result estimates issue pressure. It cannot count live hardware misses.
+
+On a sustained slowdown, Scout reserves groups of two or three hints per entity and lets each group expire after one estimated miss latency. The window stays at least five hints below the estimated capacity. When the window fills, Scout skips hints and continues walking. Body and child hints share one allowance. Lead accounting still charges all the lines the ordinary walker would have requested, including the same child validation.
+
+For a reproducible capped comparison, `FA_FB_BUDGET=2` skips the probe and allows three hints per entity and six per 256 TSC ticks. Compare with `0` using the same fixed lead, `FA_SCOUT_AUTO=0`, `FA_SCOUT_PIPE=0`, and the same PGSP layout. Include a separate Scout-off reference. Both policies apply only to single-Scout entity list prefetching. Manager walks, control behaviors, dual Scout, the child pipeline and demand loads keep their existing behavior.
+
+With `FA_STATS=1`, inspect `[FA SCOUT FB]` for the effective mode, estimated knee, latency, burst, window, allowed versus nominal hints and number of entities throttled by a full window. A zero burst means no cap was applied. A fixed cap has no measured knee.
+
 ### Key Properties
 - **Tick-1 speedup without PGSP:** `+4.75%–5.96%` over `base` on Factorio 2.1.28 and `+0.97%–3.01%` over `base` on Factorio 1.1.110 SE with no profile recording needed.
 - **Stacks synergistically with PGSP:** Beats hardcoded `r3_all` (`FA_EOL_OPT=1`) on all 4 Factorio 2.1.28 megabases (`+0.58%` to `+3.46%`).
@@ -118,6 +128,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT_AUTO` | `1` | Hardware-agnostic online main-thread `rdtsc` A/B auto-tuner across `{off, L3/32, L3/16, L3/8}` when `FA_SCOUT_LEAD_KB=0` (warmup 32 ticks, 2×4×16=128 ticks, re-arms every 16,384 ticks) plus per-surface lag backoff. Automatically turns Scout `off` on saves/CPUs where it contends with L3/DRAM (e.g., turning `1.1.110 SE` `fse` on i7-12700KF from `-2.83%` to `+4.40%`). |
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
 | `FA_SCOUT_PIPE` | `0` | Experimental single-Scout pipeline. Set to `1` to delay child reads by eight entities on calibrated uniform lists, or `2` to also reduce the number of lines fetched. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and child prefetching. |
+| `FA_FB_BUDGET` | `0` | Experimental Scout hint cap. Set to `1` for the startup probe or `2` for a fixed cap. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and `FA_SCOUT_PIPE=0`. |
 | `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread, or the last allowed L3-peer CPU when `FA_PIN_THREADS>0`). |
 | `FA_SCOUT_MGR` | `0` | Opt-in bitmask for time-paced manager prefetching (`bit 0`=`ElectricNetworkManager`, `bit 1`=`FluidFlowManager`; `0..3`). |
 | `FA_SCOUT_THREADS` | `1` | `1`=single scout thread; `2`=dual-scout split pipeline (Scout 0 prefetches bodies, Scout 1 chases 1/2/3-hop children via 4096-entry SPSC ring or handles `FluidFlowManager`). Recommended mainly for `1.1 SE` or `8C+`/large-L3 CPUs (`-0.7%` to `-2.1%` on 6C/12T `2.1.28`). |

@@ -47,6 +47,8 @@ static void ensure_init(void) {
         if (cfg_tl_batch > 16) cfg_tl_batch = 16;
         cfg_scout          = env_flag("FA_SCOUT",          0);
         cfg_scout_pipe     = env_flag("FA_SCOUT_PIPE",     0);
+        cfg_fb_budget      = env_flag("FA_FB_BUDGET",      0);
+        if (cfg_fb_budget < 0 || cfg_fb_budget > 2) cfg_fb_budget = 0;
         if (cfg_scout_pipe < 0 || cfg_scout_pipe > 2) cfg_scout_pipe = 0;
         cfg_scout_lead_kb  = env_flag("FA_SCOUT_LEAD_KB",  0);
         cfg_scout_children = env_flag("FA_SCOUT_CHILDREN", 1);
@@ -585,7 +587,7 @@ static void on_exit_stats(void) {
     char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
-    char sbuf[384];
+    char sbuf[640];
     scout_format_stats(sbuf, sizeof(sbuf));
     if (sbuf[0]) fa_write_stderr(sbuf, strlen(sbuf));
     char pinbuf[192];

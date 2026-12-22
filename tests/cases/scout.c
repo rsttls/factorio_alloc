@@ -34,7 +34,7 @@ int main(void) {
         return test_finish("scout");
     }
 
-    CHECK(fa_test_scout_walk_eol_full() == 0, "scout_walk_eol modes 1..3, calibration, cycle, sentinel");
+    CHECK(fa_test_scout_walk_eol_full() == 0, "Scout modes, calibration, fill budget, lead, cycle, sentinel");
     CHECK(fa_test_scout_pacing_and_ema() == 0, "scout pacing, EMA, surface eviction, ENM stride");
 
     // 15x start/dispatch/shutdown lifecycle for thr=1

@@ -4,6 +4,8 @@
 // Universal across Factorio 1.1, 2.0, 2.1+ and arbitrary Linux x86-64 CPUs.
 // ============================================================================
 
+#include <cpuid.h>
+
 enum {
     SCOUT_JOB_EOL = 1,
     SCOUT_JOB_ENM = 2,
@@ -349,6 +351,122 @@ static uint64_t scout_calibrate_grace_tsc(void) {
     }
 }
 
+// Scout0 owns this state until shutdown joins it. The budget limits software
+// hints over one estimated miss latency. Hardware occupancy is not observable.
+typedef struct {
+    uint32_t knee, latency, burst, groups, next;
+    uint64_t expires[16];
+    unsigned long long issued, nominal, throttled;
+} ScoutFb;
+
+static ScoutFb scout_fb;
+
+static int scout_fb_mode(void) {
+    return cfg_scout_threads == 1 && !cfg_scout_pipe && (cfg_scout == 1 || cfg_scout == 2)
+           ? cfg_fb_budget : 0;
+}
+
+static inline uint64_t scout_fb_clock(void) {
+    __builtin_ia32_lfence();
+    uint64_t t = __builtin_ia32_rdtsc();
+    __builtin_ia32_lfence();
+    return t;
+}
+
+#define SCOUT_FB_REPS 9
+static uint32_t scout_fb_median(uint32_t samples[SCOUT_FB_REPS]) {
+    for (int i = 1; i < SCOUT_FB_REPS; i++) {
+        uint32_t v = samples[i];
+        int j = i;
+        while (j && samples[j - 1] > v) {
+            samples[j] = samples[j - 1];
+            j--;
+        }
+        samples[j] = v;
+    }
+    return samples[SCOUT_FB_REPS / 2];
+}
+
+// Require a sustained cold-vs-hot issue penalty. A flat or noisy ramp
+// leaves the walker uncapped. The first slow burst exceeds capacity.
+static void scout_fb_classify(ScoutFb *fb, const uint32_t penalty[33], uint32_t latency) {
+    if (latency < 80 || latency > 2000) return;
+    fb->latency = latency;
+    unsigned run = 0;
+    for (uint32_t n = 1; n <= 32; ++n) {
+        run = penalty[n] > latency / 3U ? run + 1U : 0U;
+        if (run < 3) continue;
+        uint32_t knee = n - 3U;
+        if (knee < 7U) return;
+        fb->knee = knee;
+        fb->burst = knee >= 11U ? 3U : 2U;
+        fb->groups = (knee - 5U) / fb->burst;
+        return;
+    }
+}
+
+static uint32_t scout_fb_time_hints(uint8_t *const *lines, unsigned n, int mode) {
+    uint64_t start = scout_fb_clock();
+    for (unsigned i = 0; i < n; ++i) {
+        if (mode == 2) __builtin_prefetch(lines[i], 0, 1);
+        else __builtin_prefetch(lines[i], 0, 3);
+    }
+    return (uint32_t)(scout_fb_clock() - start);
+}
+
+static void scout_fb_start(void) {
+    memset(&scout_fb, 0, sizeof(scout_fb));
+    int policy = scout_fb_mode();
+    if (!policy) return;
+    if (policy == 2) {
+        scout_fb.burst = 3;
+        scout_fb.groups = 2;
+        scout_fb.latency = 256;
+        return;
+    }
+    unsigned a, b, c, d;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(d & (1U << 19))) return; // CLFLUSH
+    // Private, faulted-in scratch lines in shuffled order. Never flush game data.
+    uint8_t scratch[32 * 512];
+    uint8_t *lines[32];
+    for (unsigned i = 0; i < 32; ++i) {
+        lines[i] = scratch + ((i * 13U + i * i * 2U) & 31U) * 512U + (i & 7U) * 64U;
+        *(volatile uint8_t *)lines[i] = 1;
+    }
+    uint32_t misses[SCOUT_FB_REPS], samples[SCOUT_FB_REPS], penalty[33] = {0};
+    for (unsigned r = 0; r < SCOUT_FB_REPS; ++r) {
+        __builtin_ia32_clflush(lines[r]);
+        __builtin_ia32_mfence();
+        uint64_t start = scout_fb_clock();
+        (void)*(volatile uint8_t *)lines[r];
+        misses[r] = (uint32_t)(scout_fb_clock() - start);
+    }
+    for (unsigned n = 1; n <= 32; ++n) {
+        for (unsigned r = 0; r < SCOUT_FB_REPS; ++r) {
+            for (unsigned i = 0; i < n; ++i) (void)*(volatile uint8_t *)lines[i];
+            uint32_t hot = scout_fb_time_hints(lines, n, cfg_scout);
+            for (unsigned i = 0; i < n; ++i) __builtin_ia32_clflush(lines[i]);
+            __builtin_ia32_mfence();
+            uint32_t cold = scout_fb_time_hints(lines, n, cfg_scout);
+            samples[r] = cold > hot ? cold - hot : 0U;
+        }
+        penalty[n] = scout_fb_median(samples);
+    }
+    scout_fb_classify(&scout_fb, penalty, scout_fb_median(misses));
+}
+
+// Reserve a whole burst, even for short objects. Drop excess hints instead
+// of spinning behind a full window. Expiry order follows reservation order.
+static inline uint32_t scout_fb_reserve(ScoutFb *fb, uint64_t now) {
+    if (now < fb->expires[fb->next]) {
+        fb->throttled++;
+        return 0;
+    }
+    fb->expires[fb->next] = now + fb->latency;
+    if (++fb->next == fb->groups) fb->next = 0;
+    return fb->burst;
+}
+
 static inline int scout_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
     if (!p || need_bytes == 0ULL) return 0;
     uintptr_t off = (uintptr_t)p - pbase;
@@ -406,14 +524,24 @@ static inline void scout_touch(const void *addr, int mode, uintptr_t pbase, size
     }
 }
 
+// Return the number of hints allowed, while callers still charge the
+// original validated line count against the main-thread lead.
+static inline uint32_t scout_take_lines(uint32_t *left, uint32_t lines) {
+    if (!left) return lines;
+    if (lines > *left) lines = *left;
+    *left -= lines;
+    return lines;
+}
+
 static inline void scout_touch_child(const void *ptr, size_t lines, int mode,
                                      uintptr_t pbase, size_t hw_bytes,
-                                     uint32_t *out_lines, uint64_t *sink) {
+                                     uint32_t *out_lines, uint64_t *sink, uint32_t *left) {
     int ok = (mode == 3) ? scout_safe_mem(ptr, lines << 6, pbase, hw_bytes)
                          : fa_safe_prefetch(ptr, lines << 6, pbase, hw_bytes);
     if (!ok) return;
     const uint8_t *b = (const uint8_t *)ptr;
-    for (size_t i = 0; i < lines; i++) {
+    uint32_t issue = scout_take_lines(left, (uint32_t)lines);
+    for (size_t i = 0; i < issue; i++) {
         scout_touch(b + (i << 6), mode, pbase, hw_bytes, sink);
     }
     *out_lines += (uint32_t)lines;
@@ -434,7 +562,7 @@ static inline uint32_t scout_plan_ch_lines(const FaListPlan *plan) {
 
 static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *obj,
                                         int mode, uintptr_t pbase, size_t hw_bytes,
-                                        uint32_t *out_lines, uint64_t *sink) {
+                                        uint32_t *out_lines, uint64_t *sink, uint32_t *left) {
     if (!plan || !fa_safe_mem(obj, plan->body_bytes, pbase, hw_bytes)) return;
     for (uint8_t c = 0; c < plan->n_children; c++) {
         const FaChildSpec *cs = &plan->ch[c];
@@ -444,7 +572,8 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
             size_t need = (size_t)cs->lines << 6;
             if (scout_safe_mem(cp, need, pbase, hw_bytes)) {
                 const uint8_t *cb = (const uint8_t *)cp;
-                for (size_t i = 0; i < cs->lines; i++) {
+                uint32_t issue = scout_take_lines(left, cs->lines);
+                for (size_t i = 0; i < issue; i++) {
                     scout_touch(cb + (i << 6), mode, pbase, hw_bytes, sink);
                 }
                 *out_lines += cs->lines;
@@ -453,14 +582,15 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
                     int tp_ok = (mode == 3) ? scout_safe_mem(tp, 64ULL, pbase, hw_bytes)
                                             : fa_safe_prefetch(tp, 64ULL, pbase, hw_bytes);
                     if (tp_ok) {
-                        scout_touch(tp, mode, pbase, hw_bytes, sink);
+                        if (scout_take_lines(left, 1)) scout_touch(tp, mode, pbase, hw_bytes, sink);
                         (*out_lines)++;
                     }
                 }
                 if ((size_t)cs->sub_off + 8ULL <= need) {
                     const uint8_t *sub = *(const uint8_t *const *)(cb + cs->sub_off);
                     if (sub && scout_safe_mem(sub, (size_t)cs->sub_lines << 6, pbase, hw_bytes)) {
-                        for (size_t i = 0; i < cs->sub_lines; i++) {
+                        issue = scout_take_lines(left, cs->sub_lines);
+                        for (size_t i = 0; i < issue; i++) {
                             scout_touch(sub + (i << 6), mode, pbase, hw_bytes, sink);
                         }
                         *out_lines += cs->sub_lines;
@@ -468,20 +598,20 @@ static inline void scout_chase_children(const FaListPlan *plan, const uint8_t *o
                             scout_safe_mem(sub, (size_t)cs->sub2_off + 8ULL, pbase, hw_bytes)) {
                             const void *sub2 = *(const void *const *)(sub + cs->sub2_off);
                             if (sub2) {
-                                scout_touch_child(sub2, cs->sub2_lines, mode, pbase, hw_bytes, out_lines, sink);
+                                scout_touch_child(sub2, cs->sub2_lines, mode, pbase, hw_bytes, out_lines, sink, left);
                             }
                         }
                     }
                 }
             }
         } else {
-            scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, out_lines, sink);
+            scout_touch_child(cp, cs->lines, mode, pbase, hw_bytes, out_lines, sink, left);
             if (cs->tail_line) {
                 const void *tp = (const uint8_t *)cp + ((size_t)cs->tail_line << 6);
                 int tp_ok = (mode == 3) ? scout_safe_mem(tp, 64ULL, pbase, hw_bytes)
                                         : fa_safe_prefetch(tp, 64ULL, pbase, hw_bytes);
                 if (tp_ok) {
-                    scout_touch(tp, mode, pbase, hw_bytes, sink);
+                    if (scout_take_lines(left, 1)) scout_touch(tp, mode, pbase, hw_bytes, sink);
                     (*out_lines)++;
                 }
             }
@@ -499,28 +629,35 @@ static inline void scout_ring_push(uintptr_t node, uint16_t plan_idx, uint16_t e
 }
 
 static inline uint32_t scout_full_body(const FaListPlan *plan, const uint8_t *obj,
-                                        int mode, uintptr_t base, size_t hw, uint64_t *sink) {
+                                        int mode, uintptr_t base, size_t hw, uint64_t *sink,
+                                        uint32_t *left) {
     uint32_t skip_line = (uint32_t)plan->node_off & ~63U;
-    uint32_t lines = 0;
-    for (uint32_t o = 0; o < plan->body_bytes; o += 64U) {
+    uint32_t lines = ((plan->body_bytes + 63U) >> 6) - (skip_line < plan->body_bytes);
+    uint32_t issue = scout_take_lines(left, lines);
+    for (uint32_t o = 0; issue; o += 64U) {
         if (o == skip_line) continue;
         scout_touch(obj + o, mode, base, hw, sink);
-        lines++;
+        issue--;
     }
     return lines;
 }
 
 static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *node,
                                            int mode, int do_ch,
-                                           uintptr_t pbase, size_t hw_bytes, uint64_t *sink) {
+                                           uintptr_t pbase, size_t hw_bytes, uint64_t *sink,
+                                           uint32_t *left) {
     uint32_t lines = 0;
     if (plan && plan->uniform) {
         const uint8_t *e = (const uint8_t *)node - (size_t)plan->node_off;
         size_t bbytes = (size_t)plan->body_bytes;
         if (scout_safe_ptr(e, bbytes, pbase, hw_bytes)) {
-            lines = scout_full_body(plan, e, mode, pbase, hw_bytes, sink);
+            // Reserve one hint for the first valid child when possible.
+            int reserve = left && *left && do_ch && plan->n_children;
+            if (reserve) --*left;
+            lines = scout_full_body(plan, e, mode, pbase, hw_bytes, sink, left);
+            if (reserve) ++*left;
             if (do_ch) {
-                scout_chase_children(plan, e, mode, pbase, hw_bytes, &lines, sink);
+                scout_chase_children(plan, e, mode, pbase, hw_bytes, &lines, sink, left);
             }
             return lines;
         }
@@ -535,9 +672,10 @@ static inline uint32_t scout_prefetch_plan(const FaListPlan *plan, const void *n
     }
     uint32_t touch_bytes = (ssz > 1024U) ? 1024U : ssz;
     if (!fa_safe_mem(obj, touch_bytes, pbase, hw_bytes)) return 0U;
-    for (uint32_t o = 0; o < touch_bytes; o += 64U) {
-        scout_touch(obj + o, mode, pbase, hw_bytes, sink);
-        lines++;
+    lines = (touch_bytes + 63U) >> 6;
+    uint32_t issue = scout_take_lines(left, lines);
+    for (uint32_t i = 0; i < issue; i++) {
+        scout_touch(obj + (i << 6), mode, pbase, hw_bytes, sink);
     }
     return lines;
 }
@@ -604,7 +742,7 @@ static inline uint32_t scout_pipe_pop(ScoutPipe *q, const FaListPlan *plan, int 
     const uint8_t *obj = q->objects[q->rd++ % SCOUT_PIPE_DEPTH];
     if (sparse) return scout_sparse_children(plan, obj, mode, base, hw, sink);
     uint32_t lines = 0;
-    scout_chase_children(plan, obj, mode, base, hw, &lines, sink);
+    scout_chase_children(plan, obj, mode, base, hw, &lines, sink, NULL);
     return lines;
 }
 
@@ -709,7 +847,7 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
                     if (pipe_mode == 2) {
                         scout_sparse_body(plan, obj, mode, pbase, hw_bytes, &sink);
                     } else {
-                        scout_full_body(plan, obj, mode, pbase, hw_bytes, &sink);
+                        scout_full_body(plan, obj, mode, pbase, hw_bytes, &sink, NULL);
                     }
                     if (plan->n_children) {
                         if (q.wr - q.rd == SCOUT_PIPE_DEPTH)
@@ -718,10 +856,17 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
                     }
                 }
                 scout_lines += weight ? weight : 1U;
+            } else if (__builtin_expect(scout_fb.burst != 0, 0)) {
+                uint32_t allowed = scout_fb_reserve(&scout_fb, __builtin_ia32_rdtsc());
+                uint32_t left = allowed;
+                uint32_t cost = scout_prefetch_plan(plan, node, mode, do_ch, pbase, hw_bytes, &sink, &left);
+                scout_lines += cost;
+                scout_fb.nominal += cost;
+                scout_fb.issued += allowed - left;
             } else {
                 scout_lines += scout_prefetch_plan(plan, node, mode,
                                                    list_offload ? 0 : do_ch,
-                                                   pbase, hw_bytes, &sink);
+                                                   pbase, hw_bytes, &sink, NULL);
             }
             if (list_offload) {
                 scout_ring_push((uintptr_t)node, (uint16_t)k, ring_ep16);
@@ -995,7 +1140,7 @@ static void scout_walk_enm(void *enm_ptr, uint64_t start_tsc, uint64_t my_epoch)
                             scout_ring_push((uintptr_t)esg, SCOUT_RING_ESG, esg_ep16);
                             lines += esg_ch_lines;
                         } else if (do_ch && esg_pl->uniform && esg_pl->n_children > 0U) {
-                            scout_chase_children(esg_pl, esg, mode, pbase, hw_bytes, &lines, &sink);
+                            scout_chase_children(esg_pl, esg, mode, pbase, hw_bytes, &lines, &sink, NULL);
                         }
                     }
                 }
@@ -1157,10 +1302,10 @@ static void scout_walk_ffm(void *ffm_ptr, uint64_t start_tsc, const ScoutShared 
         if (do_ch) {
             if (seg_off > 0U) {
                 const void *seg = *(const void *const *)(box + seg_off);
-                if (seg) scout_touch_child(seg, 1U, mode, pbase, hw_bytes, &lines, &sink);
+                if (seg) scout_touch_child(seg, 1U, mode, pbase, hw_bytes, &lines, &sink, NULL);
             }
             if (ffm_pl->uniform && ffm_pl->n_children > 0U) {
-                scout_chase_children(ffm_pl, box, mode, pbase, hw_bytes, &lines, &sink);
+                scout_chase_children(ffm_pl, box, mode, pbase, hw_bytes, &lines, &sink, NULL);
             }
         }
     }
@@ -1189,7 +1334,7 @@ static void scout2_process_ring_item(const ScoutRingItem *it, uint16_t cur_ep16,
     }
     if (!pl || !pl->uniform || pl->n_children == 0U) return;
     if (!scout_safe_ptr(obj, pl->body_bytes, pbase, hw_bytes)) return;
-    scout_chase_children(pl, obj, mode, pbase, hw_bytes, out_lines, sink);
+    scout_chase_children(pl, obj, mode, pbase, hw_bytes, out_lines, sink, NULL);
     (*out_ents)++;
 }
 
@@ -1262,6 +1407,7 @@ static void *scout_thread_fn(void *arg) {
     fa_pin_register_scout(0, (pid_t)syscall(SYS_gettid),
                           __atomic_load_n(&scout_pinned_cpu, __ATOMIC_ACQUIRE));
     scout_grace_tsc = scout_calibrate_grace_tsc();
+    scout_fb_start();
 
     uint64_t seen_epoch = 0;
     for (;;) {
@@ -1983,6 +2129,7 @@ static void install_scout_hook(void) {
 }
 
 static void scout_atfork_child(void) {
+    memset(&scout_fb, 0, sizeof(scout_fb));
     if (scout_ht && scout_ht_sets > 0) {
         size_t ht_bytes = (size_t)scout_ht_sets * 2ULL * sizeof(ScoutHtEntry);
         munmap(scout_ht, ht_bytes);
@@ -2094,6 +2241,13 @@ static void scout_format_stats(char *buf, size_t cap) {
              scout_enm_detour_active, scout_ffm_detour_active,
              __atomic_load_n(&scout_stat_mgr_runs, __ATOMIC_RELAXED),
              __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED));
+    if (cfg_fb_budget && pos > 0 && (size_t)pos < cap) {
+        pos += snprintf(buf + pos, cap - (size_t)pos,
+                        "[FA SCOUT FB] mode=%d knee=%u latency_tsc=%u burst=%u window=%u hints=%llu/%llu throttled=%llu\n",
+                        scout_fb_mode(), scout_fb.knee, scout_fb.latency, scout_fb.burst,
+                        scout_fb.groups * scout_fb.burst, scout_fb.issued, scout_fb.nominal,
+                        scout_fb.throttled);
+    }
     if (cfg_stats >= 2 && pos > 0 && (size_t)pos < cap) {
         char line[192];
         for (uint32_t k = 0; k < fa_eol.list_count && k < FA_MAX_EOL_LISTS; k++) {
