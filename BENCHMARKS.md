@@ -6,6 +6,38 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Packed PGSP arenas and Scout fill-buffer budgets (2026-12-22)
+
+Both servers built commit `dd64fe2` with `-march=native`. Each configuration ran three times for 2,000 ticks on each save and CPU. The order was shuffled with seed 42017 within each save and repetition. Each run used the host's `pgsp_v2_all_<save>.bin` profile, `FA_STATS=1`, Factorio 2.1.28, and `--benchmark-verbose entityUpdate`. The two experiments used separate configurations. The table cells show median whole-tick ms/tick followed by the minimum and maximum.
+
+The packing comparison used PGSP replay with Scout, CB optimization, huge text, and Scout budgeting disabled. The columns vary `FA_PGSP_TIGHT`.
+
+| CPU | Save | 0 | 16 | 32 |
+| --- | --- | ---: | ---: | ---: |
+| Ryzen 5 5500 | `clux` | 15.504 [15.503–15.610] | 15.545 [15.542–15.677] | 15.620 [15.522–15.631] |
+| Ryzen 5 5500 | `prom` | 23.784 [23.780–23.806] | 23.839 [23.826–23.851] | 23.799 [23.793–23.827] |
+| i7-12700KF | `clux` | 10.100 [10.099–10.112] | 10.118 [10.113–10.142] | 10.119 [10.108–10.121] |
+| i7-12700KF | `prom` | 15.746 [15.732–15.754] | 15.752 [15.747–15.761] | 15.744 [15.739–15.754] |
+
+Neither stride produced a repeatable improvement. Both hosts packed ten `prom` arenas at 16 and nine at 32, and six `clux` arenas at 16 and five at 32. Every packed arena reported zero skipped placements.
+
+The Scout comparison used ordinary PGSP replay, `FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT_PIPE=0 FA_SCOUT_AUTO=0`, one Scout thread and no Scout manager. The enabled configurations used a fixed lead of 1024 KiB on Ryzen and 1600 KiB on Intel. The columns vary `FA_FB_BUDGET`, with Scout disabled as an additional reference.
+
+| CPU | Save | Scout off | Uncapped (0) | Adaptive (1) | Fixed (2) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ryzen 5 5500 | `clux` | 15.436 [15.383–15.463] | 14.962 [14.927–14.976] | 15.146 [15.115–15.170] | 15.159 [15.114–15.181] |
+| Ryzen 5 5500 | `prom` | 23.569 [23.563–23.591] | 22.918 [22.873–22.956] | 23.116 [23.098–23.202] | 23.120 [23.061–23.305] |
+| i7-12700KF | `clux` | 9.971 [9.968–9.976] | 10.162 [10.116–10.165] | 10.080 [10.079–10.086] | 10.062 [10.055–10.077] |
+| i7-12700KF | `prom` | 15.559 [15.543–15.602] | 15.687 [15.678–15.702] | 15.629 [15.616–15.630] | 15.631 [15.594–15.647] |
+
+On Ryzen, both budgets lost to uncapped Scout in every repetition on both saves. On Intel, both budgets beat uncapped Scout in every repetition, but Scout off remained faster in every repetition. The adaptive startup probe chose a knee of 24 on Ryzen and 16 on Intel in all six runs per host. Its estimated window was 18 and 9 respectively, with a burst of 3. These probe results are estimates rather than direct occupancy measurements.
+
+All 84 runs had 2,000 entity-update samples and matching checksums across configurations and hosts, `3654526172` for `clux` and `2271139033` for `prom`. Replay completed 113/113 arenas for `clux` on both hosts and 137/137 on Ryzen or 138/138 on Intel for `prom`. Free 1 GiB HugeTLB pages returned to 10 on Ryzen and 18 on Intel after each run. Full logs and the runner are in `~/tmp/falloc-dd64fe2-bench` on Ryzen and `/home/rsttls/benchmarking/falloc-dd64fe2-bench` on Intel.
+
+These initial results do not establish a promising packing or Scout-budget win, so no full-stack packing follow-up or 10k→36k validation was run. Both options remain opt-in.
+
+---
+
 ## Automatic, disabled, and fixed-lead Scout (2026-12-22)
 
 Each host built allocator commit `578f828` with `-march=native`. All configurations kept `FA_SCOUT_PIPE=0`, `FA_STATS=1`, `FA_HUGE_TEXT=2`, and the host's existing `pgsp_v2_all_<save>.bin`. The unmodded saves ran on Factorio 2.1.28 with `FA_CB_OPT=2`. The two Space Exploration saves ran on Factorio 1.1.110 with `FA_CB_OPT=0`.
