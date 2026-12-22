@@ -1768,7 +1768,6 @@ static void pgsp_write_profile_locked(void) {
 
     uint64_t cur_off = (uint64_t)(sizeof(PgspFileHeader) + entries_bytes);
     uint32_t ei = 0;
-    unsigned long long tot_hot = 0, tot_ranked = 0, tot_ords = 0;
     for (uint16_t a = 0; a < na; a++) {
         if (!emit_mask[a]) continue;
         uint32_t ucnt = uniq_ranked[a];
@@ -1781,9 +1780,6 @@ static void pgsp_write_profile_locked(void) {
         ents[ei].ranked_cnt = ucnt;
         ents[ei].data_off   = (uint32_t)cur_off;
         cur_off += (uint64_t)snap * sizeof(uint32_t);
-        tot_hot    += hcnt;
-        tot_ranked += ucnt;
-        tot_ords   += snap;
         ei++;
     }
 
@@ -1807,8 +1803,6 @@ static void pgsp_write_profile_locked(void) {
                 if (pgsp_build_chunk_tmap(a, snap, tmap, &ch_hot, &ch_warm, &ch_cold, &ch_rec, &ch_surfs)) {
                     ents[wei].hot_cnt    = ch_hot;
                     ents[wei].ranked_cnt = ch_hot + ch_warm;
-                    tot_hot    += ch_hot;
-                    tot_ranked += (uint64_t)(ch_hot + ch_warm);
                     char cmsg[224];
                     int cn = snprintf(cmsg, sizeof(cmsg),
                         "[FA PGSP CHUNK] arena=%u slot=%u chunks=%u/%u surfs=%u nodes=%u(0x%x/0x%x) hot=%u warm=%u cold=%u\n",
@@ -1873,6 +1867,12 @@ static void pgsp_write_profile_locked(void) {
         munmap(pgsp_chunks, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec));
         pgsp_chunks = NULL;
         pgsp_chunk_cnt = 0U;
+    }
+    unsigned long long tot_hot = 0, tot_ranked = 0, tot_ords = 0;
+    for (uint32_t i = 0; i < nent; i++) {
+        tot_hot    += ents[i].hot_cnt;
+        tot_ranked += ents[i].ranked_cnt;
+        tot_ords   += ents[i].total_ord;
     }
     if (ents) munmap(ents, entries_bytes);
     if (close(fd) != 0) write_err = 1;

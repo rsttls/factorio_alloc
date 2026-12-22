@@ -916,7 +916,30 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
                 memcpy(mbuf, recs, sizeof(PgspChunkRec) * 2U);
                 pgsp_chunks = mbuf;
                 pgsp_chunk_cnt = 2U;
-                pgsp_write_profile();
+                int output[2];
+                int saved_stderr = dup(STDERR_FILENO);
+                if (saved_stderr >= 0 && pipe(output) == 0) {
+                    if (dup2(output[1], STDERR_FILENO) >= 0) {
+                        close(output[1]);
+                        pgsp_write_profile();
+                        if (dup2(saved_stderr, STDERR_FILENO) >= 0) {
+                            char log[1024] = {0};
+                            ssize_t count = read(output[0], log, sizeof(log) - 1U);
+                            if (count < 0 || !strstr(log, "1 hot / 2 active / 64 total objects")) errs++;
+                        } else {
+                            errs++;
+                        }
+                    } else {
+                        close(output[1]);
+                        errs++;
+                        pgsp_write_profile();
+                    }
+                    close(output[0]);
+                } else {
+                    errs++;
+                    pgsp_write_profile();
+                }
+                if (saved_stderr >= 0) close(saved_stderr);
                 int rfd = open(ch_path, O_RDONLY);
                 if (rfd >= 0) {
                     PgspFileHeader hdr;
@@ -925,7 +948,7 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
                     if (read(rfd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
                         read(rfd, &ent, sizeof(ent)) == (ssize_t)sizeof(ent) &&
                         read(rfd, ftmap, sizeof(ftmap)) == (ssize_t)sizeof(ftmap)) {
-                        if (hdr.num_entries < 1U || ent.hot_cnt == 0U || ent.ranked_cnt < ent.hot_cnt) errs++;
+                        if (hdr.num_entries != 1U || ent.hot_cnt != 1U || ent.ranked_cnt != 2U) errs++;
                         uint64_t seen64 = 0;
                         for (uint32_t i = 0; i < 64U; i++) {
                             if (ftmap[i] >= 64U || (seen64 & (1ULL << ftmap[i]))) errs++;
