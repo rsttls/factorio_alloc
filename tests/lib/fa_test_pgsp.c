@@ -1056,3 +1056,238 @@ int fa_test_auto_pgsp(void) {
 
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
+
+static int   g_ap_mock_calls;
+static void *g_ap_mock_a1, *g_ap_mock_a2, *g_ap_mock_a4;
+static const void *g_ap_mock_a3;
+
+static void mock_map_load_data(void *map_ptr, void *deser, const void *gms, void *observer) {
+    g_ap_mock_a1 = map_ptr;
+    g_ap_mock_a2 = deser;
+    g_ap_mock_a3 = gms;
+    g_ap_mock_a4 = observer;
+    g_ap_mock_calls++;
+}
+
+__attribute__((visibility("default")))
+int fa_test_auto_pgsp_e2e(void) {
+    ensure_init();
+    int errs = 0;
+
+    // 1. Extra auto_pgsp_sanitize_stem() edge cases
+    char sbuf[128];
+    auto_pgsp_sanitize_stem("save_name.TMP", sbuf, sizeof(sbuf));
+    if (strcmp(sbuf, "save_name") != 0) errs++;
+    char long_in[160];
+    memset(long_in, 'a', 140);
+    memcpy(long_in + 140, ".zip", 4);
+    long_in[144] = '\0';
+    auto_pgsp_sanitize_stem(long_in, sbuf, sizeof(sbuf));
+    if (strlen(sbuf) != 96U) errs++;
+    auto_pgsp_sanitize_stem("abc___...zip", sbuf, sizeof(sbuf));
+    if (strcmp(sbuf, "abc") != 0) errs++;
+    auto_pgsp_sanitize_stem("x.zip", NULL, 0);
+    auto_pgsp_sanitize_stem("x.zip", sbuf, 0);
+
+    // 2. auto_pgsp_resolve_dir() custom vs default
+    const char *saved_auto_dir = cfg_pgsp_auto_dir;
+    char dbuf[512];
+    cfg_pgsp_auto_dir = "/custom/fa_pgsp_dir";
+    auto_pgsp_resolve_dir(dbuf, sizeof(dbuf));
+    if (strcmp(dbuf, "/custom/fa_pgsp_dir") != 0) errs++;
+    cfg_pgsp_auto_dir = NULL;
+    auto_pgsp_resolve_dir(dbuf, sizeof(dbuf));
+    if (dbuf[0] != '/' || strstr(dbuf, "factorio_alloc") == NULL) errs++;
+    cfg_pgsp_auto_dir = saved_auto_dir;
+
+    // 3. auto_pgsp_detect_save_stem() prefers real save over /mods/ zip
+    char st_base[128], st_mods[160], st_saves[160], st_mod_zip[220], st_save_zip[220];
+    snprintf(st_base, sizeof(st_base), "/tmp/fa_autostem_%d", (int)getpid());
+    snprintf(st_mods, sizeof(st_mods), "%s/mods", st_base);
+    snprintf(st_saves, sizeof(st_saves), "%s/saves", st_base);
+    snprintf(st_mod_zip, sizeof(st_mod_zip), "%s/space_mod.zip", st_mods);
+    snprintf(st_save_zip, sizeof(st_save_zip), "%s/My_Mega_Base.zip", st_saves);
+    if (auto_pgsp_ensure_dir(st_mods) == 0 && auto_pgsp_ensure_dir(st_saves) == 0) {
+        int mfd = open(st_mod_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        int sfd = open(st_save_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (mfd >= 0 && sfd >= 0) {
+            auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
+            if (strcmp(sbuf, "My_Mega_Base") != 0) errs++;
+            close(sfd); sfd = -1;
+            auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
+            if (strcmp(sbuf, "space_mod") != 0) errs++;
+            close(mfd); mfd = -1;
+        } else {
+            if (mfd >= 0) close(mfd);
+            if (sfd >= 0) close(sfd);
+            errs++;
+        }
+        unlink(st_save_zip);
+        unlink(st_mod_zip);
+        rmdir(st_saves);
+        rmdir(st_mods);
+        rmdir(st_base);
+    } else {
+        errs++;
+    }
+
+    // 4. auto_pgsp_load_replay_file() rejects malformed files
+    char bad_path[192];
+    snprintf(bad_path, sizeof(bad_path), "/tmp/fa_auto_bad_%d.pgsp", (int)getpid());
+    char saved_bid[65];
+    memcpy(saved_bid, exe_build_id, sizeof(saved_bid));
+    snprintf(exe_build_id, sizeof(exe_build_id), "%s", "0123456789abcdef0123456789abcdef");
+
+    struct {
+        PgspFileHeader hdr;
+        PgspArenaEntry ent;
+    } bad_f;
+    memset(&bad_f, 0, sizeof(bad_f));
+    bad_f.hdr.magic = PGSP_MAGIC;
+    bad_f.hdr.version = PGSP_VERSION;
+    bad_f.hdr.num_entries = 1U;
+    memcpy(bad_f.hdr.build_id, exe_build_id, sizeof(bad_f.hdr.build_id) - 1U);
+    bad_f.hdr.build_id[sizeof(bad_f.hdr.build_id) - 1U] = '\0';
+
+    for (int tc = 0; tc < 5; tc++) {
+        size_t wsz = sizeof(bad_f);
+        PgspFileHeader saved_h = bad_f.hdr;
+        if (tc == 0) bad_f.hdr.magic = 0x12345678U;
+        else if (tc == 1) bad_f.hdr.version = PGSP_VERSION + 1U;
+        else if (tc == 2) bad_f.hdr.num_entries = 0U;
+        else if (tc == 3) wsz = sizeof(PgspFileHeader) - 4U;
+        else if (tc == 4) snprintf(bad_f.hdr.build_id, sizeof(bad_f.hdr.build_id), "%s", "deadbeef");
+        int bfd = open(bad_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (bfd >= 0) {
+            ssize_t wr = write(bfd, &bad_f, wsz);
+            close(bfd);
+            if (wr != (ssize_t)wsz) errs++;
+        } else {
+            errs++;
+        }
+        if (auto_pgsp_load_replay_file(bad_path) != 0 || pgsp_entries != NULL) errs++;
+        bad_f.hdr = saved_h;
+    }
+    unlink(bad_path);
+
+    // 5. Full hook_map_load_data() 2-load E2E cycle + attach + active-replay teardown
+    void *saved_orig_ml = orig_map_load_raw;
+    int saved_auto = cfg_pgsp_auto;
+    int saved_end = cfg_pgsp_end;
+    int saved_rec = pgsp_rec_active;
+    const char *saved_rec_p = cfg_pgsp_record;
+    const char *saved_rep_p = cfg_pgsp_replay;
+    int saved_done = auto_pgsp_done_write;
+    int saved_hook_act = auto_pgsp_hook_active;
+    saved_auto_dir = cfg_pgsp_auto_dir;
+
+    char e2e_dir[160], e2e_zip[220];
+    snprintf(e2e_dir, sizeof(e2e_dir), "/tmp/fa_autoe2e_%d", (int)getpid());
+    snprintf(e2e_zip, sizeof(e2e_zip), "%s/e2e_save.zip", e2e_dir);
+    if (auto_pgsp_ensure_dir(e2e_dir) != 0) {
+        memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
+        return -1;
+    }
+    int zfd = open(e2e_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (zfd < 0) {
+        rmdir(e2e_dir);
+        memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
+        return -1;
+    }
+
+    // 6. install_auto_pgsp_hook() precedence when manual record path is set
+    cfg_pgsp_auto = 1;
+    cfg_pgsp_record = "/tmp/manual_rec.bin";
+    cfg_pgsp_replay = NULL;
+    auto_pgsp_hook_active = 0;
+    install_auto_pgsp_hook();
+    if (auto_pgsp_hook_active != 0) errs++;
+
+    cfg_pgsp_record = NULL;
+    cfg_pgsp_replay = NULL;
+    cfg_pgsp_auto_dir = e2e_dir;
+    cfg_pgsp_end = 10;
+    auto_pgsp_done_write = 0;
+    orig_map_load_raw = (void *)&mock_map_load_data;
+    g_ap_mock_calls = 0;
+
+    void *s1 = (void *)(uintptr_t)0x1111;
+    void *s2 = (void *)(uintptr_t)0x2222;
+    const void *s3 = (const void *)(uintptr_t)0x3333;
+    void *s4 = (void *)(uintptr_t)0x4444;
+
+    // 1st load: miss -> recording starts
+    hook_map_load_data(s1, s2, s3, s4);
+    if (g_ap_mock_calls != 1 || g_ap_mock_a1 != s1 || g_ap_mock_a2 != s2 ||
+        g_ap_mock_a3 != s3 || g_ap_mock_a4 != s4) errs++;
+    if (__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) != 1 ||
+        cfg_pgsp_replay != NULL || cfg_pgsp_record == NULL) errs++;
+
+    char rec_path[512];
+    snprintf(rec_path, sizeof(rec_path), "%s", cfg_pgsp_record ? cfg_pgsp_record : "");
+
+    // Create two arenas: a_empty (live_pages == 0) and a_busy (live_pages > 0)
+    uint16_t a_empty = pgsp_test_make_arena(64, 0x310000ULL);
+    uint16_t a_busy  = pgsp_test_make_arena(64, 0x320000ULL);
+    void *busy_obj = arena_alloc(a_busy, 64, 0);
+    if (!busy_obj) errs++;
+    pgsp_rec_snap_ord[a_empty] = 80U;
+    pgsp_rec_snap_ord[a_busy]  = 80U;
+    pgsp_has_w0[a_empty] = 1U;
+    pgsp_has_w0[a_busy]  = 1U;
+    for (uint32_t i = 0; i < 80U; i++) {
+        pgsp_record_slot(a_empty, i, 1U, 0U);
+        pgsp_record_slot(a_busy,  i, 1U, 0U);
+    }
+    pgsp_maybe_finish_auto_record(11U);
+    if (__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) != 0) errs++;
+
+    // 2nd load: hit -> loads 2 entries, attaches a_empty, skips a_busy
+    hook_map_load_data(s1, s2, s3, s4);
+    if (g_ap_mock_calls != 2) errs++;
+    if (!cfg_pgsp_replay || cfg_pgsp_record != NULL || pgsp_num_entries != 2U) errs++;
+    if (!__atomic_load_n(&arena_pgsp_active[a_empty], __ATOMIC_ACQUIRE)) errs++;
+    if (__atomic_load_n(&arena_pgsp_active[a_busy], __ATOMIC_ACQUIRE)) errs++;
+
+    // Allocate 16 objects from active replay arena, free 8, teardown while 8 remain live
+    void *live[16];
+    for (int i = 0; i < 16; i++) {
+        live[i] = arena_alloc(a_empty, 64, 0);
+        if (!live[i]) errs++;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (live[i]) dispatch_free(live[i]);
+    }
+    pgsp_teardown_replay_all();
+    if (__atomic_load_n(&arena_pgsp_active[a_empty], __ATOMIC_ACQUIRE) != 0 ||
+        pgsp_entries != NULL) errs++;
+    for (int i = 8; i < 16; i++) {
+        if (live[i]) dispatch_free(live[i]);
+    }
+    if (busy_obj) dispatch_free(busy_obj);
+
+    futex_lock(&pgsp_rec_lock);
+    pgsp_reset_record_state_locked();
+    futex_unlock(&pgsp_rec_lock);
+    arena_sym_start[a_empty] = 0;
+    arena_sym_start[a_busy]  = 0;
+
+    close(zfd);
+    if (rec_path[0]) unlink(rec_path);
+    unlink(e2e_zip);
+    rmdir(e2e_dir);
+
+    // Restore globals
+    orig_map_load_raw = saved_orig_ml;
+    cfg_pgsp_auto = saved_auto;
+    cfg_pgsp_auto_dir = saved_auto_dir;
+    cfg_pgsp_end = saved_end;
+    pgsp_rec_active = saved_rec;
+    cfg_pgsp_record = saved_rec_p;
+    cfg_pgsp_replay = saved_rep_p;
+    auto_pgsp_done_write = saved_done;
+    auto_pgsp_hook_active = saved_hook_act;
+    memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
+
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

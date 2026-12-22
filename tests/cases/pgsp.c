@@ -133,6 +133,7 @@ int main(int argc, char **argv) {
     CHECK(fa_test_pgsp_chunk_morton() == 0, "pgsp chunk morton 2D packing, 1-ring, bijection");
     CHECK(fa_test_pgsp_priority_and_zones() == 0, "pgsp priority override and 3-zone placement");
     CHECK(fa_test_auto_pgsp() == 0, "auto_pgsp sanitize, path, dir, opt-in default, and cycle");
+    CHECK(fa_test_auto_pgsp_e2e() == 0, "auto_pgsp E2E hook, stem detect, attach, active teardown");
 
     char ppath[128];
     snprintf(ppath, sizeof(ppath), "/tmp/fa_pgsp_full_%d.bin", (int)getpid());
