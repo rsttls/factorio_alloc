@@ -62,6 +62,12 @@ For a reproducible capped comparison, `FA_FB_BUDGET=2` skips the probe and allow
 
 With `FA_STATS=1`, inspect `[FA SCOUT FB]` for the effective mode, estimated knee, latency, burst, window, allowed versus nominal hints and number of entities throttled by a full window. A zero burst means no cap was applied. A fixed cap has no measured knee.
 
+### Experimental low-power waits
+
+`FA_SCOUT_WAIT=1` lets each Scout monitor its job counter during the roughly 30 µs idle interval between surfaces. It uses `UMONITOR/UMWAIT` on CPUs advertising WAITPKG or `MONITORX/MWAITX` on CPUs advertising MONITORX. Otherwise it keeps the normal `PAUSE` loop. Early wakes share the original deadline. Once it expires, the worker takes the usual futex path. Pacing inside active walks is unchanged.
+
+With `FA_STATS=1`, check `[FA SCOUT WAIT]` for the selected mode and number of hardware waits issued per worker. The count includes early returns and does not measure time in a low-power state. For a comparison, hold Scout lead and placement fixed and vary only `FA_SCOUT_WAIT`.
+
 ### Key Properties
 - **Tick-1 speedup without PGSP:** `+4.75%–5.96%` over `base` on Factorio 2.1.28 and `+0.97%–3.01%` over `base` on Factorio 1.1.110 SE with no profile recording needed.
 - **Stacks synergistically with PGSP:** Beats hardcoded `r3_all` (`FA_EOL_OPT=1`) on all 4 Factorio 2.1.28 megabases (`+0.58%` to `+3.46%`).
@@ -129,6 +135,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_SCOUT_CHILDREN` | `1` | Prefetch auto-calibrated 1-hop/2-hop entity child pointers (`1`) or entity bodies only (`0`). |
 | `FA_SCOUT_PIPE` | `0` | Experimental single-Scout pipeline. Set to `1` to delay child reads by eight entities on calibrated uniform lists, or `2` to also reduce the number of lines fetched. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and child prefetching. |
 | `FA_FB_BUDGET` | `0` | Experimental Scout hint cap. Set to `1` for the startup probe or `2` for a fixed cap. Requires `FA_SCOUT=1` or `2`, `FA_SCOUT_THREADS=1` and `FA_SCOUT_PIPE=0`. |
+| `FA_SCOUT_WAIT` | `0` | Set to `1` to use bounded hardware waits between jobs on supported CPUs. |
 | `FA_SCOUT_CPU` | `-1` *(auto)* | Pin scout thread to a specific logical CPU (`-1`=auto non-sibling physical core sharing L3 with the main thread, or the last allowed L3-peer CPU when `FA_PIN_THREADS>0`). |
 | `FA_SCOUT_MGR` | `0` | Opt-in bitmask for time-paced manager prefetching (`bit 0`=`ElectricNetworkManager`, `bit 1`=`FluidFlowManager`; `0..3`). |
 | `FA_SCOUT_THREADS` | `1` | `1`=single scout thread; `2`=dual-scout split pipeline (Scout 0 prefetches bodies, Scout 1 chases 1/2/3-hop children via 4096-entry SPSC ring or handles `FluidFlowManager`). Recommended mainly for `1.1 SE` or `8C+`/large-L3 CPUs (`-0.7%` to `-2.1%` on 6C/12T `2.1.28`). |

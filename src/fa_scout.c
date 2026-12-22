@@ -5,6 +5,8 @@
 // ============================================================================
 
 #include <cpuid.h>
+#include <stddef.h>
+#include <x86intrin.h>
 
 enum {
     SCOUT_JOB_EOL = 1,
@@ -159,7 +161,6 @@ static size_t               scout_l2_bytes;
 static size_t               scout_l3_bytes;
 static uint32_t             scout_lead_lines;
 static uint32_t             scout_lead_low;
-static uint64_t             scout_grace_tsc = 100000ULL;
 static void                *orig_scout_eol_raw;
 static void                *orig_scout_enm_raw;
 static void                *orig_scout_ffm_raw;
@@ -349,6 +350,68 @@ static uint64_t scout_calibrate_grace_tsc(void) {
             return target;
         }
     }
+}
+
+enum { SCOUT_PAUSE, SCOUT_UMWAIT, SCOUT_MWAITX };
+
+typedef struct {
+    int mode;
+    unsigned long long waits;
+} ScoutIdle;
+
+// Each worker publishes its counters on exit, before the stats thread joins it.
+static ScoutIdle scout_idle[2];
+
+static int scout_idle_mode(void) {
+    if (!cfg_scout_wait) return SCOUT_PAUSE;
+    unsigned a, b, c, d;
+    if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && (c & (1U << 5)))
+        return SCOUT_UMWAIT; // WAITPKG
+    if (__get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & (1U << 29)))
+        return SCOUT_MWAITX; // MONITORX
+    return SCOUT_PAUSE;
+}
+
+static inline int scout_pending(ScoutShared *sh, uint64_t seen) {
+    return __atomic_load_n(&sh->epoch, __ATOMIC_ACQUIRE) != seen ||
+           __atomic_load_n(&sh->shutdown, __ATOMIC_ACQUIRE);
+}
+
+// Arm before checking for work, so a concurrent publication either prevents
+// the wait or breaks it. Both epoch and shutdown live on the monitored line.
+_Static_assert(offsetof(ScoutShared, shutdown) < 64, "Scout wake fields must share a line");
+
+__attribute__((target("waitpkg")))
+static int scout_umwait(ScoutShared *sh, uint64_t seen, uint64_t deadline) {
+    _umonitor(&sh->epoch);
+    if (scout_pending(sh, seen)) return 0;
+    _umwait(0, deadline); // C0.2, subject to the kernel's time and state limits
+    return 1;
+}
+
+__attribute__((target("mwaitx")))
+static int scout_mwaitx(ScoutShared *sh, uint64_t seen, uint64_t deadline) {
+    _mm_monitorx(&sh->epoch, 0, 0);
+    if (scout_pending(sh, seen)) return 0;
+    uint64_t now = __builtin_ia32_rdtsc();
+    if (now >= deadline) return 0;
+    _mm_mwaitx(2, 0, (uint32_t)(deadline - now)); // enable relative timer
+    return 1;
+}
+
+static int scout_grace_wait(ScoutShared *sh, uint64_t seen, uint64_t grace, ScoutIdle *idle) {
+    uint64_t deadline = __builtin_ia32_rdtsc() + grace;
+    for (int i = 0; i < 4096; ++i) {
+        if (idle->mode == SCOUT_UMWAIT)
+            idle->waits += scout_umwait(sh, seen, deadline);
+        else if (idle->mode == SCOUT_MWAITX)
+            idle->waits += scout_mwaitx(sh, seen, deadline);
+        else
+            __builtin_ia32_pause();
+        if (scout_pending(sh, seen)) return 1;
+        if (__builtin_ia32_rdtsc() >= deadline) break;
+    }
+    return 0;
 }
 
 // Scout0 owns this state until shutdown joins it. The budget limits software
@@ -1406,7 +1469,8 @@ static void *scout_thread_fn(void *arg) {
     (void)arg;
     fa_pin_register_scout(0, (pid_t)syscall(SYS_gettid),
                           __atomic_load_n(&scout_pinned_cpu, __ATOMIC_ACQUIRE));
-    scout_grace_tsc = scout_calibrate_grace_tsc();
+    const uint64_t grace = scout_calibrate_grace_tsc();
+    ScoutIdle idle = { .mode = scout_idle_mode() };
     scout_fb_start();
 
     uint64_t seen_epoch = 0;
@@ -1451,19 +1515,7 @@ static void *scout_thread_fn(void *arg) {
             continue;
         }
 
-        // Calibrated ~30 us grace spin to catch consecutive surfaces without futex latency
-        uint64_t t0 = __builtin_ia32_rdtsc();
-        int woke = 0;
-        for (int i = 0; i < 4096; i++) {
-            __builtin_ia32_pause();
-            if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_ACQUIRE) != seen_epoch ||
-                __atomic_load_n(&scout_shared.shutdown, __ATOMIC_ACQUIRE)) {
-                woke = 1;
-                break;
-            }
-            if ((__builtin_ia32_rdtsc() - t0) > scout_grace_tsc) break;
-        }
-        if (woke) continue;
+        if (scout_grace_wait(&scout_shared, seen_epoch, grace, &idle)) continue;
 
         (void)__atomic_exchange_n(&scout_shared.futex_word, 0, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&scout_shared.epoch, __ATOMIC_SEQ_CST) != seen_epoch ||
@@ -1473,6 +1525,7 @@ static void *scout_thread_fn(void *arg) {
         }
         syscall(SYS_futex, &scout_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
     }
+    scout_idle[0] = idle;
     fa_pin_set_scout_tid(0, 0);
     return NULL;
 }
@@ -1481,6 +1534,8 @@ static void *scout2_thread_fn(void *arg) {
     (void)arg;
     fa_pin_register_scout(1, (pid_t)syscall(SYS_gettid),
                           __atomic_load_n(&scout2_pinned_cpu, __ATOMIC_ACQUIRE));
+    const uint64_t grace = scout_calibrate_grace_tsc();
+    ScoutIdle idle = { .mode = scout_idle_mode() };
 
     uint64_t seen_epoch = 0;
     for (;;) {
@@ -1518,18 +1573,7 @@ static void *scout2_thread_fn(void *arg) {
             continue;
         }
 
-        uint64_t t0 = __builtin_ia32_rdtsc();
-        int woke = 0;
-        for (int i = 0; i < 4096; i++) {
-            __builtin_ia32_pause();
-            if (__atomic_load_n(&scout2_shared.epoch, __ATOMIC_ACQUIRE) != seen_epoch ||
-                __atomic_load_n(&scout2_shared.shutdown, __ATOMIC_ACQUIRE)) {
-                woke = 1;
-                break;
-            }
-            if ((__builtin_ia32_rdtsc() - t0) > scout_grace_tsc) break;
-        }
-        if (woke) continue;
+        if (scout_grace_wait(&scout2_shared, seen_epoch, grace, &idle)) continue;
 
         (void)__atomic_exchange_n(&scout2_shared.futex_word, 0, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&scout2_shared.epoch, __ATOMIC_SEQ_CST) != seen_epoch ||
@@ -1539,6 +1583,7 @@ static void *scout2_thread_fn(void *arg) {
         }
         syscall(SYS_futex, &scout2_shared.futex_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
     }
+    scout_idle[1] = idle;
     fa_pin_set_scout_tid(1, 0);
     return NULL;
 }
@@ -2129,6 +2174,7 @@ static void install_scout_hook(void) {
 }
 
 static void scout_atfork_child(void) {
+    memset(scout_idle, 0, sizeof(scout_idle));
     memset(&scout_fb, 0, sizeof(scout_fb));
     if (scout_ht && scout_ht_sets > 0) {
         size_t ht_bytes = (size_t)scout_ht_sets * 2ULL * sizeof(ScoutHtEntry);
@@ -2247,6 +2293,13 @@ static void scout_format_stats(char *buf, size_t cap) {
                         scout_fb_mode(), scout_fb.knee, scout_fb.latency, scout_fb.burst,
                         scout_fb.groups * scout_fb.burst, scout_fb.issued, scout_fb.nominal,
                         scout_fb.throttled);
+    }
+    if (cfg_scout_wait && pos > 0 && (size_t)pos < cap) {
+        static const char *const names[] = { "pause", "umwait", "mwaitx" };
+        pos += snprintf(buf + pos, cap - (size_t)pos,
+                        "[FA SCOUT WAIT] mode=%s waits=%llu mode2=%s waits2=%llu\n",
+                        names[scout_idle[0].mode], scout_idle[0].waits,
+                        names[scout_idle[1].mode], scout_idle[1].waits);
     }
     if (cfg_stats >= 2 && pos > 0 && (size_t)pos < cap) {
         char line[192];

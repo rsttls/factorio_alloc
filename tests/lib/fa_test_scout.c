@@ -307,6 +307,22 @@ int fa_test_scout_pacing_and_ema(void) {
     memset(&sh, 0, sizeof(sh));
     sh.state = 2;
     sh.epoch = 42;
+    // Work published before the monitor was armed and shutdown must both
+    // bypass the hardware wait. An unchanged epoch must time out for futex.
+    int saved_wait = cfg_scout_wait;
+    for (int enabled = 0; enabled <= 1; ++enabled) {
+        cfg_scout_wait = enabled;
+        ScoutIdle idle = { .mode = scout_idle_mode() };
+        if (!enabled && idle.mode != SCOUT_PAUSE) errs++;
+        if (!scout_grace_wait(&sh, 41, 100000, &idle)) errs++;
+        sh.shutdown = 1;
+        if (!scout_grace_wait(&sh, 42, 100000, &idle) || idle.waits) errs++;
+        sh.shutdown = 0;
+        for (int attempt = 0; attempt < 3 && !idle.waits; ++attempt)
+            if (scout_grace_wait(&sh, 42, 100000, &idle)) errs++;
+        if ((idle.mode != SCOUT_PAUSE) != (idle.waits != 0)) errs++;
+    }
+    cfg_scout_wait = saved_wait;
     unsigned long long waits = 0;
     scout_pace_time(0, 0, 1000, 500, 100, 50, &sh, 42, &waits);
     if (waits != 0) errs++;
@@ -464,9 +480,11 @@ int fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started)
     int errs = 0;
     int saw_s2 = 0;
     int skipped = 0;
+    int saved_wait = cfg_scout_wait;
 
     for (int c = 0; c < cycles; c++) {
         scout_shutdown();
+        cfg_scout_wait = c & 1;
         scout_test_free_maps();
         __atomic_store_n(&scout_start_failed, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&scout_shutting_down, 0, __ATOMIC_RELEASE);
@@ -536,6 +554,7 @@ int fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started)
     }
 
     if (out_s2_started) *out_s2_started = saw_s2;
+    cfg_scout_wait = saved_wait;
 
     free(ffm); free(fvec); free(fb);
     for (int i = 0; i < 20; i++) { free(kids[i]); free(ents[i]); }
