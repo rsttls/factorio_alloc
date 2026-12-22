@@ -10,7 +10,7 @@ TDEPS   := $(wildcard lib/*.c lib/*.h)
 
 LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -ldl
 # Tests write the whole usable size, which fortified builds report as overflow
-T_FLAGS   := -O2 -g -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra -Wno-use-after-free \
+T_FLAGS   := -O2 -g -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra -Wno-use-after-free \
              -Wno-alloc-size-larger-than -Wno-free-nonheap-object -Wno-unused-function -pthread -Ilib
 HEADERS   := $(wildcard lib/*.h)
 
