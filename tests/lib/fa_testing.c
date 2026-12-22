@@ -1180,6 +1180,7 @@ int fa_test_scout_pick_second_cpu(int *out_cpu0, int *out_cpu2, int *out_reject_
     int main_cpu = sched_getcpu();
     if (main_cpu < 0) main_cpu = 0;
     cpu_set_t l3, s0, s2, all_mask;
+    CPU_ZERO(&l3);
     int c0 = scout_pick_cpu(main_cpu, &l3, &s0);
     int c2 = (c0 >= 0) ? scout_pick_second_cpu(main_cpu, &l3, &s0, &s2) : -1;
     if (out_cpu0) *out_cpu0 = c0;
