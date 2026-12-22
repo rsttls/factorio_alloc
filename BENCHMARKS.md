@@ -6,6 +6,58 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Automatic, disabled, and fixed-lead Scout (2026-12-22)
+
+Each host built allocator commit `578f828` with `-march=native`. All configurations kept `FA_SCOUT_PIPE=0`, `FA_STATS=1`, `FA_HUGE_TEXT=2`, and the host's existing `pgsp_v2_all_<save>.bin`. The unmodded saves ran on Factorio 2.1.28 with `FA_CB_OPT=2`. The two Space Exploration saves ran on Factorio 1.1.110 with `FA_CB_OPT=0`.
+
+| Configuration | Settings |
+| --- | --- |
+| Auto | `FA_SCOUT=1 FA_SCOUT_AUTO=1 FA_SCOUT_LEAD_KB=0` |
+| Disabled | `FA_SCOUT=0 FA_SCOUT_AUTO=0 FA_SCOUT_LEAD_KB=0` |
+| Fixed L3/16 | `FA_SCOUT=1 FA_SCOUT_AUTO=0` with `FA_SCOUT_LEAD_KB=1024` on Ryzen or `1600` on Intel |
+
+Each of the three configurations ran twice per save and CPU in a fresh process for exactly 1,000 ticks. The order rotated by save and reversed for the second repeat. The fixed lead was L3/16 on every save. The table shows both whole-tick means in ms/tick, in repeat order. UPS change equals `100 × (mean disabled / mean candidate − 1)`.
+
+| CPU | Save | Disabled | Auto | Fixed L3/16 | Auto UPS | Fixed UPS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ryzen 5 5500 | `ammo` | 9.268 / 9.215 | 9.166 / 9.224 | 9.158 / 9.190 | +0.51% | +0.74% |
+| Ryzen 5 5500 | `clux` | 15.515 / 15.411 | 14.917 / 14.991 | 14.920 / 14.912 | +3.40% | +3.67% |
+| Ryzen 5 5500 | `abucnasty` | 10.495 / 10.483 | 10.467 / 10.448 | 10.410 / 10.398 | +0.30% | +0.82% |
+| Ryzen 5 5500 | `prom` | 23.523 / 23.579 | 22.920 / 22.803 | 22.853 / 23.009 | +3.02% | +2.70% |
+| Ryzen 5 5500 | `fse` | 7.070 / 7.097 | 7.285 / 7.317 | 7.346 / 7.315 | −2.98% | −3.37% |
+| Ryzen 5 5500 | `fse_latest` | 9.467 / 9.471 | 9.504 / 9.455 | 9.465 / 9.380 | −0.11% | +0.49% |
+| i7-12700KF | `ammo` | 6.120 / 6.128 | 6.135 / 6.149 | 6.394 / 6.398 | −0.29% | −4.25% |
+| i7-12700KF | `clux` | 10.013 / 10.009 | 10.138 / 10.193 | 10.183 / 10.167 | −1.52% | −1.61% |
+| i7-12700KF | `abucnasty` | 7.122 / 7.124 | 7.159 / 7.295 | 7.362 / 7.316 | −1.44% | −2.94% |
+| i7-12700KF | `prom` | 15.601 / 15.606 | 15.728 / 15.742 | 15.759 / 15.741 | −0.84% | −0.93% |
+| i7-12700KF | `fse` | 4.003 / 4.015 | 4.072 / 4.069 | 4.320 / 4.313 | −1.51% | −7.12% |
+| i7-12700KF | `fse_latest` | 5.470 / 5.429 | 5.548 / 5.537 | 5.842 / 5.844 | −1.68% | −6.73% |
+
+**Ryzen 5 5500.** Scout helped most on `clux` and `prom`. Fixed L3/16 improved `clux` UPS by 3.67%, and auto improved `prom` by 3.02%. Both Scout settings beat disabled on both repeats for these saves and cut mean `entityUpdate` time by 3.38% to 4.34%. On `fse`, disabled won both repeats. Across all six saves, the equal-weight geometric mean UPS change was +0.67% for auto and +0.82% for fixed.
+
+**Core i7-12700KF.** Disabled beat both Scout settings on both repeats of all six saves. Auto lost 0.29% to 1.68% UPS and finished at the off arm in seven of its 12 runs. Fixed L3/16 lost 0.93% to 7.12%, with the largest losses on `fse` and `fse_latest`. The geometric mean UPS change was −1.21% for auto and −3.96% for fixed.
+
+Mean `entityUpdate` time in ms/tick across the two repeats. The auto column at right shows the final arm in repeat order.
+
+| CPU | Save | Disabled | Auto | Fixed L3/16 | Auto final arms |
+| --- | --- | ---: | ---: | ---: | --- |
+| Ryzen 5 5500 | `ammo` | 4.219 | 4.257 | 4.239 | L3/16 / L3/8 |
+| Ryzen 5 5500 | `clux` | 9.600 | 9.207 | 9.183 | L3/16 / L3/16 |
+| Ryzen 5 5500 | `abucnasty` | 4.712 | 4.738 | 4.702 | L3/32 / L3/32 |
+| Ryzen 5 5500 | `prom` | 14.601 | 14.023 | 14.108 | L3/16 / L3/16 |
+| Ryzen 5 5500 | `fse` | 3.570 | 3.635 | 3.640 | L3/8 / L3/16 |
+| Ryzen 5 5500 | `fse_latest` | 5.050 | 5.048 | 4.916 | off / off |
+| i7-12700KF | `ammo` | 2.680 | 2.700 | 2.832 | off / off |
+| i7-12700KF | `clux` | 6.264 | 6.350 | 6.364 | L3/16 / L3/16 |
+| i7-12700KF | `abucnasty` | 2.938 | 2.998 | 3.086 | off / L3/32 |
+| i7-12700KF | `prom` | 9.642 | 9.748 | 9.760 | L3/16 / L3/16 |
+| i7-12700KF | `fse` | 2.056 | 2.078 | 2.126 | off / off |
+| i7-12700KF | `fse_latest` | 2.865 | 2.903 | 2.998 | off / off |
+
+All 72 runs had 1,000 `entityUpdate` samples, the expected Factorio build and checksum for the save, and full replay with the same arena counts as the previous lead-fix runs. Free 1 GiB HugeTLB pages returned to 10 on Ryzen and 18 on Intel after every run. Scout stats confirmed a matching lead in all 15 auto runs that finished on an active arm. All 24 manual runs reported the specified lead, including 18 that repinned. Disabled runs reported the Scout hook inactive.
+
+---
+
 ## Rotating PGSP samples on `ammo` (2026-12-22)
 
 Factorio 2.1.28, `mrx8024-8M-ammo_no_mods.zip`, native allocator build `2bab9ae`. Each host recorded one fixed and one rotating profile over ticks 50–1050 (101 samples each, `FA_PGSP_EXT=1 FA_PGSP_CHUNK=1`). Only `FA_PGSP_ROTATE` changed. Each replay ran in a fresh process for 2,000 ticks with `FA_STATS=1`. The table shows median ms/tick [min–max] across three pairs, with UPS change calculated from the two medians.
