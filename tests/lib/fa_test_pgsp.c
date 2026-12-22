@@ -1406,10 +1406,10 @@ int fa_test_auto_pgsp_e2e(void) {
         if (mfd >= 0 && sfd >= 0) {
             auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
             if (strcmp(sbuf, "My_Mega_Base") != 0) errs++;
-            close(sfd); sfd = -1;
+            close(sfd);
             auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
             if (strcmp(sbuf, "space_mod") != 0) errs++;
-            close(mfd); mfd = -1;
+            close(mfd);
         } else {
             if (mfd >= 0) close(mfd);
             if (sfd >= 0) close(sfd);

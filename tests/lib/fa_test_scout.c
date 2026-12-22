@@ -370,13 +370,11 @@ int fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started)
         unsigned long long mr0 = __atomic_load_n(&scout_stat_mgr_runs, __ATOMIC_RELAXED);
         int used_s2 = (__atomic_load_n(&scout2_started, __ATOMIC_ACQUIRE) &&
                        __atomic_load_n(&scout2_topology_ok, __ATOMIC_ACQUIRE));
-        uint64_t mep = 0;
         int won = 0;
         if (used_s2) {
-            mep = scout2_wake(SCOUT2_JOB_FFM, ffm, __builtin_ia32_rdtsc(), &won);
+            scout2_wake(SCOUT2_JOB_FFM, ffm, __builtin_ia32_rdtsc(), &won);
         } else {
-            mep = scout_mgr_wake(SCOUT_JOB_FFM, ffm, __builtin_ia32_rdtsc());
-            won = (mep != 0ULL);
+            won = scout_mgr_wake(SCOUT_JOB_FFM, ffm, __builtin_ia32_rdtsc()) != 0ULL;
         }
         if (won) {
             for (int w = 0; w < 200; w++) {

@@ -2215,19 +2215,19 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     }
     if ((size_t)pos < cap) {
         if (fa_hbm.valid) {
-            pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "hbm:v=0x%x/0x%x,nb=0x%x/0x%x(s=0x%x) | chunk:%s | mapload:%s%s\n",
-                            fa_hbm.vec_begin_off, fa_hbm.vec_end_off,
-                            fa_hbm.net_buf_begin_off, fa_hbm.net_buf_end_off,
-                            fa_hbm.buf_stride, fa_chunk.valid ? "on" : "off",
-                            fa_map_load.valid ? "on" : "off",
-                            fa_tick.valid ? " | tick:ok" : "");
+            snprintf(buf + pos, cap - (size_t)pos,
+                     "hbm:v=0x%x/0x%x,nb=0x%x/0x%x(s=0x%x) | chunk:%s | mapload:%s%s\n",
+                     fa_hbm.vec_begin_off, fa_hbm.vec_end_off,
+                     fa_hbm.net_buf_begin_off, fa_hbm.net_buf_end_off,
+                     fa_hbm.buf_stride, fa_chunk.valid ? "on" : "off",
+                     fa_map_load.valid ? "on" : "off",
+                     fa_tick.valid ? " | tick:ok" : "");
         } else {
-            pos += snprintf(buf + pos, cap - (size_t)pos,
-                            "hbm:off | chunk:%s | mapload:%s%s\n",
-                            fa_chunk.valid ? "on" : "off",
-                            fa_map_load.valid ? "on" : "off",
-                            fa_tick.valid ? " | tick:ok" : "");
+            snprintf(buf + pos, cap - (size_t)pos,
+                     "hbm:off | chunk:%s | mapload:%s%s\n",
+                     fa_chunk.valid ? "on" : "off",
+                     fa_map_load.valid ? "on" : "off",
+                     fa_tick.valid ? " | tick:ok" : "");
         }
     }
 }
