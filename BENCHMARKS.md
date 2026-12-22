@@ -32,6 +32,52 @@ The largest increases came from the `TransportBelt` and `Inserter` loader arenas
 
 ---
 
+## Scout child prefetch pipeline and lead preservation (2026-12-22)
+
+Each configuration ran twice per save and CPU in fresh Factorio processes, with 1,000 ticks per run and `--benchmark-verbose entityUpdate`. The four unmodded saves used Factorio 2.1.28 and `FA_CB_OPT=2`. The two Space Exploration saves used Factorio 1.1.110. Both phases used the host's existing `pgsp_v2_all_<save>.bin` with `FA_STATS=1 FA_HUGE_TEXT=2 FA_SCOUT=1 FA_SCOUT_AUTO=1`.
+
+### Interleaved pipeline comparison
+
+The native allocator build at `d54ded3` compared mode 0 (existing Scout), mode 1 (delay child reads by eight entities), and mode 2 (also reduce hints to selected body lines and first-hop children). The mode order rotated by save and reversed for the second repeat. Each cell reports the two whole-tick means in ms/tick, in repeat order. UPS change equals `100 × (mean mode 0 / mean candidate − 1)`.
+
+| CPU | Save | Mode 0 | Mode 1 | Mode 2 | Mode 1 UPS | Mode 2 UPS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ryzen 5 5500 | `ammo` | 9.197 / 9.206 | 9.171 / 9.192 | 9.256 / 9.330 | +0.22% | −0.98% |
+| Ryzen 5 5500 | `clux` | 14.970 / 14.947 | 14.996 / 15.015 | 15.327 / 15.370 | −0.31% | −2.54% |
+| Ryzen 5 5500 | `abucnasty` | 10.484 / 10.475 | 10.448 / 10.451 | 10.508 / 10.493 | +0.29% | −0.20% |
+| Ryzen 5 5500 | `prom` | 23.020 / 22.855 | 22.811 / 23.183 | 23.343 / 23.310 | −0.26% | −1.67% |
+| Ryzen 5 5500 | `fse` | 7.288 / 7.231 | 7.293 / 7.353 | 7.155 / 7.328 | −0.87% | +0.25% |
+| Ryzen 5 5500 | `fse_latest` | 9.465 / 9.405 | 9.438 / 9.527 | 9.497 / 9.488 | −0.50% | −0.61% |
+| i7-12700KF | `ammo` | 6.153 / 6.140 | 6.141 / 6.147 | 6.142 / 6.154 | +0.04% | −0.02% |
+| i7-12700KF | `clux` | 10.196 / 10.171 | 10.228 / 10.218 | 10.186 / 10.182 | −0.39% | ≈0% |
+| i7-12700KF | `abucnasty` | 7.158 / 7.167 | 7.152 / 7.164 | 7.144 / 7.294 | +0.06% | −0.78% |
+| i7-12700KF | `prom` | 15.717 / 15.703 | 15.756 / 15.766 | 15.809 / 15.748 | −0.32% | −0.43% |
+| i7-12700KF | `fse` | 4.060 / 4.061 | 4.068 / 4.077 | 4.096 / 4.079 | −0.29% | −0.66% |
+| i7-12700KF | `fse_latest` | 5.504 / 5.529 | 5.523 / 5.521 | 5.512 / 5.497 | −0.10% | +0.22% |
+
+Keep `FA_SCOUT_PIPE=0` as the default. Mode 1 had mixed results on both hosts, and the largest mode 2 losses were on Ryzen. Sparse hints raised mean `entityUpdate` from 9.219 to 9.566 ms on `clux` and from 14.102 to 14.464 ms on `prom`. Intel selected `off` in 23 of 36 runs, including all repeats on `ammo`, `fse`, and `fse_latest`. Those runs exercised the chosen pipeline during tuning, then paused it for the rest of the measurement.
+
+The reported lead disagreed with the winning active arm in 16 Ryzen and two Intel runs. All 18 had repinned. For example, both Ryzen `ammo` baselines ended at 1,024 KiB under a reported L3/8 arm, which calls for 2,048 KiB on that CPU. These timings describe the tested settings with automatic tuning and the repin bug present.
+
+### Follow-up on the lead fix
+
+The later native build at `578f828` ran mode 0 only. These repeats were collected after the interleaved comparison and provide a correctness check for repinning. The UPS columns compare with the earlier mode 0 means and include changes in run conditions and tuner choices. For example, the two Ryzen `fse` repeats picked different arms and differed by 0.320 ms/tick.
+
+| Save | Ryzen ms/tick | Ryzen final arm and lead | Ryzen UPS | Intel ms/tick | Intel final arm and lead | Intel UPS |
+| --- | ---: | --- | ---: | ---: | --- | ---: |
+| `ammo` | 9.186 / 9.178 | L3/8 (2,048 KiB) both | +0.21% | 6.161 / 6.135 | off both | −0.02% |
+| `clux` | 15.051 / 15.119 | L3/16 (1,024 KiB) both | −0.84% | 10.201 / 10.219 | L3/16 (1,600 KiB) both | −0.26% |
+| `abucnasty` | 10.440 / 10.399 | L3/32 (512 KiB) both | +0.58% | 7.164 / 7.148 | off both | +0.09% |
+| `prom` | 22.848 / 23.014 | L3/16 (1,024 KiB) both | +0.03% | 15.763 / 15.755 | L3/16 (1,600 KiB) both | −0.31% |
+| `fse` | 7.308 / 6.988 | L3/8 (2,048 KiB) / off | +1.56% | 4.061 / 4.076 | off both | −0.20% |
+| `fse_latest` | 9.404 / 9.456 | L3/8 (2,048 KiB) / off | +0.05% | 5.499 / 5.501 | off both | +0.30% |
+
+All 14 active-arm follow-up runs ended with the expected lead. Thirteen of those runs repinned. Both hosts completed all 48 runs with 1,000 recorded ticks and full PGSP replay in each run. Free 1 GiB HugeTLB pages returned to 10 on Ryzen and 18 on Intel after every run. Checksums matched by save across both phases and hosts. In table order they were `946855692`, `3977785850`, `1434922569`, `2076321789`, `1055561346`, and `3739303435`. Intel's Scout tests passed in modes 0–2 on both snapshots under GCC and GCC UBSan. On each snapshot, the static C++ test passed with glibc, the test allocator, and the release allocator. The test allocator skipped the arena check when it encountered an `operator new` epilogue it could not unwrap.
+
+Prioritize a fixed-policy Scout comparison on the lead-fixed build. Compare automatic mode 0 with Scout disabled and mode 0 at a fixed lead. Use L3/16 for `clux` and `prom`, where both hosts chose it in every follow-up and `entityUpdate` accounted for about 62% of each tick. The Intel off-arm saves and the split Ryzen Space Exploration repeats give the same comparison a check on tuner overhead and inconsistent choices. Interleave two fresh 1,000-tick repeats per save and configuration, and score whole-tick UPS alongside `entityUpdate`.
+
+---
+
 ## Wave 2 Final Dual-Server Validation (`3×2000`, Shuffled, 100% Checksum Match)
 
 All 6 saves were benchmarked on **two distinct CPU architectures** with `libfactorio_alloc.so` built at `95bf0d7` (`FA_PGSP_REPLAY=pgsp_v2_all_<save>.bin FA_SCOUT=1 FA_SCOUT_AUTO=1 FA_HUGE_TEXT=2`, plus `FA_CB_OPT=2` on `2.1.28`), zero HugeTLB leaks, and 100% identical simulation checksums:
