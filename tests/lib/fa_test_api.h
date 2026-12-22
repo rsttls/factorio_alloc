@@ -134,6 +134,7 @@ FA_TEST_HOOK int    fa_test_calibrate_list_uniform(const void *head, const void 
                                                    int *out_uniform, uint16_t *out_node_off,
                                                    uint16_t *out_body, uint8_t *out_nch);
 FA_TEST_HOOK int    fa_test_bm_retire_safety(void);
+FA_TEST_HOOK int    fa_test_page_live_bm_and_prefetch(void);
 FA_TEST_HOOK int    fa_test_cb_vt_collision_stress(void);
 FA_TEST_HOOK int    fa_test_cb_lookup_null_vt(void);
 FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,

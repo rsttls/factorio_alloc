@@ -794,6 +794,7 @@ int main(void) {
     test_en_cat_and_hbm_decoders();
     test_safety_rb_and_calibrator();
     CHECK(fa_test_bm_retire_safety() == 0, "pm->bm retirement preserves stale reader bm[-1]");
+    CHECK(fa_test_page_live_bm_and_prefetch() == 0, "page_live_bm cross-word and fa_safe_prefetch bounds");
 
     heap_check("end");
     return test_finish("decoder_patch");

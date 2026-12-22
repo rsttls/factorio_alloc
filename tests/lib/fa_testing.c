@@ -1314,6 +1314,83 @@ int fa_test_scout_dual_ring(void *head, void *sent, unsigned long long *out_ents
     return ok;
 }
 
+FA_TEST_HOOK int fa_test_page_live_bm_and_prefetch(void) {
+    ensure_init();
+    int errs = 0;
+    uintptr_t pbase = (uintptr_t)pool_base;
+    size_t hw = pgsp_hw_bytes();
+    if (hw < 64ULL * PAGE_SIZE) hw = 64ULL * PAGE_SIZE;
+
+    // 1. fa_safe_prefetch() boundary checks
+    if (fa_safe_prefetch(NULL, 64U, pbase, hw) != 0) errs++;
+    if (fa_safe_prefetch((const void *)pbase, 0U, pbase, hw) != 0) errs++;
+    if (fa_safe_prefetch((const void *)(pbase - 8U), 8U, pbase, hw) != 0) errs++;
+    if (fa_safe_prefetch((const void *)pbase, 64U, pbase, hw) != 1) errs++;
+    if (fa_safe_prefetch((const void *)(pbase + hw - 16U), 16U, pbase, hw) != 1) errs++;
+    if (fa_safe_prefetch((const void *)(pbase + hw - 16U), 17U, pbase, hw) != 0) errs++;
+    if (fa_safe_prefetch((const void *)(pbase + 64U), SIZE_MAX, pbase, hw) != 0) errs++;
+
+    // 2. page_live_bm cross-word 64-page boundary and fa_safe_mem lockstep
+    size_t big_sz = 70ULL * PAGE_SIZE;
+    void *big = malloc(big_sz);
+    if (!big || !ptr_in_pool(big, pbase, pool_size)) {
+        free(big);
+        return -1;
+    }
+    uintptr_t big_off = (uintptr_t)big - pbase;
+    uint32_t bp0 = (uint32_t)(big_off >> PAGE_SHIFT);
+    size_t cur_hw = pgsp_hw_bytes();
+    for (uint32_t i = 0; i < 70U; i++) {
+        uint32_t pg = bp0 + i;
+        if (((__atomic_load_n(&page_live_bm[pg >> 6], __ATOMIC_ACQUIRE) >> (pg & 63U)) & 1ULL) != 1ULL) {
+            errs++;
+        }
+    }
+    if (fa_safe_mem(big, big_sz, pbase, cur_hw) != 1) errs++;
+
+    uintptr_t big_addr = (uintptr_t)big;
+    free(big);
+    for (uint32_t i = 0; i < 70U; i++) {
+        uint32_t pg = bp0 + i;
+        if (((__atomic_load_n(&page_live_bm[pg >> 6], __ATOMIC_ACQUIRE) >> (pg & 63U)) & 1ULL) != 0ULL) {
+            errs++;
+        }
+    }
+    if (fa_safe_mem((const void *)big_addr, 64U, pbase, cur_hw) != 0) errs++;
+
+    // 3. Small slab allocation + live->free cross-page boundary returns 0
+    void *sm = malloc(128U);
+    void *gap_a = malloc(PAGE_SIZE);
+    void *gap_b = malloc(PAGE_SIZE);
+    if (!sm || !gap_a || !gap_b || !ptr_in_pool(sm, pbase, pool_size)) {
+        free(sm); free(gap_a); free(gap_b);
+        return -2;
+    }
+    cur_hw = pgsp_hw_bytes();
+    uint32_t sm_pg = (uint32_t)(((uintptr_t)sm - pbase) >> PAGE_SHIFT);
+    if (((__atomic_load_n(&page_live_bm[sm_pg >> 6], __ATOMIC_ACQUIRE) >> (sm_pg & 63U)) & 1ULL) != 1ULL) {
+        errs++;
+    }
+    if (fa_safe_mem(sm, 128U, pbase, cur_hw) != 1) errs++;
+
+    // Free gap_b and check spanning from an adjacent live page into a free page if possible
+    int ga_in = ptr_in_pool(gap_a, pbase, pool_size);
+    int gb_in = ptr_in_pool(gap_b, pbase, pool_size);
+    uint32_t ga_pg = (uint32_t)(((uintptr_t)gap_a - pbase) >> PAGE_SHIFT);
+    uint32_t gb_pg = (uint32_t)(((uintptr_t)gap_b - pbase) >> PAGE_SHIFT);
+    free(gap_b);
+    if (ga_in && gb_in && gb_pg == ga_pg + 1U) {
+        if (fa_safe_mem(gap_a, PAGE_SIZE + 64U, pbase, cur_hw) != 0) errs++;
+    } else if (sm_pg + 1U < pool_total_pages && page_metas[sm_pg + 1U].kind == KIND_FREE) {
+        const void *pstart = (const void *)(pbase + ((size_t)sm_pg << PAGE_SHIFT) + PAGE_SIZE - 16U);
+        if (fa_safe_mem(pstart, 32U, pbase, cur_hw) != 0) errs++;
+    }
+
+    free(gap_a);
+    free(sm);
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}
+
 #include "fa_test_sym.c"
 #include "fa_test_factorio.c"
 #include "fa_test_cb_tl.c"
