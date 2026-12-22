@@ -2144,7 +2144,22 @@ static void pgsp_replay_finish(Arena *a, uint16_t aid) {
     __atomic_fetch_add(&pgsp_replay_done, 1U, __ATOMIC_RELAXED);
 }
 
-static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
+// V2 identifies the original class, not the individual request sizes. Use
+// the promoting request as a hint only. Mixed sites can still spill later.
+static uint32_t pgsp_replay_stride(const PgspArenaEntry *ent, uint32_t request) {
+    uint32_t orig = ent->slot_size;
+    uint32_t q = (uint32_t)cfg_pgsp_tight;
+    if (!q || !request || request >= orig || orig < 256U ||
+        (uint64_t)orig * ent->total_ord < (16ULL << 20) ||
+        (uint64_t)orig * ent->ranked_cnt < (1ULL << 20) ||
+        ent->ranked_cnt > ent->total_ord) return orig;
+    uint32_t stride = (request + q - 1U) & ~(q - 1U);
+    // Keep power-of-two objects from repeatedly hitting the same sets.
+    if ((stride & (stride - 1U)) == 0U) stride += q;
+    return stride < orig ? stride : orig;
+}
+
+static void pgsp_setup_replay_sized(uint16_t aid, uint64_t sym_start, uint32_t request) {
     if (!pgsp_entries || sym_start == 0) return;
     Arena *a = &arenas[aid];
     const PgspArenaEntry *ent = pgsp_find_entry(sym_start, a->slot_size);
@@ -2153,20 +2168,21 @@ static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
         ent->data_off > pgsp_file_size) return;
     if ((size_t)ent->total_ord > (pgsp_file_size - (size_t)ent->data_off) / sizeof(uint32_t)) return;
 
+    uint32_t stride = pgsp_replay_stride(ent, request);
     const uint32_t spages = 32U;
     size_t slab_bytes = (size_t)spages << PAGE_SHIFT;
     int want_ckb = (!a->no_color && cfg_color_kb > 0 && spages >= 8U);
     if (want_ckb && cfg_even_color) {
-        uint32_t s = a->slot_size;
+        uint32_t s = stride;
         int is_odd64 = (s >= 192U) && ((s & 63U) == 0) && (((s >> 6) & 1U) == 1U);
         if (is_odd64) want_ckb = 0;
     }
     size_t min_slack = want_ckb ? ((size_t)cfg_color_kb << 10) : 0ULL;
     size_t max_slack = (slab_bytes >> 4) & ~63ULL;
     if (min_slack > max_slack) min_slack = max_slack;
-    uint32_t nslots = (uint32_t)((slab_bytes - min_slack) / a->slot_size);
+    uint32_t nslots = (uint32_t)((slab_bytes - min_slack) / stride);
     if (nslots == 0U) return;
-    size_t tail_slack = slab_bytes - (size_t)nslots * a->slot_size;
+    size_t tail_slack = slab_bytes - (size_t)nslots * stride;
 
     uint64_t nslabs64 = ((uint64_t)ent->total_ord + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
     if (nslabs64 == 0ULL || nslabs64 > 2048ULL) return;
@@ -2220,8 +2236,17 @@ static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
     uint64_t hot_slabs64 = ((uint64_t)ent->ranked_cnt + (uint64_t)nslots - 1ULL) / (uint64_t)nslots;
     rs->hot_slabs      = (hot_slabs64 > (uint64_t)nslabs) ? nslabs : (uint32_t)hot_slabs64;
     rs->tail_slack     = (uint32_t)tail_slack;
+    if (stride != a->slot_size) {
+        arena_set_stride(a, stride);
+        pgsp_tight_expected[aid] = ent->total_ord;
+    }
     a->slabs_minted    = 5U;
     arena_pgsp[aid]    = rs;
     __atomic_store_n(&arena_pgsp_active[aid], 1U, __ATOMIC_RELEASE);
     __atomic_fetch_add(&pgsp_replay_matched, 1U, __ATOMIC_RELAXED);
+}
+
+static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
+    // Auto-PGSP can attach to already published arenas. Never resize them.
+    pgsp_setup_replay_sized(aid, sym_start, 0U);
 }

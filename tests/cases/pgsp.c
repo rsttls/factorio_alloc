@@ -138,6 +138,7 @@ int main(int argc, char **argv) {
     }
 
     CHECK(fa_test_pgsp_setup_bad_entries() == 0, "pgsp_setup_replay_arena rejects 7 malformed entries");
+    CHECK(fa_test_pgsp_tight() == 0, "tight replay preserves ordinals, alignment and mixed-size safety");
     CHECK(fa_test_pgsp_sampling() == 0, "fixed and rotating tick windows, phases and sample IDs");
     CHECK(fa_test_pgsp_hardening() == 0, "pgsp sid wraparound and stderr snprintf clamp");
     CHECK(fa_test_pgsp_chunk_morton() == 0, "pgsp chunk morton 2D packing, 1-ring, bijection");

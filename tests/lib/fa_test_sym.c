@@ -162,7 +162,7 @@ static void ss_mock_eol_2arg(void *arr, void *iter) {
 static uint16_t ss_promote_at(int bclass, uintptr_t caller, int n) {
     uint16_t aid = 0;
     for (int i = 0; i < n; i++) {
-        aid = lookup_or_promote_arena(bclass, caller);
+        aid = lookup_or_promote_arena(bclass, caller, 0U);
     }
     return aid;
 }

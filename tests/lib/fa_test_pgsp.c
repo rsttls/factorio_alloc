@@ -76,6 +76,80 @@ int fa_test_pgsp_header_sizes(size_t *out_hdr_sz, size_t *out_ent_sz,
     return 0;
 }
 
+int fa_test_pgsp_tight(void) {
+    ensure_init();
+    enum { N = 32768 };
+    uint16_t aid = pgsp_test_make_arena(576, 0x882000ULL);
+    if (aid == 0xFFFFU) return -1;
+    uint32_t orig = arenas[aid].slot_size;
+    PgspArenaEntry ent = { arena_sym_start[aid], orig, N, N, N, sizeof(PgspFileHeader) };
+    size_t bytes = ent.data_off + N * sizeof(uint32_t);
+    uint8_t *buf = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) return -1;
+    uint32_t *slots = (uint32_t *)(buf + ent.data_off);
+    for (uint32_t i = 0; i < N; i++) slots[i] = i;
+    int saved = cfg_pgsp_tight, errs = 0;
+    const uint8_t *base = pgsp_file_base;
+    size_t sz = pgsp_file_size;
+    const PgspArenaEntry *entries = pgsp_entries;
+    uint32_t count = pgsp_num_entries;
+    pgsp_entries = &ent;
+    pgsp_num_entries = 1;
+    pgsp_file_base = buf;
+    pgsp_file_size = bytes;
+    cfg_pgsp_tight = 0;
+    if (pgsp_replay_stride(&ent, 512) != orig) errs++;
+    cfg_pgsp_tight = 32;
+    if (pgsp_replay_stride(&ent, 512) != 544 || pgsp_replay_stride(&ent, 0) != orig) errs++;
+    ent.ranked_cnt = 64;
+    if (pgsp_replay_stride(&ent, 512) != orig) errs++;
+    ent.ranked_cnt = N;
+    cfg_pgsp_tight = 16;
+    slots[1] = 0;
+    pgsp_setup_replay_sized(aid, ent.sym_start, 512);
+    if (arena_pgsp_active[aid] || arenas[aid].slot_size != orig) errs++;
+    slots[1] = 1;
+    pgsp_setup_replay_sized(aid, ent.sym_start, 512);
+    if (!arena_pgsp_active[aid] || arenas[aid].slot_size != 528) {
+        errs++;
+    } else {
+        uint8_t *p = arena_alloc(aid, 512, 0);
+        void *big = arena_alloc(aid, 576, 1);
+        void *aligned = arena_alloc_aligned(aid, 512, 0, 64);
+        uint8_t *q = arena_alloc(aid, 520, 0);
+        if (!p || !q || query_usable_size(p) != 528 || q != p + 3 * 528 ||
+            query_usable_size(big) < 576 || !aligned || ((uintptr_t)aligned & 63U)) errs++;
+        if (p) memset(p, 0xAB, 528);
+        if (big && ((uint8_t *)big)[575]) errs++;
+        for (int i = 4; i < N; i++) {
+            void *v = arena_alloc(aid, 528, 0);
+            if (!v || query_usable_size(v) != 528) errs++;
+            dispatch_free(v);
+        }
+        if (arena_pgsp_active[aid] || pgsp_tight_placed[aid] != N - 2 ||
+            pgsp_tight_skipped[aid] != 2) errs++;
+        void *late = arena_alloc(aid, 560, 0);
+        if (query_usable_size(late) < 560) errs++;
+        dispatch_free(late);
+        dispatch_free(big);
+        dispatch_free(aligned);
+        dispatch_free(q);
+        if (p) {
+            void *grown = realloc_impl(p, 576, 0);
+            if (!grown || ((uint8_t *)grown)[527] != 0xAB) errs++;
+            dispatch_free(grown ? grown : p);
+        }
+    }
+    if (arena_pgsp_active[aid]) pgsp_replay_finish(&arenas[aid], aid);
+    cfg_pgsp_tight = saved;
+    pgsp_entries = entries;
+    pgsp_num_entries = count;
+    pgsp_file_base = base;
+    pgsp_file_size = sz;
+    munmap(buf, bytes);
+    return errs;
+}
+
 int fa_test_pgsp_setup_bad_entries(void) {
     ensure_init();
     uint16_t aid = pgsp_test_make_arena(64, 0x881000ULL);

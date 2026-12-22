@@ -447,6 +447,7 @@ static int             cfg_pgsp_ext       = 0;     // 0=EOL+CBM+TLM only, 1=+ENM
 static int             cfg_pgsp_chunk     = 0;     // 0=off, 1=2D spatial Morton Chunk packing
 static int             cfg_pgsp_cold_tier = 0;
 static int             cfg_pgsp_hot_slice = 0;     // 1=3-zone hot-first HugeTLB packing on replay
+static int             cfg_pgsp_tight     = 0;     // manual replay, 16 or 32 byte stride quantum
 static uint32_t        pgsp_zone1_start_page = 0;
 static uint32_t        pgsp_zone2_start_page = 0;
 static int             cfg_pgsp_hops      = 0;     // 0=legacy Round 3 offsets, 1..6=generic BFS N-hop scanner
@@ -493,6 +494,9 @@ static PgspReplay           *arena_pgsp[MAX_ARENAS];
 static uint8_t               arena_pgsp_active[MAX_ARENAS];
 static uint32_t              pgsp_replay_matched;
 static uint32_t              pgsp_replay_done;
+static uint32_t              pgsp_tight_expected[MAX_ARENAS];
+static uint32_t              pgsp_tight_placed[MAX_ARENAS];
+static uint32_t              pgsp_tight_skipped[MAX_ARENAS];
 
 // Shared trampoline page for auto-decoded detours
 static uint8_t        *fa_tramp_page;

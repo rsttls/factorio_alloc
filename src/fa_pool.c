@@ -328,12 +328,18 @@ static inline void arena_heap_remove(Arena *a, uint32_t pidx) {
     page_metas[last].heap_pos = i;
 }
 
+// Only before publishing a new arena. All live slabs share this stride.
+static void arena_set_stride(Arena *a, uint32_t slot_size) {
+    a->slot_size      = slot_size;
+    a->magic_mul      = ((1ULL << 40) + slot_size - 1ULL) / slot_size;
+    a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
+}
+
 static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
                        uintptr_t pc, uint8_t is_nursery) {
     Arena *a = &arenas[aid];
     a->lock           = 0;
-    a->slot_size      = slot_size;
-    a->magic_mul      = ((1ULL << 40) + slot_size - 1ULL) / slot_size;
+    arena_set_stride(a, slot_size);
     a->avail_heap     = NULL;
     a->avail_len      = 0;
     a->avail_cap      = 0;
@@ -345,7 +351,6 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->cur_slot       = 0;
     a->caller_pc      = pc;
     a->base_class     = bclass;
-    a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
     a->is_nursery     = is_nursery;
     a->no_color       = 0;
     arena_cat[aid]        = CAT_NONE;

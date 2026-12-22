@@ -100,6 +100,8 @@ static void ensure_init(void) {
             if (pp && pp[0] && !cfg_pgsp_record) {
                 snprintf(cfg_pgsp_replay_buf, sizeof(cfg_pgsp_replay_buf), "%s", pp);
                 cfg_pgsp_replay = cfg_pgsp_replay_buf;
+                int tight = env_flag("FA_PGSP_TIGHT", 0);
+                if (tight == 16 || tight == 32) cfg_pgsp_tight = tight;
             }
             if (cfg_pgsp_auto > 0 && !cfg_pgsp_record && !cfg_pgsp_replay) {
                 const char *ad = getenv("FA_PGSP_AUTO_DIR");
@@ -567,6 +569,18 @@ static void on_exit_stats(void) {
             pgsp_num_entries,
             __atomic_load_n(&pgsp_replay_done, __ATOMIC_RELAXED));
         fa_write_stderr_sn(pbuf, sizeof(pbuf), pn);
+        if (cfg_pgsp_tight) {
+            uint16_t count = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+            for (uint16_t i = 0; i < count; ++i) {
+                if (!pgsp_tight_expected[i]) continue;
+                pn = snprintf(pbuf, sizeof(pbuf),
+                    "[FA PGSP TIGHT] sym=0x%llx stride=%u->%u placed=%u/%u skipped=%u\n",
+                    (unsigned long long)arena_sym_start[i], class_slots[arenas[i].base_class],
+                    arenas[i].slot_size, __atomic_load_n(&pgsp_tight_placed[i], __ATOMIC_RELAXED),
+                    pgsp_tight_expected[i], __atomic_load_n(&pgsp_tight_skipped[i], __ATOMIC_RELAXED));
+                fa_write_stderr_sn(pbuf, sizeof(pbuf), pn);
+            }
+        }
     }
     char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
@@ -693,7 +707,7 @@ static void on_exit_stats(void) {
     }
 }
 
-static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
+static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller, uint32_t request) {
     if (cfg_promote <= 0 || !pc_table) return nursery_arena[bclass];
 
     int use_sym = (cfg_sym && sym_count > 0);
@@ -800,7 +814,7 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
                         } else if (fkey != 0) {
                             func_arena_insert(fkey, aid);
                             if (pgsp_entries) {
-                                pgsp_setup_replay_arena(aid, se->start);
+                                pgsp_setup_replay_sized(aid, se->start, request);
                             }
                         }
                     }
@@ -852,6 +866,29 @@ static uint16_t get_or_init_aligned_arena(uint32_t ai) {
 }
 
 static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t align) {
+    // Check before WTLS too. The PC cache still names the original class
+    // even after replay ends and the packed arena becomes a regular arena.
+    if (__builtin_expect(cfg_pgsp_tight != 0, 0)) {
+        Arena *packed = &arenas[aid];
+        if (req_size > packed->slot_size ||
+            (align > 16 && (packed->slot_size & (align - 1U)))) {
+            if (__atomic_load_n(&arena_pgsp_active[aid], __ATOMIC_ACQUIRE)) {
+                futex_lock(&packed->lock);
+                PgspReplay *rs = arena_pgsp[aid];
+                if (rs) {
+                    // Leave this slot free but consume its ordinal so all
+                    // subsequent requests retain their profiled positions.
+                    uint32_t ts = rs->target_slot[rs->cur_ord++];
+                    rs->slab_pending[ts / rs->slots_per_slab]--;
+                    __atomic_store_n(&pgsp_tight_skipped[aid], pgsp_tight_skipped[aid] + 1U,
+                                     __ATOMIC_RELAXED);
+                    if (rs->cur_ord == rs->total_ord) pgsp_replay_finish(packed, aid);
+                }
+                futex_unlock(&packed->lock);
+            }
+            aid = nursery_arena[packed->base_class];
+        }
+    }
     if (__builtin_expect(cfg_wtls && !tls_is_main &&
                          !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) &&
                          !__atomic_load_n(&arena_pgsp_active[aid], __ATOMIC_ACQUIRE), 0)) {
@@ -887,6 +924,10 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
             pgsp_replay_finish(a, aid);
         } else {
             rs->cur_ord = ord + 1U;
+            if (cfg_pgsp_tight && pgsp_tight_expected[aid]) {
+                __atomic_store_n(&pgsp_tight_placed[aid], rs->cur_ord - pgsp_tight_skipped[aid],
+                                 __ATOMIC_RELAXED);
+            }
             rs->slab_pending[si]--;
             PageMeta *spm = &page_metas[spidx];
             uint64_t smask = 1ULL << (sl & 63U);
@@ -1104,7 +1145,7 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
     if (__builtin_expect(bclass < 0, 0)) {
         return large_span_alloc(size, 16, zero, caller);
     }
-    uint16_t aid = lookup_or_promote_arena(bclass, caller);
+    uint16_t aid = lookup_or_promote_arena(bclass, caller, (uint32_t)size);
     return arena_alloc(aid, size, zero);
 }
 
@@ -1125,8 +1166,8 @@ static inline void *dispatch_aligned_alloc(size_t align, size_t size, uintptr_t 
         int bclass = pick_base_class(rsz);
         while (bclass >= 0 && (uint32_t)bclass < num_classes) {
             if ((class_slots[bclass] & (align - 1ULL)) == 0) {
-                uint16_t aid = lookup_or_promote_arena(bclass, caller);
-                return arena_alloc(aid, size, 0);
+                uint16_t aid = lookup_or_promote_arena(bclass, caller, 0U);
+                return arena_alloc_aligned(aid, size, 0, align);
             }
             bclass++;
         }

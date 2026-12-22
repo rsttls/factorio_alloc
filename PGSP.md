@@ -98,6 +98,7 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | :--- | :---: | :--- |
 | `FA_PGSP_RECORD` | *(unset)* | Output path for Pass-1 PGSP v2 recording (`.symtab` + auto-decoded offsets across Factorio 1.1, 2.0, 2.1+). |
 | `FA_PGSP_REPLAY` | *(unset)* | Input path for Pass-2 PGSP v2 replay (pure `LD_PRELOAD`, zero binary patching, strictly BuildID-verified). |
+| `FA_PGSP_TIGHT` | `0` | Experimental manual replay. Set to `16` or `32` to round new streaming arenas to that byte quantum. Reuse the same v2 profile for both runs. |
 | `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
 | `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
 | `FA_PGSP_STRIDE` | `10` | Tick interval between PGSP samples. |
@@ -113,6 +114,12 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_HOT_SLICE` | `0` | Opt-in hot-first HugeTLB zone packing on replay (`1`=gap-free 2-zone packing `[0..zone1)` hot + contiguous `[zone1..)` rest; `2`=legacy 3-zone). Kept `0` default after `3×2000` dual-server testing showed mixed results (`-0.08%` to `-0.98%` on several saves). |
 | `FA_PGSP_AUTO` | `0` | Opt-in modular Auto-PGSP layer (`src/fa_auto_pgsp.c`). Hooks `Map::loadData` (never patched when `0`), detects the save stem via `/proc/self/fd` (fallback `/proc/self/cmdline`), replays `<dir>/<stem>_<bid8>.pgsp` on hit or records mid-run (`ticks FA_PGSP_START..FA_PGSP_END`) and writes atomically on miss. Coexists with `FA_SCOUT=1` and `FA_CB_OPT=1`. |
 | `FA_PGSP_AUTO_DIR` | *(auto)* | Storage directory override for `FA_PGSP_AUTO=1` (defaults to `$HOME/.local/factorio_alloc`, falling back to `/tmp/factorio_alloc` if creation fails). |
+
+### Tight packing experiment
+
+Manual replay considers classes of at least 256 B with at least 16 MiB profiled and 1 MiB ranked. The first request that promotes the arena sets the stride. A power-of-two result gets one extra quantum, so a 512 B request can use 528 B or 544 B. The allocator keeps the original class when rounding would save no space or when an explicitly over-aligned request promotes the arena. Auto-PGSP and recording keep their existing layouts.
+
+Larger or incompatible aligned requests use the original nursery and consume their own replay ordinal. With `FA_STATS=1`, compare matched and completed counts and check each `[FA PGSP TIGHT]` line for the stride, actual placements, and skipped ordinals. Missing lines mean no arena qualified. Start with `FA_SCOUT=0 FA_PGSP_HOT_SLICE=0` so Scout pacing and reserved zone sizes do not affect the comparison.
 
 ### Auto-PGSP Mode (`FA_PGSP_AUTO=1`, Opt-In)
 For players who want zero-CLI automatic per-save profiling without manually running Pass 1 / Pass 2:
