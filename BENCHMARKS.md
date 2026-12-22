@@ -1,8 +1,34 @@
 # Benchmarks
 
-All benchmarks were run on the same server (`rsttls@192.168.1.130`: AMD Ryzen 5 5500 Zen 3, 6C/12T, 16 MiB L3, 15 GiB RAM, `6 × 1 GiB` static HugeTLB, Fedora 45 / Linux `7.3.6-3.cachyserver1.fc45.x86_64`) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums across all compared configs.
+Unless a section specifies otherwise, benchmarks ran on the Ryzen 5 5500 server (`rsttls@192.168.1.130`: AMD Ryzen 5 5500 Zen 3, 6C/12T, 16 MiB L3, 15 GiB RAM, `6 × 1 GiB` static HugeTLB, Fedora 45 / Linux `7.3.6-3.cachyserver1.fc45.x86_64`) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums across all compared configs.
 
 See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT` and `FA_CB_OPT`.
+
+---
+
+## Rotating PGSP samples on `ammo` (2026-12-22)
+
+Factorio 2.1.28, `mrx8024-8M-ammo_no_mods.zip`, native allocator build `2bab9ae`. Each host recorded one fixed and one rotating profile over ticks 50–1050 (101 samples each, `FA_PGSP_EXT=1 FA_PGSP_CHUNK=1`). Only `FA_PGSP_ROTATE` changed. Each replay ran in a fresh process for 2,000 ticks with `FA_STATS=1`. The table shows median ms/tick [min–max] across three pairs, with UPS change calculated from the two medians.
+
+| Host | Replay | Fixed | Rotating | UPS change |
+| --- | --- | ---: | ---: | ---: |
+| Ryzen 5 5500 | PGSP only | 9.419 [9.391–9.444] | 9.412 [9.379–9.412] | +0.07% |
+| i7-12700KF | PGSP only | 6.144 [6.143–6.153] | 6.156 [6.153–6.161] | −0.19% |
+| Ryzen 5 5500 | Full | 9.109 [9.097–9.112] | 9.136 [9.084–9.148] | −0.30% |
+| i7-12700KF | Full | 6.070 [6.067–6.080] | 6.066 [6.059–6.071] | +0.07% |
+
+The full configuration adds `FA_HUGE_TEXT=2 FA_SCOUT=1 FA_SCOUT_AUTO=1 FA_CB_OPT=2`. We tested both orders on each CPU. Scout selected L3/8 or L3/16 on Ryzen and switched off on Intel. A symbol lookup overlapped the first two Intel full-configuration pairs, so we excluded and repeated both. Every replay completed all 101 fixed or 103 rotating arenas. Checksums matched across CPUs and configurations (1,200-tick recordings `560222889`, 2,000-tick replays `1939363485`). Free 1 GiB pages returned to 10 on Ryzen and 18 on Intel after each run.
+
+We used [the coverage tool](PGSP.md#checking-sampling-coverage) to compare both profiles against a third recording that sampled every tick from 1051 through 1151. On each CPU, 66 of 104 later arenas matched by allocation site, slot size and ordinal count. They accounted for about 79% of later-active ordinals. The comparison assumes stable allocation order across recordings.
+
+| CPU | Later-active ordinals compared | Cold with fixed sampling | Cold with rotation |
+| --- | ---: | ---: | ---: |
+| Ryzen 5 5500 | 305,299 | 4,357 (1.43%) | 6,277 (2.06%) |
+| i7-12700KF | 305,847 | 4,677 (1.53%) | 6,598 (2.16%) |
+
+The largest increases came from the `TransportBelt` and `Inserter` loader arenas. Rotation missed 1,486 additional belt ordinals on each CPU and 1,082–1,083 additional inserter ordinals. Other arenas offset some of that loss.
+
+**Keep fixed sampling as the default.** Rotation increased the share of later-active ordinals classified cold on this save. The small timing differences changed direction between CPUs and configurations. These runs do not establish a general UPS gain.
 
 ---
 
