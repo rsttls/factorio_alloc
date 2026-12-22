@@ -6,6 +6,33 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Scout hardware waits and keep-alive hints (2026-12-22)
+
+Both servers built commit `59da52e` natively. Each of four configurations ran three shuffled 2,000-tick repetitions on all six saves per server. The values are median whole-tick ms/tick with the minimum and maximum in brackets. All enabled Scout configurations used a fixed lead of 1024 KiB on Ryzen and 1600 KiB on Intel. The two options were tested separately.
+
+All runs used `FA_STATS=1 FA_HUGE_TEXT=2`, the host `pgsp_v2_all_<save>.bin`, one Scout, `FA_SCOUT_AUTO=0 FA_SCOUT_PIPE=0 FA_FB_BUDGET=0` and no manager. The two Space Exploration saves used Factorio 1.1.110 with `FA_CB_OPT=0`, and the other saves used Factorio 2.1.28 with `FA_CB_OPT=2`.
+
+| CPU | Save | Scout off | Scout | Scout + wait | Scout + keep-alive |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ryzen 5 5500 | `ammo` | 9.171 [9.130–9.250] | 9.130 [9.066–9.138] | 9.136 [9.133–9.142] | 9.088 [9.079–9.142] |
+| Ryzen 5 5500 | `clux` | 15.382 [15.352–15.487] | 14.924 [14.917–14.986] | 14.966 [14.940–15.040] | 14.829 [14.825–14.907] |
+| Ryzen 5 5500 | `prom` | 23.590 [23.552–23.617] | 22.887 [22.734–22.895] | 22.832 [22.804–22.898] | 22.757 [22.731–22.952] |
+| Ryzen 5 5500 | `abucnasty` | 10.357 [10.326–10.369] | 10.309 [10.236–10.348] | 10.347 [10.278–10.392] | 10.352 [10.331–10.371] |
+| Ryzen 5 5500 | `fse` | 7.034 [7.023–7.044] | 7.219 [7.211–7.300] | 7.286 [7.280–7.314] | 7.225 [7.216–7.276] |
+| Ryzen 5 5500 | `fse_latest` | 9.570 [9.551–9.609] | 9.558 [9.523–9.699] | 9.557 [9.556–9.649] | 9.582 [9.543–9.729] |
+| i7-12700KF | `ammo` | 6.061 [6.037–6.065] | 6.370 [6.344–6.377] | 6.349 [6.341–6.361] | 6.351 [6.343–6.364] |
+| i7-12700KF | `clux` | 9.962 [9.959–9.972] | 10.122 [10.118–10.165] | 10.126 [10.098–10.139] | 10.153 [10.145–10.176] |
+| i7-12700KF | `prom` | 15.570 [15.569–15.585] | 15.687 [15.669–15.691] | 15.686 [15.671–15.697] | 15.688 [15.664–15.689] |
+| i7-12700KF | `abucnasty` | 7.058 [7.048–7.061] | 7.272 [7.270–7.284] | 7.269 [7.264–7.278] | 7.274 [7.270–7.282] |
+| i7-12700KF | `fse` | 4.001 [3.975–4.005] | 4.265 [4.243–4.286] | 4.276 [4.264–4.287] | 4.255 [4.242–4.284] |
+| i7-12700KF | `fse_latest` | 5.521 [5.515–5.524] | 5.970 [5.947–5.976] | 5.940 [5.877–5.975] | 5.967 [5.960–5.994] |
+
+Against ordinary Scout, Ryzen keep-alive improved the `clux` median by 0.64% UPS and was faster in all three repetitions. Ryzen `ammo` and `prom` medians improved by 0.46% and 0.57%, respectively, but keep-alive won only one of three matched repetitions on each. No other candidate showed a consistent gain across saves. Intel Scout off remained faster than all three enabled configurations on every save. These are short-screen results, not long-run validation.
+
+All 144 runs completed with exactly 2,000 entity-update samples, matching checksums across configurations and hosts, and all profile arenas reported completed. The runner verified 10 free 1 GiB pages on Ryzen and 18 on Intel before and after each run. All wait runs reported nonzero `mwaitx` (Ryzen) or `umwait` (Intel) instruction counts. All keep-alive runs reported active hints. The runner checked Factorio version but did not independently verify binary build IDs or per-symbol replay coverage in this round. Full logs and incremental JSON results are in `~/tmp/falloc-59da52e` on Ryzen and `~/benchmarking/falloc-59da52e` on Intel.
+
+---
+
 ## Packed PGSP arenas and Scout fill-buffer budgets (2026-12-22)
 
 Both servers built commit `dd64fe2` with `-march=native`. Each configuration ran three times for 2,000 ticks on each save and CPU. The order was shuffled with seed 42017 within each save and repetition. Each run used the host's `pgsp_v2_all_<save>.bin` profile, `FA_STATS=1`, Factorio 2.1.28, and `--benchmark-verbose entityUpdate`. The two experiments used separate configurations. The table cells show median whole-tick ms/tick followed by the minimum and maximum.
