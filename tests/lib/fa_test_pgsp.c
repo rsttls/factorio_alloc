@@ -1561,3 +1561,198 @@ int fa_test_auto_pgsp_e2e(void) {
 
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
+
+__attribute__((visibility("default")))
+int fa_test_pgsp_enm11_cat_and_hbm(void) {
+    ensure_init();
+    int errs = 0;
+
+    uint32_t **s_sord = pgsp_slab_ord;
+    FaEnmInfo s_enm = fa_enm;
+    FaHbmInfo s_hbm = fa_hbm;
+    int s_sn = pgsp_snapped;
+    int s_st = cfg_pgsp_start, s_en = cfg_pgsp_end, s_str = cfg_pgsp_stride;
+    int s_hops = cfg_pgsp_hops;
+    uint64_t s_enm_lt = pgsp_enm_last_tick;
+    uint64_t s_hbm_lt = pgsp_hbm_last_tick;
+
+    size_t ot_bytes = (size_t)MAX_PAGES * sizeof(uint32_t *);
+    uint32_t **ord_tab = (uint32_t **)mmap(NULL, ot_bytes, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (ord_tab == MAP_FAILED) return -1;
+    PgspOrdHdr *hdrs[16];
+    int nhdrs = 0;
+
+    pgsp_slab_ord = ord_tab;
+    pgsp_snapped = 1;
+    cfg_pgsp_start = 0;
+    cfg_pgsp_end = 100;
+    cfg_pgsp_stride = 1;
+    cfg_pgsp_hops = 0;
+    pgsp_enm_last_tick = 0ULL;
+    pgsp_hbm_last_tick = 0ULL;
+
+    // 1. v1.1 ENM category vector walk (mode=2, has_cat_loop=1)
+    uint16_t a_sub = pgsp_test_make_arena(256, 0x910000ULL);
+    uint16_t a_es  = pgsp_test_make_arena(128, 0x911000ULL);
+    uint16_t a_buf = pgsp_test_make_arena(128, 0x912000ULL);
+    uint8_t *sub = (uint8_t *)arena_alloc(a_sub, 256, 1);
+    uint8_t *cat_arr = (uint8_t *)arena_alloc(a_buf, 128, 1);
+    void **es_vec0 = (void **)arena_alloc(a_buf, 128, 1);
+    void **es_vec1 = (void **)arena_alloc(a_buf, 128, 1);
+    uint8_t *es0 = (uint8_t *)arena_alloc(a_es, 128, 1);
+    uint8_t *es1 = (uint8_t *)arena_alloc(a_es, 128, 1);
+    uint8_t *es2 = (uint8_t *)arena_alloc(a_es, 128, 1);
+    uint8_t *net = (uint8_t *)arena_alloc(a_buf, 128, 1);
+    uint8_t *enm = (uint8_t *)calloc(1, 256);
+
+    if (sub && cat_arr && es_vec0 && es_vec1 && es0 && es1 && es2 && net && enm) {
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, sub, 0);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, es0, 0);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, es1, 1);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, es2, 2);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, es_vec0, 0);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, es_vec1, 1);
+
+        pgsp_rec_snap_ord[a_sub] = 16U;
+        pgsp_rec_snap_ord[a_es]  = 16U;
+        pgsp_rec_snap_ord[a_buf] = 16U;
+
+        // Category 0: es0, corrupt ptr, es1
+        es_vec0[0] = es0;
+        es_vec0[1] = (void *)(uintptr_t)0xdeadbeef0000ULL;
+        es_vec0[2] = es1;
+        // Category 1: es2
+        es_vec1[0] = es2;
+
+        *(void **)(cat_arr + 0x10) = es_vec0;
+        *(void **)(cat_arr + 0x18) = es_vec0 + 3;
+        *(void **)(cat_arr + 0x40 + 0x10) = es_vec1;
+        *(void **)(cat_arr + 0x40 + 0x18) = es_vec1 + 1;
+
+        // Circular lists: enm+0x10 -> net -> enm+0x10, net+0x20 -> sub -> net+0x20
+        *(void **)(enm + 0x10) = net;
+        *(void **)(net + 0x00) = enm + 0x10;
+        *(void **)(net + 0x20) = sub;
+        *(void **)(sub + 0x00) = net + 0x20;
+        *(void **)(sub + 0xc8) = cat_arr;
+        *(void **)(sub + 0xd0) = cat_arr + 0x80;
+        *(void **)(sub + 0x40) = sub + 0x30; // empty Rb_tree
+
+        memset(&fa_enm, 0, sizeof(fa_enm));
+        fa_enm.valid = 1;
+        fa_enm.mode = 2;
+        fa_enm.net_list_off = 0x10;
+        fa_enm.sub_list_off = 0x20;
+        fa_enm.vec_begin_off = 0x10;
+        fa_enm.vec_end_off = 0x18;
+        fa_enm.has_cat_loop = 1;
+        fa_enm.cat_begin_off = 0xc8;
+        fa_enm.cat_end_off = 0xd0;
+        fa_enm.cat_stride = 0x40;
+        fa_enm.src_begin_off = 0x10;
+        fa_enm.src_end_off = 0x18;
+        fa_enm.tree_hdr_off = 0x30;
+        fa_enm.tree_left_off = 0x40;
+
+        pgsp_record_enm_common(enm, 10U);
+        if (!pgsp_rank_map[a_es] ||
+            pgsp_rank_map[a_es][0] == 0xFFFFFFFFU ||
+            pgsp_rank_map[a_es][1] == 0xFFFFFFFFU ||
+            pgsp_rank_map[a_es][2] == 0xFFFFFFFFU) {
+            errs++;
+        }
+        if (!pgsp_rank_map[a_buf] ||
+            pgsp_rank_map[a_buf][0] == 0xFFFFFFFFU ||
+            pgsp_rank_map[a_buf][1] == 0xFFFFFFFFU) {
+            errs++;
+        }
+        pgsp_test_cleanup_arena_rec(a_sub, 16U);
+        pgsp_test_cleanup_arena_rec(a_es,  16U);
+        pgsp_test_cleanup_arena_rec(a_buf, 16U);
+    } else {
+        errs++;
+    }
+
+    // 2. HeatBufferManager walk (pgsp_record_hbm_common) with corrupt pointer
+    uint16_t a_hn   = pgsp_test_make_arena(128, 0x913000ULL);
+    uint16_t a_hbuf = pgsp_test_make_arena(128, 0x914000ULL);
+    uint8_t *hn0 = (uint8_t *)arena_alloc(a_hn, 128, 1);
+    uint8_t *hn1 = (uint8_t *)arena_alloc(a_hn, 128, 1);
+    uint8_t *hb0 = (uint8_t *)arena_alloc(a_hbuf, 128, 1);
+    uint8_t *hb1 = (uint8_t *)arena_alloc(a_hbuf, 128, 1);
+    void **hvec = (void **)arena_alloc(a_hbuf, 128, 1);
+    uint8_t *hbm = (uint8_t *)calloc(1, 256);
+
+    if (hn0 && hn1 && hb0 && hb1 && hvec && hbm) {
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, hn0, 0);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, hn1, 1);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, hb0, 0);
+        pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 16, hb1, 1);
+        pgsp_rec_snap_ord[a_hn]   = 16U;
+        pgsp_rec_snap_ord[a_hbuf] = 16U;
+
+        *(void **)(hn0 + 0x20) = hb0;
+        *(void **)(hn0 + 0x28) = hb0 + 64;
+        *(void **)(hn1 + 0x20) = hb1;
+        *(void **)(hn1 + 0x28) = hb1 + 64;
+        hvec[0] = hn0;
+        hvec[1] = (void *)(uintptr_t)0xbadc0de0000ULL;
+        hvec[2] = hn1;
+        *(void **)(hbm + 0x50) = hvec;
+        *(void **)(hbm + 0x58) = hvec + 3;
+
+        memset(&fa_hbm, 0, sizeof(fa_hbm));
+        fa_hbm.valid = 1;
+        fa_hbm.vec_begin_off = 0x50;
+        fa_hbm.vec_end_off = 0x58;
+        fa_hbm.net_buf_begin_off = 0x20;
+        fa_hbm.net_buf_end_off = 0x28;
+
+        pgsp_record_hbm_common(hbm, 12U);
+        if (!pgsp_rank_map[a_hn] ||
+            pgsp_rank_map[a_hn][0] == 0xFFFFFFFFU ||
+            pgsp_rank_map[a_hn][1] == 0xFFFFFFFFU) {
+            errs++;
+        }
+        if (!pgsp_rank_map[a_hbuf] ||
+            pgsp_rank_map[a_hbuf][0] == 0xFFFFFFFFU ||
+            pgsp_rank_map[a_hbuf][1] == 0xFFFFFFFFU) {
+            errs++;
+        }
+        pgsp_test_cleanup_arena_rec(a_hn,   16U);
+        pgsp_test_cleanup_arena_rec(a_hbuf, 16U);
+    } else {
+        errs++;
+    }
+
+    free(hbm); free(enm);
+    if (hvec) dispatch_free(hvec);
+    if (hb1) dispatch_free(hb1);
+    if (hb0) dispatch_free(hb0);
+    if (hn1) dispatch_free(hn1);
+    if (hn0) dispatch_free(hn0);
+    if (net) dispatch_free(net);
+    if (es2) dispatch_free(es2);
+    if (es1) dispatch_free(es1);
+    if (es0) dispatch_free(es0);
+    if (es_vec1) dispatch_free(es_vec1);
+    if (es_vec0) dispatch_free(es_vec0);
+    if (cat_arr) dispatch_free(cat_arr);
+    if (sub) dispatch_free(sub);
+    for (int i = 0; i < nhdrs; i++) munmap(hdrs[i], hdrs[i]->map_bytes);
+    munmap(ord_tab, ot_bytes);
+
+    pgsp_slab_ord = s_sord;
+    fa_enm = s_enm;
+    fa_hbm = s_hbm;
+    pgsp_snapped = s_sn;
+    cfg_pgsp_start = s_st;
+    cfg_pgsp_end = s_en;
+    cfg_pgsp_stride = s_str;
+    cfg_pgsp_hops = s_hops;
+    pgsp_enm_last_tick = s_enm_lt;
+    pgsp_hbm_last_tick = s_hbm_lt;
+
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

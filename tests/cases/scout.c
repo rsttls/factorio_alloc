@@ -55,6 +55,7 @@ int main(void) {
     CHECK(fa_test_scout2_epoch_exit() == 0, "scout2_walk_ring exits on epoch change");
     CHECK(fa_test_scout_hardening() == 0, "scout ep16 wrap, FFM PROT_NONE guard, shutdown race");
     CHECK(fa_test_scout_autotune() == 0, "scout online A/B auto-tune and per-surface lag backoff");
+    CHECK(fa_test_scout_enm11_cat() == 0, "scout 1.1 ENM category walk");
 
     heap_check("end");
     return test_finish("scout");

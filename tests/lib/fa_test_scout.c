@@ -702,3 +702,76 @@ int fa_test_scout_autotune(void) {
     memcpy(scout_tune_ticks, s_ticks, sizeof(s_ticks));
     return errs;
 }
+
+int fa_test_scout_enm11_cat(void) {
+    ensure_init();
+    int errs = 0;
+
+    FaEnmInfo s_enm = fa_enm;
+    ScoutShared s_sh = scout_shared;
+    int s_mode = cfg_scout;
+    uint64_t s_mgr_objs = __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED);
+
+    uint8_t *sub = (uint8_t *)malloc(256U);
+    uint8_t *cat_arr = (uint8_t *)malloc(128U);
+    void **es_vec = (void **)malloc(4U * sizeof(void *));
+    uint8_t *es0 = (uint8_t *)malloc(128U);
+    uint8_t *es1 = (uint8_t *)malloc(128U);
+    uint8_t *net = (uint8_t *)malloc(128U);
+    uint8_t *enm = (uint8_t *)calloc(1, 256U);
+
+    if (sub && cat_arr && es_vec && es0 && es1 && net && enm) {
+        memset(sub, 0, 256U);
+        memset(net, 0, 128U);
+        memset(cat_arr, 0, 128U);
+        memset(es0, 0, 128U);
+        memset(es1, 0, 128U);
+
+        es_vec[0] = es0;
+        es_vec[1] = (void *)(uintptr_t)0xdeadbeef0000ULL;
+        es_vec[2] = es1;
+        *(void **)(cat_arr + 0x10) = es_vec;
+        *(void **)(cat_arr + 0x18) = es_vec + 3;
+
+        // Circular lists: enm+0x10 -> net -> enm+0x10, net+0x20 -> sub -> net+0x20
+        *(void **)(enm + 0x10) = net;
+        *(void **)(net + 0x00) = enm + 0x10;
+        *(void **)(net + 0x20) = sub;
+        *(void **)(sub + 0x00) = net + 0x20;
+        *(void **)(sub + 0xc8) = cat_arr;
+        *(void **)(sub + 0xd0) = cat_arr + 0x40;
+        *(void **)(sub + 0x40) = sub + 0x30; // empty Rb_tree
+
+        memset(&fa_enm, 0, sizeof(fa_enm));
+        fa_enm.valid = 1;
+        fa_enm.mode = 2;
+        fa_enm.net_list_off = 0x10;
+        fa_enm.sub_list_off = 0x20;
+        fa_enm.vec_begin_off = 0x10;
+        fa_enm.vec_end_off = 0x18;
+        fa_enm.has_cat_loop = 1;
+        fa_enm.cat_begin_off = 0xc8;
+        fa_enm.cat_end_off = 0xd0;
+        fa_enm.cat_stride = 0x40;
+        fa_enm.src_begin_off = 0x10;
+        fa_enm.src_end_off = 0x18;
+        fa_enm.tree_hdr_off = 0x30;
+        fa_enm.tree_left_off = 0x40;
+
+        cfg_scout = 1;
+        scout_shared.state = 2;
+        scout_shared.epoch = 42ULL;
+        scout_walk_enm(enm, 0ULL, 42ULL);
+        uint64_t delta = __atomic_load_n(&scout_stat_mgr_objs, __ATOMIC_RELAXED) - s_mgr_objs;
+        if (delta < 2ULL) errs++;
+    } else {
+        errs++;
+    }
+
+    free(enm); free(net); free(es1); free(es0); free(es_vec); free(cat_arr); free(sub);
+    fa_enm = s_enm;
+    scout_shared = s_sh;
+    cfg_scout = s_mode;
+    __atomic_store_n(&scout_stat_mgr_objs, s_mgr_objs, __ATOMIC_RELAXED);
+    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}

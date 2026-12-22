@@ -151,6 +151,7 @@ int main(int argc, char **argv) {
     CHECK(fa_test_pgsp_bfs_3hop() == 0, "pgsp 3 hop BFS, hub cap, vector skip, inner max");
 
     CHECK(fa_test_pgsp_enm_ffm_and_retire() == 0, "pgsp ENM/FFM record, retire, claim_tick");
+    CHECK(fa_test_pgsp_enm11_cat_and_hbm() == 0, "pgsp 1.1 ENM category walk and HBM walk");
 
     char derived_lib[512];
     const char *lib_path = getenv("FA_TEST_LIB_PATH");
