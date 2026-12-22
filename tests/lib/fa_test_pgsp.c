@@ -28,6 +28,7 @@ static void pgsp_test_cleanup_arena_rec(uint16_t aid, uint32_t cap) {
     if (pgsp_fanin[aid])       { munmap(pgsp_fanin[aid], (size_t)cap * sizeof(uint16_t)); pgsp_fanin[aid] = NULL; }
     if (pgsp_fanin_sid[aid])   { munmap(pgsp_fanin_sid[aid], (size_t)cap * sizeof(uint16_t)); pgsp_fanin_sid[aid] = NULL; }
     if (pgsp_bfs_seen_sid[aid]){ munmap(pgsp_bfs_seen_sid[aid], (size_t)cap * sizeof(uint16_t)); pgsp_bfs_seen_sid[aid] = NULL; }
+    pgsp_rec_map_cap[aid] = 0;
     pgsp_rank_next[aid] = 0;
     pgsp_rec_snap_ord[aid] = 0;
     pgsp_max_hits[aid] = 0;
@@ -770,13 +771,17 @@ static void mock_chunk_ctor(void *self, void *surf, const int32_t *pos, void *a4
 FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
     int errs = 0;
 
-    // 1. Morton Z-order sanity
+    // 1. Morton Z-order sanity (including negative coordinates with 0x80000000 bias)
     uint64_t m00 = pgsp_morton2d_u32(0, 0);
     uint64_t m10 = pgsp_morton2d_u32(1, 0);
     uint64_t m01 = pgsp_morton2d_u32(0, 1);
     uint64_t m11 = pgsp_morton2d_u32(1, 1);
     uint64_t m20 = pgsp_morton2d_u32(2, 0);
     if (!(m00 < m10 && m10 < m01 && m01 < m11 && m11 < m20)) errs++;
+    uint64_t mn1 = pgsp_morton2d_u32((uint32_t)(-2) + 0x80000000U, (uint32_t)(-2) + 0x80000000U);
+    uint64_t mn2 = pgsp_morton2d_u32((uint32_t)(-1) + 0x80000000U, (uint32_t)(-2) + 0x80000000U);
+    uint64_t mp0 = pgsp_morton2d_u32(0U + 0x80000000U, 0U + 0x80000000U);
+    if (!(mn1 < mn2 && mn2 < mp0)) errs++;
 
     // 2. Test pgsp_build_chunk_tmap: 2 surfaces, hot + 1-ring neighbor + cold
     PgspChunkRec *saved_chunks = pgsp_chunks;
@@ -823,6 +828,20 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
         if (!(tmap[4] < tmap[6] && tmap[4] < tmap[7])) errs++;
     }
 
+    // 2b. Orphaned ordinals (snap=10, 8 recorded) stay in cold tier and form a 0..9 bijection
+    uint32_t tmap10[10];
+    memset(tmap10, 0xFF, sizeof(tmap10));
+    if (!pgsp_build_chunk_tmap(0, 10, tmap10, &n_hot, &n_warm, &n_cold, &n_rec, &n_surfs)) {
+        errs++;
+    } else {
+        uint32_t seen10 = 0;
+        for (int i = 0; i < 10; i++) {
+            if (tmap10[i] >= 10U || (seen10 & (1U << tmap10[i]))) errs++;
+            seen10 |= (1U << tmap10[i]);
+        }
+        if (!(tmap10[8] >= 5U && tmap10[9] >= 5U)) errs++;
+    }
+
     // 3. Test hook_chunk_ctor self-pointer node calibration
     void *saved_orig = orig_chunk_ctor;
     uint32_t **saved_sord = pgsp_slab_ord;
@@ -855,6 +874,85 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
         hook_chunk_ctor(obj, &dummy_surf, pos, NULL, NULL, NULL);
         if (pgsp_chunk_node_cnt != 2 || pgsp_chunk_node_offs[0] != 0x20 || pgsp_chunk_node_offs[1] != 0x30) errs++;
         if (pgsp_chunk_cnt != 1 || recs[0].x != 3 || recs[0].y != -7 || recs[0].aid != a_chk) errs++;
+
+        // 4. pgsp_poll_chunks_locked: idle self-ptr vs active non-self ptr + same-sid dedup
+        void *obj2 = arena_alloc(a_chk, 2048, 1);
+        if (obj2) {
+            pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, obj2, 1);
+            uint16_t saved_lps = pgsp_chunk_last_poll_sid;
+            uint32_t saved_snap_ord = pgsp_rec_snap_ord[a_chk];
+            pgsp_rec_snap_ord[a_chk] = 64U;
+            pgsp_chunk_node_cnt = 1;
+            pgsp_chunk_node_offs[0] = 0x20;
+            memset(recs, 0, sizeof(PgspChunkRec) * 2U);
+            recs[0].ptr = (uint8_t *)obj;  recs[0].aid = a_chk; recs[0].ord = 0; recs[0].x = 0; recs[0].y = 0;
+            recs[1].ptr = (uint8_t *)obj2; recs[1].aid = a_chk; recs[1].ord = 1; recs[1].x = 1; recs[1].y = 0;
+            // obj has self-ptr (idle); obj2 has non-self ptr (active)
+            *(uintptr_t *)((uint8_t *)obj  + 0x20) = (uintptr_t)((uint8_t *)obj  + 0x20);
+            *(uintptr_t *)((uint8_t *)obj2 + 0x20) = (uintptr_t)0x12345678ULL;
+            pgsp_chunks = recs;
+            pgsp_chunk_cnt = 2U;
+            pgsp_chunk_last_poll_sid = 0U;
+            pgsp_poll_chunks_locked(1U);
+            pgsp_poll_chunks_locked(1U); // same sid must be deduped
+            pgsp_poll_chunks_locked(2U);
+            if (recs[0].active_hits != 0U || recs[1].active_hits != 2U) errs++;
+
+            // 5. pgsp_write_profile on a chunk arena writes bijection and updated hot/ranked counts
+            const char *saved_rec_p = cfg_pgsp_record;
+            int saved_auto = cfg_pgsp_auto;
+            char ch_path[128];
+            snprintf(ch_path, sizeof(ch_path), "/tmp/fa_pgsp_chunk_%d.bin", (int)getpid());
+            cfg_pgsp_record = ch_path;
+            cfg_pgsp_auto = 0;
+            pgsp_arena_is_chunk[a_chk] = 1U;
+            pgsp_has_w0[a_chk] = 1U;
+            for (uint32_t i = 0; i < 64U; i++) pgsp_record_slot(a_chk, i, 1U, 0U);
+            // pgsp_write_profile unmaps pgsp_chunks, so give it an mmap'd buffer
+            PgspChunkRec *mbuf = (PgspChunkRec *)mmap(NULL, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec),
+                                                      PROT_READ | PROT_WRITE,
+                                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mbuf != MAP_FAILED) {
+                memcpy(mbuf, recs, sizeof(PgspChunkRec) * 2U);
+                pgsp_chunks = mbuf;
+                pgsp_chunk_cnt = 2U;
+                pgsp_write_profile();
+                int rfd = open(ch_path, O_RDONLY);
+                if (rfd >= 0) {
+                    PgspFileHeader hdr;
+                    PgspArenaEntry ent;
+                    uint32_t ftmap[64];
+                    if (read(rfd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+                        read(rfd, &ent, sizeof(ent)) == (ssize_t)sizeof(ent) &&
+                        read(rfd, ftmap, sizeof(ftmap)) == (ssize_t)sizeof(ftmap)) {
+                        if (hdr.num_entries < 1U || ent.hot_cnt == 0U || ent.ranked_cnt < ent.hot_cnt) errs++;
+                        uint64_t seen64 = 0;
+                        for (uint32_t i = 0; i < 64U; i++) {
+                            if (ftmap[i] >= 64U || (seen64 & (1ULL << ftmap[i]))) errs++;
+                            else seen64 |= (1ULL << ftmap[i]);
+                        }
+                    } else {
+                        errs++;
+                    }
+                    close(rfd);
+                } else {
+                    errs++;
+                }
+                unlink(ch_path);
+            } else {
+                errs++;
+            }
+            pgsp_arena_is_chunk[a_chk] = 0U;
+            pgsp_test_cleanup_arena_rec(a_chk, 64U);
+            pgsp_rec_snap_ord[a_chk] = saved_snap_ord;
+            pgsp_chunk_last_poll_sid = saved_lps;
+            cfg_pgsp_record = saved_rec_p;
+            cfg_pgsp_auto = saved_auto;
+            dispatch_free(obj2);
+        } else {
+            errs++;
+        }
+
         dispatch_free(obj);
         for (int i = 0; i < nhdrs; i++) munmap(hdrs[i], hdrs[i]->map_bytes);
         munmap(ord_tab, ot_bytes);
@@ -908,7 +1006,82 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
     }
     if (uniq != 80U) errs++;
     if (!pgsp_arena_should_emit(a, uniq, 80U, 80U)) errs++;
-    pgsp_test_cleanup_arena_rec(a, 80);
+
+    // 1b. pgsp_write_profile with overridden ranks (rank_next > snap) + w0/w1 hot/warm/unranked order
+    {
+        const char *saved_rec_p = cfg_pgsp_record;
+        int saved_auto = cfg_pgsp_auto;
+        char pr_path[128];
+        snprintf(pr_path, sizeof(pr_path), "/tmp/fa_pgsp_prio_%d.bin", (int)getpid());
+        pgsp_test_cleanup_arena_rec(a, 80U);
+        const uint32_t snap1b = 128U;
+        pgsp_rec_snap_ord[a] = snap1b;
+        pgsp_rank_next[a] = 0U;
+        pgsp_max_hits[a] = 0U;
+        pgsp_has_w0[a] = 1U;
+        // [0..39]: w4 overridden by w0 hot (5 hits total)
+        // [40..59]: w1 hot (4 hits)
+        // [60..79]: w0 warm (1 hit)
+        // [80..99]: w1 warm (1 hit)
+        // [100..127]: unranked
+        // 100 unique slots + 40 wave overrides = 140 > snap(128)
+        for (uint32_t i = 0; i < 40U; i++) {
+            pgsp_record_slot(a, i, 1U, 4U);
+            for (uint16_t s = 2; s <= 5; s++) pgsp_record_slot(a, i, s, 0U);
+        }
+        for (uint32_t i = 40U; i < 60U; i++) {
+            for (uint16_t s = 1; s <= 4; s++) pgsp_record_slot(a, i, s, 1U);
+        }
+        for (uint32_t i = 60U; i < 80U; i++) pgsp_record_slot(a, i, 1U, 0U);
+        for (uint32_t i = 80U; i < 100U; i++) pgsp_record_slot(a, i, 1U, 1U);
+        if (pgsp_rank_next[a] != 140U) errs++;
+        int saved_rec = pgsp_rec_active;
+        cfg_pgsp_record = pr_path;
+        cfg_pgsp_auto = 0;
+        pgsp_rec_active = 1;
+        pgsp_write_profile();
+        pgsp_rec_active = saved_rec;
+        int rfd = open(pr_path, O_RDONLY);
+        if (rfd >= 0) {
+            PgspFileHeader hdr;
+            PgspArenaEntry ent;
+            uint32_t ftmap[128];
+            if (read(rfd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+                read(rfd, &ent, sizeof(ent)) == (ssize_t)sizeof(ent) &&
+                read(rfd, ftmap, sizeof(ftmap)) == (ssize_t)sizeof(ftmap)) {
+                uint8_t seen[128] = {0};
+                for (uint32_t i = 0; i < snap1b; i++) {
+                    if (ftmap[i] >= snap1b || seen[ftmap[i]]) errs++;
+                    else seen[ftmap[i]] = 1;
+                }
+                for (uint32_t i = 0; i < 40U; i++) {
+                    if (ftmap[i] >= 40U) errs++;
+                }
+                for (uint32_t i = 40U; i < 60U; i++) {
+                    if (ftmap[i] < 40U || ftmap[i] >= 60U) errs++;
+                }
+                for (uint32_t i = 60U; i < 80U; i++) {
+                    if (ftmap[i] < 60U || ftmap[i] >= 80U) errs++;
+                }
+                for (uint32_t i = 80U; i < 100U; i++) {
+                    if (ftmap[i] < 80U || ftmap[i] >= 100U) errs++;
+                }
+                for (uint32_t i = 100U; i < snap1b; i++) {
+                    if (ftmap[i] < 100U) errs++;
+                }
+            } else {
+                errs++;
+            }
+            close(rfd);
+        } else {
+            errs++;
+        }
+        unlink(pr_path);
+        pgsp_test_cleanup_arena_rec(a, snap1b);
+        cfg_pgsp_record = saved_rec_p;
+        cfg_pgsp_auto = saved_auto;
+    }
+
     cfg_pgsp_hops = saved_hops;
 
     // 2. 3-zone placement: Zone 1 >= pgsp_zone1_start_page, Zone 2 >= pgsp_zone2_start_page
@@ -944,7 +1117,104 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
     if (p_small.n_children != 2 || p_small.body_bytes != 320 ||
         p_small.ch[0].has_sub != 1 || p_small.ch[1].off != 0x88) errs++;
 
+    // 3b. pgsp_merge_list_plan edge cases: non-uniform ignored, node_off mismatch, sub2 upgrade, cap
+    FaListPlan p_nonuni;
+    memset(&p_nonuni, 0, sizeof(p_nonuni));
+    p_nonuni.uniform = 0; p_nonuni.n_children = 3;
+    pgsp_merge_list_plan(&p_small, &p_nonuni);
+    if (p_small.n_children != 2) errs++;
+
+    FaListPlan p_diff_sm, p_diff_lg;
+    memset(&p_diff_sm, 0, sizeof(p_diff_sm));
+    memset(&p_diff_lg, 0, sizeof(p_diff_lg));
+    p_diff_sm.uniform = 1; p_diff_sm.state = 1; p_diff_sm.node_off = 0x30; p_diff_sm.n_children = 1;
+    pgsp_merge_list_plan(&p_small, &p_diff_sm);
+    if (p_small.node_off != 0x20 || p_small.n_children != 2) errs++;
+    p_diff_lg.uniform = 1; p_diff_lg.state = 1; p_diff_lg.node_off = 0x30; p_diff_lg.n_children = 3;
+    pgsp_merge_list_plan(&p_small, &p_diff_lg);
+    if (p_small.node_off != 0x30 || p_small.n_children != 3) errs++;
+
+    // sub2 upgrade and FA_MAX_CHILDREN cap
+    FaListPlan p_cap;
+    memset(&p_cap, 0, sizeof(p_cap));
+    p_cap.uniform = 1; p_cap.state = 1; p_cap.node_off = 0x20; p_cap.n_children = 1;
+    p_cap.ch[0].off = 0x40;
+    FaListPlan p_fill;
+    memset(&p_fill, 0, sizeof(p_fill));
+    p_fill.uniform = 1; p_fill.state = 1; p_fill.node_off = 0x20;
+    p_fill.n_children = FA_MAX_CHILDREN;
+    p_fill.ch[0].off = 0x40; p_fill.ch[0].has_sub2 = 1; p_fill.ch[0].sub2_off = 0x18;
+    for (uint8_t i = 1; i < FA_MAX_CHILDREN; i++) {
+        p_fill.ch[i].off = (uint16_t)(0x50 + i * 8);
+    }
+    pgsp_merge_list_plan(&p_cap, &p_fill);
+    if (p_cap.n_children != FA_MAX_CHILDREN || !p_cap.ch[0].has_sub2 || p_cap.ch[0].sub2_off != 0x18) errs++;
+    FaListPlan p_extra;
+    memset(&p_extra, 0, sizeof(p_extra));
+    p_extra.uniform = 1; p_extra.state = 1; p_extra.node_off = 0x20; p_extra.n_children = 1;
+    p_extra.ch[0].off = 0x180;
+    pgsp_merge_list_plan(&p_cap, &p_extra);
+    if (p_cap.n_children != FA_MAX_CHILDREN) errs++;
+
+    // 4. 3-hop pgsp_record_plan_children() records hop1, hop2, hop3 with child_wave
+    {
+        uint32_t **saved_sord = pgsp_slab_ord;
+        size_t ot_bytes = (size_t)MAX_PAGES * sizeof(uint32_t *);
+        uint32_t **ord_tab = (uint32_t **)mmap(NULL, ot_bytes, PROT_READ | PROT_WRITE,
+                                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        PgspOrdHdr *hdrs[8];
+        int nhdrs = 0;
+        uint16_t ah = pgsp_test_make_arena(128, 0x889000ULL);
+        uint8_t *root = (uint8_t *)arena_alloc(ah, 128, 1);
+        uint8_t *hop1 = (uint8_t *)arena_alloc(ah, 128, 1);
+        uint8_t *hop2 = (uint8_t *)arena_alloc(ah, 128, 1);
+        uint8_t *hop3 = (uint8_t *)arena_alloc(ah, 128, 1);
+        if (ord_tab != MAP_FAILED && root && hop1 && hop2 && hop3) {
+            pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, root, 0);
+            pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, hop1, 1);
+            pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, hop2, 2);
+            pgsp_test_bind_slab_ord(ord_tab, hdrs, &nhdrs, 32, hop3, 3);
+            pgsp_slab_ord = ord_tab;
+            pgsp_rec_snap_ord[ah] = 64U;
+            *(void **)(root + 0x40) = hop1;
+            *(void **)(hop1 + 0x10) = hop2;
+            *(void **)(hop2 + 0x18) = hop3;
+            FaListPlan pl3;
+            memset(&pl3, 0, sizeof(pl3));
+            pl3.uniform = 1; pl3.state = 1; pl3.node_off = 0x20; pl3.body_bytes = 96;
+            pl3.n_children = 1;
+            pl3.ch[0].off = 0x40;
+            pl3.ch[0].has_sub = 1; pl3.ch[0].sub_off = 0x10;
+            pl3.ch[0].has_sub2 = 1; pl3.ch[0].sub2_off = 0x18;
+            pgsp_record_plan_children(&pl3, root + 0x20, 1U, (uintptr_t)pool_base, pgsp_hw_bytes(), 1U);
+            if (!pgsp_rank_map[ah] || !pgsp_min_wave[ah]) {
+                errs++;
+            } else {
+                for (uint32_t ord = 1; ord <= 3; ord++) {
+                    if (pgsp_rank_map[ah][ord] == 0xFFFFFFFFU || pgsp_min_wave[ah][ord] != 1U) errs++;
+                }
+            }
+            pgsp_test_cleanup_arena_rec(ah, 64U);
+        } else {
+            errs++;
+        }
+        if (hop3) dispatch_free(hop3);
+        if (hop2) dispatch_free(hop2);
+        if (hop1) dispatch_free(hop1);
+        if (root) dispatch_free(root);
+        for (int i = 0; i < nhdrs; i++) munmap(hdrs[i], hdrs[i]->map_bytes);
+        if (ord_tab != MAP_FAILED) munmap(ord_tab, ot_bytes);
+        pgsp_slab_ord = saved_sord;
+    }
+
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}
+
+__attribute__((visibility("default")))
+void fa_test_pgsp_zones(uint32_t *out_z1, uint32_t *out_z2) {
+    ensure_init();
+    if (out_z1) *out_z1 = pgsp_zone1_start_page;
+    if (out_z2) *out_z2 = pgsp_zone2_start_page;
 }
 
 __attribute__((visibility("default")))

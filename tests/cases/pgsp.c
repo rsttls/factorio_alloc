@@ -122,6 +122,15 @@ int main(int argc, char **argv) {
         int n = fa_test_pgsp_loaded_entries();
         return (n < 0 || n > 100) ? 100 : n;
     }
+    if (argc >= 2 && strcmp(argv[1], "--query-zones") == 0) {
+        if (!has_test_hooks()) return 200;
+        uint32_t z1 = 0, z2 = 0;
+        fa_test_pgsp_zones(&z1, &z2);
+        if (z1 == 0U) return 1;
+        if (z2 == z1) return 2;
+        if (z2 > z1) return 3;
+        return 4;
+    }
 
     if (!has_test_hooks()) {
         printf("pgsp: needs an FA_TESTING build, skipping\n");
@@ -158,6 +167,58 @@ int main(int argc, char **argv) {
     }
     REQUIRE(access(lib_path, R_OK) == 0, "libfa_test.so readable at %s", lib_path);
     test_pgsp_loader_validation(argv[0], lib_path);
+
+    // Verify FA_PGSP_HOT_SLICE=1 (gap-free 2-zone) vs =2 (3-zone)
+    {
+        size_t hsz = 0, esz = 0;
+        uint32_t magic = 0, ver = 0;
+        fa_test_pgsp_header_sizes(&hsz, &esz, &magic, &ver);
+        char bid[80] = {0};
+        fa_test_sym_info(NULL, bid, sizeof(bid), NULL, NULL);
+        char zpath[128];
+        snprintf(zpath, sizeof(zpath), "/tmp/fa_pgsp_zones_%d.bin", (int)getpid());
+        struct {
+            TestPgspHdr hdr;
+            TestPgspEnt ent;
+            uint32_t    slots[16384];
+        } zp;
+        memset(&zp, 0, sizeof(zp));
+        zp.hdr.magic = magic;
+        zp.hdr.version = ver;
+        zp.hdr.num_entries = 1U;
+        snprintf(zp.hdr.build_id, sizeof(zp.hdr.build_id), "%s", bid);
+        zp.ent.sym_start = 0x10000;
+        zp.ent.slot_size = 512;
+        zp.ent.total_ord = 16384;
+        zp.ent.hot_cnt = 4096;
+        zp.ent.ranked_cnt = 4096;
+        zp.ent.data_off = (uint32_t)(sizeof(TestPgspHdr) + sizeof(TestPgspEnt));
+        for (uint32_t i = 0; i < 16384; i++) zp.slots[i] = i;
+        REQUIRE(write_buf_file(zpath, &zp, sizeof(zp)) == 0, "write zone profile");
+
+        for (int hs = 1; hs <= 2; hs++) {
+            pid_t pid = fork();
+            REQUIRE(pid >= 0, "fork zones");
+            if (pid == 0) {
+                char hsbuf[8];
+                snprintf(hsbuf, sizeof(hsbuf), "%d", hs);
+                setenv("LD_PRELOAD", lib_path, 1);
+                setenv("FA_FORCE_INIT", "1", 1);
+                setenv("FA_POOL_GB", "-1", 1);
+                setenv("FA_PGSP_REPLAY", zpath, 1);
+                setenv("FA_PGSP_HOT_SLICE", hsbuf, 1);
+                char *zargv[] = { argv[0], (char *)"--query-zones", NULL };
+                execv(argv[0], zargv);
+                _exit(127);
+            }
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            int rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            int exp = (hs == 1) ? 2 : 3;
+            CHECK(rc == exp, "FA_PGSP_HOT_SLICE=%d zone layout rc=%d (exp=%d)", hs, rc, exp);
+        }
+        unlink(zpath);
+    }
 
     heap_check("end");
     return test_finish("pgsp");

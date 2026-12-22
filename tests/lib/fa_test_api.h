@@ -156,6 +156,7 @@ FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
 FA_TEST_HOOK int    fa_test_pgsp_hardening(void);
 FA_TEST_HOOK int    fa_test_pgsp_chunk_morton(void);
 FA_TEST_HOOK int    fa_test_pgsp_priority_and_zones(void);
+FA_TEST_HOOK void   fa_test_pgsp_zones(uint32_t *out_z1, uint32_t *out_z2);
 FA_TEST_HOOK int    fa_test_auto_pgsp(void);
 FA_TEST_HOOK int    fa_test_auto_pgsp_e2e(void);
 FA_TEST_HOOK int    fa_test_scout_walk_eol_full(void);
