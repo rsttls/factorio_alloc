@@ -1349,7 +1349,6 @@ FA_TEST_HOOK int fa_test_page_live_bm_and_prefetch(void) {
     }
     if (fa_safe_mem(big, big_sz, pbase, cur_hw) != 1) errs++;
 
-    uintptr_t big_addr = (uintptr_t)big;
     free(big);
     for (uint32_t i = 0; i < 70U; i++) {
         uint32_t pg = bp0 + i;
@@ -1357,7 +1356,8 @@ FA_TEST_HOOK int fa_test_page_live_bm_and_prefetch(void) {
             errs++;
         }
     }
-    if (fa_safe_mem((const void *)big_addr, 64U, pbase, cur_hw) != 0) errs++;
+    const void *freed_page = (const void *)(pbase + ((uintptr_t)bp0 << PAGE_SHIFT));
+    if (fa_safe_mem(freed_page, 64U, pbase, cur_hw) != 0) errs++;
 
     // 3. Small slab allocation + live->free cross-page boundary returns 0
     void *sm = malloc(128U);
