@@ -82,7 +82,7 @@ int fa_test_pgsp_tight(void) {
     uint16_t aid = pgsp_test_make_arena(576, 0x882000ULL);
     if (aid == 0xFFFFU) return -1;
     uint32_t orig = arenas[aid].slot_size;
-    PgspArenaEntry ent = { arena_sym_start[aid], orig, N, N, N, sizeof(PgspFileHeader) };
+    PgspArenaEntry ent = { arena_sym_start[aid], orig, N, N, N, sizeof(PgspFileHeader) + sizeof(PgspArenaEntry) };
     size_t bytes = ent.data_off + N * sizeof(uint32_t);
     uint8_t *buf = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buf == MAP_FAILED) return -1;
@@ -160,14 +160,14 @@ int fa_test_pgsp_setup_bad_entries(void) {
     const PgspArenaEntry *s_ents = pgsp_entries;
     uint32_t s_num = pgsp_num_entries;
 
-    uint8_t buf[512];
+    uint8_t buf[640] __attribute__((aligned(8)));
     memset(buf, 0, sizeof(buf));
     uint32_t ssz = arenas[aid].slot_size;
 
-    // Build 7 distinct malformed PgspArenaEntry cases
-    PgspArenaEntry bad[7];
+    enum { CASES = 11 };
+    PgspArenaEntry bad[CASES];
     memset(bad, 0, sizeof(bad));
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < CASES; i++) {
         bad[i].sym_start = 0x881000ULL + (uint64_t)i;
         bad[i].slot_size = ssz;
         bad[i].total_ord = 4;
@@ -196,13 +196,25 @@ int fa_test_pgsp_setup_bad_entries(void) {
     uint32_t dup_slots[4] = { 0, 1, 1, 2 };
     memcpy(buf + dup_off, dup_slots, sizeof(dup_slots));
 
+    // A unique slot in the last slab's unused capacity is still invalid.
+    uint32_t padded[4] = { 0, 1, 2, 4 }, valid[4] = { 0, 1, 2, 3 };
+    bad[7].data_off = dup_off + sizeof(dup_slots);
+    memcpy(buf + bad[7].data_off, padded, sizeof(padded));
+    // Otherwise plausible maps with bad tier bounds or an offset inside the table.
+    bad[8].hot_cnt = 5;
+    bad[9].ranked_cnt = 5;
+    bad[8].data_off = bad[9].data_off = bad[7].data_off + sizeof(padded);
+    bad[10].data_off = sizeof(PgspFileHeader);
+    memcpy(buf + bad[8].data_off, valid, sizeof(valid));
+    memcpy(buf + bad[10].data_off, valid, sizeof(valid));
+
     pgsp_file_base = buf;
     pgsp_file_size = sizeof(buf);
     pgsp_entries = bad;
-    pgsp_num_entries = 7;
+    pgsp_num_entries = CASES;
 
     int errs = 0;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < CASES; i++) {
         arena_pgsp_active[aid] = 0;
         arena_pgsp[aid] = NULL;
         pgsp_setup_replay_arena(aid, bad[i].sym_start);

@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
         return test_finish("pgsp");
     }
 
-    CHECK(fa_test_pgsp_setup_bad_entries() == 0, "pgsp_setup_replay_arena rejects 7 malformed entries");
+    CHECK(fa_test_pgsp_setup_bad_entries() == 0, "pgsp_setup_replay_arena rejects 11 malformed entries");
     CHECK(fa_test_pgsp_tight() == 0, "tight replay preserves ordinals, alignment and mixed-size safety");
     CHECK(fa_test_pgsp_clock() == 0, "single step, CBM or multi-surface EOL recording clock");
     CHECK(fa_test_pgsp_sampling() == 0, "fixed and rotating tick windows, phases and sample IDs");

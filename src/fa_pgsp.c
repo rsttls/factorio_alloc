@@ -2222,8 +2222,10 @@ static void pgsp_setup_replay_sized(uint16_t aid, uint64_t sym_start, uint32_t r
     if (!pgsp_entries || sym_start == 0) return;
     Arena *a = &arenas[aid];
     const PgspArenaEntry *ent = pgsp_find_entry(sym_start, a->slot_size);
-    if (!ent || ent->total_ord == 0) return;
-    if (ent->data_off < sizeof(PgspFileHeader) || (ent->data_off & 3U) != 0U ||
+    if (!ent || !ent->slot_size || !ent->total_ord || ent->hot_cnt > ent->ranked_cnt ||
+        ent->ranked_cnt > ent->total_ord) return;
+    size_t table_end = sizeof(PgspFileHeader) + (size_t)pgsp_num_entries * sizeof(PgspArenaEntry);
+    if (ent->data_off < table_end || (ent->data_off & 3U) != 0U ||
         ent->data_off > pgsp_file_size) return;
     if ((size_t)ent->total_ord > (pgsp_file_size - (size_t)ent->data_off) / sizeof(uint32_t)) return;
 
@@ -2248,14 +2250,15 @@ static void pgsp_setup_replay_sized(uint16_t aid, uint64_t sym_start, uint32_t r
     uint32_t nslabs = (uint32_t)nslabs64;
 
     const uint32_t *tslots = (const uint32_t *)(pgsp_file_base + ent->data_off);
-    uint64_t max_slots = (uint64_t)nslabs * (uint64_t)nslots;
-    size_t seen_bytes = (size_t)((max_slots + 63ULL) >> 6) * sizeof(uint64_t);
+    // V2 maps are permutations. The last slab's unused capacity is not
+    // part of the ordinal space, even if a padded target would fit there.
+    size_t seen_bytes = (size_t)((ent->total_ord + 63ULL) >> 6) * sizeof(uint64_t);
     uint64_t *seen_bm = (uint64_t *)mmap(NULL, seen_bytes, PROT_READ | PROT_WRITE,
                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (seen_bm == MAP_FAILED) return;
     for (uint32_t i = 0; i < ent->total_ord; i++) {
         uint64_t ts = (uint64_t)tslots[i];
-        if (ts >= max_slots) {
+        if (ts >= ent->total_ord) {
             munmap(seen_bm, seen_bytes);
             return;
         }
