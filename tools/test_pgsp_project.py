@@ -67,6 +67,16 @@ class TestProject(unittest.TestCase):
         for j in set(range(4111)) - set(cold):
             self.assertEqual(before.slots[j], after.slots[j])
 
+    def test_local_fit_spans_entire_shorter_destination(self):
+        order = list(range(1056))
+        random.Random(8).shuffle(order)
+        observed = [i for i in order if (i < 1022 and i % 2 == 0) or i == 1023]
+        data = profile((1056, order), (1024, observed))
+        out, reports = project(data)
+        self.assertIn("offsets=[0]", reports[0])
+        self.assertEqual(list(parse(out)[1].order), observed)
+        self.assertEqual(len(data), len(out))
+
     def test_reject_held_out_disagreement(self):
         from pgsp_project import local_offset
         order = list(range(1024))

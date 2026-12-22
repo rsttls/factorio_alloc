@@ -89,7 +89,7 @@ def cold_order(src, dst, spans):
     if len(spans) == 1 and spans[0][:2] == (0, dst.count):
         delta = spans[0][2]
         return [i + delta for i in src.order
-                if i + delta >= 0 and dst.slots[i + delta] >= dst.ranked]
+                if 0 <= i + delta < dst.count and dst.slots[i + delta] >= dst.ranked]
     cold = []
     for lo, hi, delta in spans:
         cold.extend((src.slots[j - delta], j) for j in range(lo, hi)
