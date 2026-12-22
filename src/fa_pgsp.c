@@ -792,6 +792,8 @@ static void pgsp_record_eol_common(void *arr) {
     if (!pgsp_has_tick_hook && pgsp_eol_tick_advance(arr)) {
         uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
         pgsp_maybe_snapshot(t);
+        // The first tick after the recording window never passes the sampling guard.
+        pgsp_maybe_finish_auto_record(t);
     }
     uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE)) return;
@@ -872,7 +874,6 @@ static void pgsp_record_eol_common(void *arr) {
         }
     }
     futex_unlock(&pgsp_rec_lock);
-    pgsp_maybe_finish_auto_record(t);
 }
 
 static void hook_eol_update_3arg(void *arr, int flag, void *iter) {

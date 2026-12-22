@@ -1577,8 +1577,27 @@ int fa_test_auto_pgsp_e2e(void) {
         pgsp_record_slot(a_empty, i, 1U, 0U);
         pgsp_record_slot(a_busy,  i, 1U, 0U);
     }
-    pgsp_maybe_finish_auto_record(11U);
-    if (__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) != 0) errs++;
+    // Without CBM or 1.1 TLM, a repeated surface advances the fallback clock.
+    // Finish only after every surface on the last sampled tick had its turn.
+    int saved_tick_hook = pgsp_has_tick_hook, saved_start = cfg_pgsp_start;
+    FaEolInfo saved_eol = fa_eol;
+    pgsp_has_tick_hook = 0;
+    cfg_pgsp_start = cfg_pgsp_end;
+    pgsp_tick = (uint32_t)cfg_pgsp_end - 1U;
+    pgsp_snapped = 1; // Synthetic ordinal snapshot above.
+    fa_eol.list_count = 1;
+    struct EmptyList { void *node; uint32_t count; };
+    struct EmptyList first = { &first, 0 }, second = { &second, 0 };
+    fa_eol.entry_stride = sizeof(first);
+    fa_eol.count_off = offsetof(struct EmptyList, count);
+    pgsp_record_eol_common(&first);
+    pgsp_record_eol_common(&second);
+    if (pgsp_tick != 10U || !pgsp_rec_active || auto_pgsp_done_write) errs++;
+    pgsp_record_eol_common(&first);
+    if (pgsp_tick != 11U || pgsp_rec_active || !auto_pgsp_done_write) errs++;
+    fa_eol = saved_eol;
+    cfg_pgsp_start = saved_start;
+    pgsp_has_tick_hook = saved_tick_hook;
 
     // 2nd load: hit -> loads 2 entries, attaches a_empty, skips a_busy
     hook_map_load_data(s1, s2, s3, s4);
