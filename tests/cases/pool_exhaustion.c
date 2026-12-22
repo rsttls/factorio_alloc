@@ -79,6 +79,21 @@ int main(void) {
     }
     bs_verify_all(&live, "after realloc churn");
 
+    // These alignments use an arena until it runs out of pool pages.
+    for (size_t al = 8192; al <= 32768; al *= 2) {
+        int reached_fallback = 0;
+        for (size_t i = 0; i <= pool / al; i++) {
+            void *p = NULL;
+            REQUIRE(posix_memalign(&p, al, 1000) == 0, "posix_memalign(%zu)", al);
+            model_add(&live, p, 1000, al, ORIGIN_POSIX_MEMALIGN, rng_next(&rng));
+            if (!has_test_hooks() || (uintptr_t)p - info.pool_base >= info.pool_size) {
+                reached_fallback = 1;
+                break;
+            }
+        }
+        CHECK(reached_fallback, "did not exhaust the %zu-byte aligned arena", al);
+    }
+
     // Large alignments always use the fallback
     for (int i = 0; i < 100; i++) {
         void *p = NULL;

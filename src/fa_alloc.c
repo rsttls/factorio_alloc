@@ -848,7 +848,7 @@ static uint16_t get_or_init_aligned_arena(uint32_t ai) {
     return aid;
 }
 
-static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
+static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t align) {
     if (__builtin_expect(cfg_wtls && !tls_is_main &&
                          !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) &&
                          !__atomic_load_n(&arena_pgsp_active[aid], __ATOMIC_ACQUIRE), 0)) {
@@ -922,7 +922,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
         }
         if (__builtin_expect(np < 0, 0)) {
             futex_unlock(&a->lock);
-            return os_fallback_alloc(req_size, 16, zero);
+            return os_fallback_alloc(req_size, align, zero);
         }
         pidx = (uint32_t)np;
         size_t slab_bytes = (size_t)spages << PAGE_SHIFT;
@@ -960,7 +960,7 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
             if (__builtin_expect(!new_bm, 0)) {
                 futex_unlock(&a->lock);
                 pool_free_pages(pidx, spages);
-                return os_fallback_alloc(req_size, 16, zero);
+                return os_fallback_alloc(req_size, align, zero);
             }
             for (uint32_t i = 0; i < full_w; i++) new_bm[i] = ~0ULL;
             if (rem_b) new_bm[full_w] = (1ULL << rem_b) - 1ULL;
@@ -1080,6 +1080,10 @@ static void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
     return p;
 }
 
+static inline void *arena_alloc(uint16_t aid, size_t req_size, int zero) {
+    return arena_alloc_aligned(aid, req_size, zero, 16);
+}
+
 static inline int pick_base_class(size_t size) {
     if (__builtin_expect(size <= 32832ULL, 1)) {
         if (class_8b == 0 && size <= 8ULL) return 0;
@@ -1132,7 +1136,7 @@ static inline void *dispatch_aligned_alloc(size_t align, size_t size, uintptr_t 
         if (ai <= 8U) {
             uint16_t aid = get_or_init_aligned_arena(ai);
             if (aid != 0xFFFFU) {
-                return arena_alloc(aid, size, 0);
+                return arena_alloc_aligned(aid, size, 0, align);
             }
         }
     }
