@@ -667,6 +667,40 @@ int fa_test_scout_autotune(void) {
     if (scout_auto_paused != 0 || scout_auto_choice != 3) errs++;
     if (scout_lead_lines != scout_arm_lead_lines(3)) errs++;
 
+    // A CPU repick after tuning must not reset the winning arm to L3/16.
+    size_t old_l2 = scout_l2_bytes;
+    cfg_scout_auto = 1;
+    cfg_scout_lead_kb = 0;
+    int cpu = sched_getcpu();
+    if (cpu >= 0 && scout_pick_cpu(cpu, NULL, NULL) >= 0) {
+        if (scout_lead_lines != scout_arm_lead_lines(3) ||
+            scout_lead_low != (scout_lead_lines * 3U) / 4U) errs++;
+        scout_tune_active = 1;
+        scout_tune_arm = 1;
+        (void)scout_pick_cpu(cpu, NULL, NULL);
+        if (scout_lead_lines != scout_arm_lead_lines(1)) errs++;
+    }
+    scout_l2_bytes = old_l2;
+
+    // Exercise cache changes even when this test only has a single CPU.
+    scout_tune_active = 0;
+    scout_l3_bytes = 24ULL << 20;
+    scout_refresh_lead();
+    if (scout_lead_lines != (3072U << 4) || scout_lead_low != (2304U << 4)) errs++;
+    scout_tune_active = 1;
+    scout_tune_arm = 1;
+    scout_refresh_lead();
+    if (scout_lead_lines != (768U << 4) || scout_lead_low != (576U << 4)) errs++;
+    cfg_scout_lead_kb = 700;
+    scout_refresh_lead();
+    if (scout_lead_lines != (700U << 4)) errs++;
+    cfg_scout_lead_kb = 0;
+    cfg_scout_auto = 0;
+    scout_refresh_lead();
+    if (scout_lead_lines != (1536U << 4)) errs++;
+    cfg_scout_auto = 1;
+    scout_l3_bytes = 16ULL << 20;
+
     // Case B2: Zero-tick arm guard returns cleanly with active=0, arm=-1
     scout_tune_active = 1;
     scout_tune_arm = 2;

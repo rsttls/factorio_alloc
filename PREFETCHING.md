@@ -59,7 +59,7 @@ These options affect only single-threaded Scout prefetch hints on uniform entity
 - **Hardware-agnostic CPU & cache adaptation:**
   - Scans `/sys/devices/system/cpu/cpu<N>/cache/index{0..7}/level` dynamically to find L2 and L3 sizes and `shared_cpu_list` (never hardcodes `index3`).
   - Pins to a **strict non-sibling physical core sharing the same L3** as the main thread, preferring highest `cpuinfo_max_freq` (P-cores on hybrid Intel CPUs) and primary SMT threads. Gracefully disables (`cpu=-1, runs=0`) if no valid peer exists (e.g., 1-core VMs or `taskset -c 0` / SMT-sibling-only `taskset -c 0,6`).
-  - Checks main-thread CPU migration every 64 calls and dynamically re-pins if the OS moves the main thread to another CCD/L3 or onto the scout's physical core.
+  - Checks main-thread CPU migration every 64 calls and dynamically re-pins if the OS moves the main thread to another CCD/L3 or onto the scout's physical core. Repinning preserves the current trial or selected lead fraction and recomputes its distance for the new L3 size. A manual lead stays fixed.
   - Sizes its 2-way LRU `*iter_ptr` pacing hash table (`scout_ht`) dynamically to fit `<= L2 / 2` (e.g., `256 KiB` on Zen 3 512 KiB L2 / 16 MiB L3).
   - Calibrates its `~30 µs` grace spin via `clock_gettime(CLOCK_MONOTONIC)` on startup before sleeping via `futex` during multi-threaded phases.
   - Skips tiny surfaces (`< 128` total entities) for 63 of 64 ticks using a race-free sum of Factorio's own per-list counts after each `EntityOrderList::update` returns.

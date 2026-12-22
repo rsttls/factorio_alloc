@@ -196,6 +196,39 @@ static unsigned long long   scout_stat_mgr_objs;
 static unsigned long long   scout2_stat_ents;
 static unsigned long long   scout2_stat_skips;
 
+static inline uint32_t scout_arm_lead_lines(int arm) {
+    size_t l3 = scout_l3_bytes;
+    if (l3 == 0ULL) l3 = 16ULL << 20;
+    size_t lead_b;
+    size_t min_b;
+    if (arm == 1)      { lead_b = l3 >> 5; min_b = 128ULL << 10; }
+    else if (arm == 3) { lead_b = l3 >> 3; min_b = 512ULL << 10; }
+    else               { lead_b = l3 >> 4; min_b = 256ULL << 10; }
+    if (lead_b < min_b) lead_b = min_b;
+    if (lead_b > (4096ULL << 10)) lead_b = (4096ULL << 10);
+    return (uint32_t)(lead_b >> 6);
+}
+
+static inline void scout_set_lead(uint32_t lines) {
+    __atomic_store_n(&scout_lead_lines, lines, __ATOMIC_RELEASE);
+    __atomic_store_n(&scout_lead_low, (lines * 3U) >> 2, __ATOMIC_RELEASE);
+}
+
+static void scout_refresh_lead(void) {
+    if (cfg_scout_lead_kb > 0) {
+        uint32_t kb = (uint32_t)cfg_scout_lead_kb;
+        if (kb < 256U) kb = 256U;
+        if (kb > 4096U) kb = 4096U;
+        scout_set_lead(kb << 4);
+        return;
+    }
+    // A repin can change the L3 size. Keep the current trial or winning
+    // fraction of that cache instead of reverting to the warmup distance.
+    int arm = scout_tune_active ? scout_tune_arm : scout_auto_choice;
+    if (!cfg_scout_auto || cfg_scout_lead_kb != 0 || arm <= 0) arm = 2;
+    scout_set_lead(scout_arm_lead_lines(arm));
+}
+
 static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_scout_sibs) {
     if (main_cpu < 0) main_cpu = 0;
 
@@ -206,13 +239,7 @@ static int scout_pick_cpu(int main_cpu, cpu_set_t *out_l3_mask, cpu_set_t *out_s
     fa_topo_cache_info(main_cpu, &scout_l2_bytes, &scout_l3_bytes, &shared_l3, &allowed);
     fa_topo_siblings(main_cpu, &main_sibs);
 
-    size_t lead_bytes = (cfg_scout_lead_kb > 0)
-                            ? ((size_t)cfg_scout_lead_kb << 10)
-                            : (scout_l3_bytes >> 4); // L3/16 = 1 MiB on 16 MiB L3
-    if (lead_bytes < (256ULL << 10)) lead_bytes = 256ULL << 10;
-    if (lead_bytes > (4096ULL << 10)) lead_bytes = 4096ULL << 10;
-    __atomic_store_n(&scout_lead_lines, (uint32_t)(lead_bytes >> 6), __ATOMIC_RELEASE);
-    __atomic_store_n(&scout_lead_low, (uint32_t)(((lead_bytes >> 6) * 3U) >> 2), __ATOMIC_RELEASE);
+    scout_refresh_lead();
 
     if (out_l3_mask) *out_l3_mask = shared_l3;
 
@@ -1490,19 +1517,6 @@ static void scout_ensure_started(void) {
     futex_unlock(&scout_init_lock);
 }
 
-static inline uint32_t scout_arm_lead_lines(int arm) {
-    size_t l3 = scout_l3_bytes;
-    if (l3 == 0ULL) l3 = 16ULL << 20;
-    size_t lead_b;
-    size_t min_b;
-    if (arm == 1)      { lead_b = l3 >> 5; min_b = 128ULL << 10; }
-    else if (arm == 3) { lead_b = l3 >> 3; min_b = 512ULL << 10; }
-    else               { lead_b = l3 >> 4; min_b = 256ULL << 10; }
-    if (lead_b < min_b) lead_b = min_b;
-    if (lead_b > (4096ULL << 10)) lead_b = (4096ULL << 10);
-    return (uint32_t)(lead_b >> 6);
-}
-
 static void scout_tune_apply_decision(void) {
     uint64_t avg[4] = {0, 0, 0, 0};
     for (int a = 0; a < 4; a++) {
@@ -1517,9 +1531,7 @@ static void scout_tune_apply_decision(void) {
     if (avg[2] < avg[best_on]) best_on = 2;
     if (avg[3] < avg[best_on]) best_on = 3;
     if (avg[best_on] * 200ULL < avg[0] * 199ULL) {
-        uint32_t ll = scout_arm_lead_lines(best_on);
-        __atomic_store_n(&scout_lead_lines, ll, __ATOMIC_RELEASE);
-        __atomic_store_n(&scout_lead_low, (ll * 3U) >> 2, __ATOMIC_RELEASE);
+        scout_set_lead(scout_arm_lead_lines(best_on));
         scout_auto_paused = 0;
         scout_auto_choice = best_on;
     } else {
@@ -1558,9 +1570,7 @@ static inline void scout_tune_on_enter(void *arr) {
                 scout_tune_arm = arm;
                 scout_tune_ticks[arm]++;
                 if (arm >= 1) {
-                    uint32_t ll = scout_arm_lead_lines(arm);
-                    __atomic_store_n(&scout_lead_lines, ll, __ATOMIC_RELEASE);
-                    __atomic_store_n(&scout_lead_low, (ll * 3U) >> 2, __ATOMIC_RELEASE);
+                    scout_set_lead(scout_arm_lead_lines(arm));
                 }
             }
         }
