@@ -128,6 +128,19 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 
 ---
 
+## Checking sampling coverage
+
+To evaluate a sampling change, record the same save twice with the same build and settings, changing only the sampling option. Make a third recording over a later window. For example, compare fixed and rotating samples from ticks 50–1050 against every tick from 1051–1151. Use at least 1,200 benchmark ticks for all three recordings.
+
+```bash
+python3 tools/pgsp_coverage.py fixed.bin rotating.bin later.bin
+python3 -B -m unittest discover -s tools
+```
+
+The Python 3 tool compares v2 profiles offline. It counts a later-active allocation as missed when its earlier target fell outside both the hot and warm slots. **Recovered** counts misses avoided by the candidate, and **lost** counts new misses. The denominator includes only arenas present in all three profiles with matching allocation site, slot size and ordinal count.
+
+Use the same save and executable for all recordings. Profiles identify the executable but do not identify the save. Even when counts match, allocation order can vary between runs. Treat this as an estimate and measure whole-tick replay time separately.
+
 ## See Also
 - [README.md](README.md) — Core allocator architecture, build/test instructions, and base environment variables
 - [PREFETCHING.md](PREFETCHING.md) — Universal binary discovery, `FA_SCOUT`, and `FA_CB_OPT`
