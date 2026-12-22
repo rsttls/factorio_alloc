@@ -156,3 +156,9 @@ Use the same save and executable for all recordings. Profiles identify the execu
 - [PREFETCHING.md](PREFETCHING.md) — Universal binary discovery, `FA_SCOUT`, and `FA_CB_OPT`
 - [BENCHMARKS.md](BENCHMARKS.md) — Round 5 universal benchmarks and `10k→36k` steady-state deep dive
 - [CHANGELOG.md](CHANGELOG.md) — Optimization history and pruned experiments
+
+### Cross-arena projection
+
+Run `python3 -B tools/pgsp_project.py original.pgsp projected.pgsp` offline. Omit the output to inspect matches. The tool writes a new v2 file only when slots move. Use that file directly with `FA_PGSP_REPLAY`. There is no replay flag or extra allocation path.
+
+The tool looks for two arenas with similar ordinal counts (within 64) and different coverage. It first aligns the ends of the streams and checks successive destination ranks in source order. When that fails, it can learn different shifts within 1,024-ordinal blocks using irregular pairs, reserving one pair in four for validation. Local predictions stay between observed endpoints, and crossing spans or ambiguous sources are rejected. Use `--global-only` to isolate the first method. Only the predicted unranked ordinals exchange their existing slots. All hot, warm and unrelated cold assignments are preserved, so the coverage tool will report unchanged classifications.

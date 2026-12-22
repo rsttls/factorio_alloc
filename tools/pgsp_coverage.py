@@ -4,37 +4,15 @@ import argparse
 import struct
 from pathlib import Path
 
-HEADER = struct.Struct("<IIII64s")
-ENTRY = struct.Struct("<QIIIII4x")  # PgspArenaEntry includes trailing alignment.
+from pgsp_format import HEADER, parse
 
 
 def read_profile(path):
-    data = memoryview(path.read_bytes())
-    if len(data) < HEADER.size:
-        raise ValueError(f"{path} has a truncated header")
-    magic, version, count, _, build = HEADER.unpack_from(data)
-    if magic != 0x50475350 or version != 2 or not build[0]:
-        raise ValueError(f"{path} needs a PGSP v2 header with a build ID")
-    table_end = HEADER.size + count * ENTRY.size
-    if table_end > len(data):
-        raise ValueError(f"{path} has a truncated arena table")
-    arenas = {}
-    for symbol, size, total, hot, ranked, offset in ENTRY.iter_unpack(data[HEADER.size:table_end]):
-        key = symbol, size
-        if key in arenas:
-            raise ValueError(f"{path} has ambiguous arena keys")
-        end = offset + 4 * total
-        if (not total or not hot <= ranked <= total or offset % 4 or
-                offset < table_end or end > len(data)):
-            raise ValueError(f"{path} has invalid arena counts or offsets")
-        slots = data[offset:end]
-        seen = bytearray(total)
-        for (target,) in struct.iter_unpack("<I", slots):
-            if target >= total or seen[target]:
-                raise ValueError(f"{path} has an invalid slot permutation")
-            seen[target] = 1
-        arenas[key] = ranked, slots
-    return build, arenas
+    data = path.read_bytes()
+    arenas = parse(data, invert=False)
+    return HEADER.unpack_from(data)[4], {
+        (a.site, a.size): (a.ranked, a.slots.cast("B")) for a in arenas
+    }
 
 
 def coverage(baseline, candidate, later):
