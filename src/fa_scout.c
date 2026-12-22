@@ -1444,8 +1444,8 @@ static inline void scout_tune_on_enter(void *arr) {
             scout_tune_arm = 0;
         }
         if (scout_tune_active) {
-            uint32_t rel = (t >= 32U && t < 160U) ? (t - 32U) : ((t - scout_tune_next_rearm) % 128U);
-            if (rel >= 128U || (t >= 160U && t < scout_tune_next_rearm)) {
+            uint32_t rel = (t < scout_tune_next_rearm) ? (t - 32U) : (t - scout_tune_next_rearm);
+            if (rel >= 128U) {
                 scout_tune_apply_decision();
             } else {
                 int arm = (int)((rel >> 4) & 3U);

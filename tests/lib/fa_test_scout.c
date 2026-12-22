@@ -558,6 +558,27 @@ int fa_test_scout_autotune(void) {
     int s_act = scout_tune_active, s_arm = scout_tune_arm;
     int s_paused = scout_auto_paused, s_choice = scout_auto_choice;
     uint32_t s_rearm = scout_tune_next_rearm, s_tick = scout_tune_tick;
+    int s_cfg_auto = cfg_scout_auto, s_cfg_lead = cfg_scout_lead_kb;
+    int s_topo = scout_topology_ok;
+    uint32_t s_arr_cnt = scout_tick_arr_cnt;
+    uint32_t s_enter_valid = scout_tune_enter_arm_valid;
+    uint64_t s_t0 = scout_tune_t0;
+    uint64_t s_cycles[4];
+    uint32_t s_ticks[4];
+    memcpy(s_cycles, scout_tune_cycles, sizeof(s_cycles));
+    memcpy(s_ticks, scout_tune_ticks, sizeof(s_ticks));
+
+    // 1. scout_arm_lead_lines clamping: default (0 -> 16 MiB), min (1 MiB), max (96 MiB X3D)
+    scout_l3_bytes = 0ULL;
+    if (scout_arm_lead_lines(1) != (512U << 10) >> 6) errs++;
+    if (scout_arm_lead_lines(2) != (1024U << 10) >> 6) errs++;
+    if (scout_arm_lead_lines(3) != (2048U << 10) >> 6) errs++;
+    scout_l3_bytes = 1ULL << 20;
+    if (scout_arm_lead_lines(1) != (128U << 10) >> 6) errs++;
+    if (scout_arm_lead_lines(2) != (256U << 10) >> 6) errs++;
+    if (scout_arm_lead_lines(3) != (512U << 10) >> 6) errs++;
+    scout_l3_bytes = 96ULL << 20;
+    if (scout_arm_lead_lines(3) != (4096U << 10) >> 6) errs++;
 
     scout_l3_bytes = 16ULL << 20;
     // Case A: Arm 0 (OFF) fastest -> scout_auto_paused = 1, choice = 0
@@ -577,6 +598,75 @@ int fa_test_scout_autotune(void) {
     scout_tune_apply_decision();
     if (scout_auto_paused != 0 || scout_auto_choice != 3) errs++;
     if (scout_lead_lines != scout_arm_lead_lines(3)) errs++;
+
+    // Case B2: Zero-tick arm guard returns cleanly with active=0, arm=-1
+    scout_tune_active = 1;
+    scout_tune_arm = 2;
+    scout_tune_ticks[2] = 0U;
+    scout_tune_apply_decision();
+    if (scout_tune_active != 0 || scout_tune_arm != -1) errs++;
+
+    // Case B3: 0.5% noise margin (199/200)
+    // 0.4% faster stays paused
+    scout_tune_cycles[0] = 10000ULL; scout_tune_ticks[0] = 1U;
+    scout_tune_cycles[1] = 9960ULL;  scout_tune_ticks[1] = 1U;
+    scout_tune_cycles[2] = 10050ULL; scout_tune_ticks[2] = 1U;
+    scout_tune_cycles[3] = 10100ULL; scout_tune_ticks[3] = 1U;
+    scout_tune_apply_decision();
+    if (scout_auto_paused != 1 || scout_auto_choice != 0) errs++;
+    // 0.6% faster activates Arm 2
+    scout_tune_cycles[2] = 9940ULL;  scout_tune_ticks[2] = 1U;
+    scout_tune_apply_decision();
+    if (scout_auto_paused != 0 || scout_auto_choice != 2) errs++;
+
+    // Case B4: Full scout_tune_on_enter/on_exit progression + re-arm cycle completion
+    cfg_scout_auto = 1;
+    cfg_scout_lead_kb = 0;
+    scout_topology_ok = 1;
+    scout_tune_tick = 0U;
+    scout_tune_next_rearm = 16384U;
+    scout_tune_active = 0;
+    scout_tune_arm = -1;
+    scout_tick_arr_cnt = 0U;
+    void *dummy_arr = (void *)(uintptr_t)0x1000;
+    for (int i = 0; i < 31; i++) {
+        scout_tune_on_enter(dummy_arr);
+        scout_tune_on_exit();
+    }
+    if (scout_tune_active != 0 || scout_tune_tick != 31U) errs++;
+    for (int i = 0; i < 128; i++) {
+        scout_tune_on_enter(dummy_arr);
+        volatile int spin = 0;
+        for (int j = 0; j < 16; j++) spin += j;
+        (void)spin;
+        scout_tune_on_exit();
+    }
+    if (scout_tune_active != 1 || scout_tune_tick != 159U) errs++;
+    for (int a = 0; a < 4; a++) {
+        if (scout_tune_ticks[a] != 32U) errs++;
+    }
+    scout_tune_on_enter(dummy_arr);
+    scout_tune_on_exit();
+    if (scout_tune_active != 0 || scout_tune_arm != -1 || scout_tune_tick != 160U ||
+        scout_tune_next_rearm != 160U + 16384U) errs++;
+    // Re-arm cycle must also terminate cleanly after 128 ticks
+    uint32_t rearm_t = scout_tune_next_rearm;
+    scout_tune_tick = rearm_t - 1U;
+    for (int i = 0; i < 128; i++) {
+        scout_tune_on_enter(dummy_arr);
+        volatile int spin = 0;
+        for (int j = 0; j < 16; j++) spin += j;
+        (void)spin;
+        scout_tune_on_exit();
+    }
+    if (scout_tune_active != 1) errs++;
+    for (int a = 0; a < 4; a++) {
+        if (scout_tune_ticks[a] != 32U) errs++;
+    }
+    scout_tune_on_enter(dummy_arr);
+    scout_tune_on_exit();
+    if (scout_tune_active != 0 || scout_tune_arm != -1 ||
+        scout_tune_next_rearm != rearm_t + 128U + 16384U) errs++;
 
     // Case C: per-surface lag_skip activates after 4 consecutive zero-wait high-resync calls
     ScoutSurfaceHint sh;
@@ -603,5 +693,12 @@ int fa_test_scout_autotune(void) {
     scout_tune_active = s_act; scout_tune_arm = s_arm;
     scout_auto_paused = s_paused; scout_auto_choice = s_choice;
     scout_tune_next_rearm = s_rearm; scout_tune_tick = s_tick;
+    cfg_scout_auto = s_cfg_auto; cfg_scout_lead_kb = s_cfg_lead;
+    scout_topology_ok = s_topo;
+    scout_tick_arr_cnt = s_arr_cnt;
+    scout_tune_enter_arm_valid = s_enter_valid;
+    scout_tune_t0 = s_t0;
+    memcpy(scout_tune_cycles, s_cycles, sizeof(s_cycles));
+    memcpy(scout_tune_ticks, s_ticks, sizeof(s_ticks));
     return errs;
 }
