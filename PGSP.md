@@ -21,7 +21,9 @@ When `FA_PGSP_RECORD` is set, `factorio_alloc` resolves target hooks at startup 
 Every profile embeds the executable's `NT_GNU_BUILD_ID` (or a synthesized `nobid-<entry>-<size>` fingerprint when absent, as on Factorio 1.1). `FA_PGSP_REPLAY` strictly rejects mismatched profiles so a profile from one Factorio binary is never applied to another.
 
 ### 2. Two-Pass Primary-Then-Children Recording
-Inside each sampled tick (`FA_PGSP_START..FA_PGSP_END` every `FA_PGSP_STRIDE` ticks), PGSP records in two separate passes so child pointers never scramble primary traversal order:
+Fixed sampling can miss objects that wake periodically. For example, ticks 50, 60 and 70 all end in zero. With `FA_PGSP_ROTATE=1`, the default window samples ticks 50, 63, 76, 89, 92, …, 1050. Both schedules take 101 samples. Rotation advances by three positions per interval, or by one for strides divisible by three, so it visits every phase. If the last interval is short, the sample is capped at `FA_PGSP_END`. Record a new profile to try this option. Replay needs no additional flag.
+
+Inside each sampled tick (`FA_PGSP_START..FA_PGSP_END` once per `FA_PGSP_STRIDE` interval), PGSP records in two separate passes so child pointers never scramble primary traversal order:
 
 - **Pass 1 (Wave 0 — primary lists):** Walks the active intrusive lists in `EntityOrderList`, `ControlBehaviorManager`, and `TransportLineManager` in exact simulation order.
 - **Pass 2 (Wave 1 — auto-calibrated children, `FA_PGSP_HOPS=0`, default):**
@@ -99,6 +101,7 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
 | `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
 | `FA_PGSP_STRIDE` | `10` | Tick interval between PGSP samples. |
+| `FA_PGSP_ROTATE` | `0` | Experimental recording only. Set to `1` to vary the sampled tick within each stride interval, keeping the sample count and profile format unchanged. |
 | `FA_PGSP_CHILDREN` | `1` | Enable Pass-2 child-pointer chasing (auto-calibrated 1/2-hop + multi-sample `CircuitNetwork` when `FA_PGSP_HOPS=0`). |
 | `FA_PGSP_HOPS` | `0` | Generic struct-offset-free N-pass BFS live-slot pointer scanner (`0`=auto-calibrated Pass 2, `1`–`6`=BFS hop depth). |
 | `FA_PGSP_HUB_CAP` | `32` | Per-sample fan-in threshold above which shared hubs are skipped during BFS expansion (`wave >= 2`). |

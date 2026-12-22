@@ -118,8 +118,19 @@ static unsigned long long pgsp_bfs_hub_skips;
 static unsigned long long pgsp_bfs_wave_hits[8];
 
 static inline int pgsp_sample_active_tick(uint32_t t) {
-    return t >= (uint32_t)cfg_pgsp_start && t <= (uint32_t)cfg_pgsp_end &&
-           ((t - (uint32_t)cfg_pgsp_start) % (uint32_t)cfg_pgsp_stride == 0U);
+    const uint32_t start = (uint32_t)cfg_pgsp_start, end = (uint32_t)cfg_pgsp_end;
+    if (t < start || t > end) return 0;
+    const uint32_t stride = (uint32_t)cfg_pgsp_stride;
+    const uint32_t elapsed = t - start;
+    const uint32_t phase = elapsed % stride;
+    if (!cfg_pgsp_rotate) return phase == 0U;
+
+    // Keep one sample per stride bucket so IDs and snapshot timing stay intact.
+    // Step by three unless it shares a factor with the stride.
+    const uint32_t step = stride % 3U ? 3U : 1U;
+    const uint32_t offset = (uint32_t)(((uint64_t)(elapsed / stride) * step) % stride);
+    const uint32_t last = end - (t - phase);
+    return phase == (offset < last ? offset : last);
 }
 
 static inline void pgsp_retire_sord(uint32_t *old_sord) {
@@ -1887,8 +1898,8 @@ static void pgsp_write_profile_locked(void) {
 
     char msg[384];
     int n = snprintf(msg, sizeof(msg),
-        "[FA PGSP] recorded %u arenas (ticks %d..%d stride %d ch=%d hops=%d hub=%d inner=%d scan=%d hub_skips=%llu waves=%llu), %llu hot / %llu active / %llu total objects -> %s\n",
-        nent, cfg_pgsp_start, cfg_pgsp_end, cfg_pgsp_stride, cfg_pgsp_children,
+        "[FA PGSP] recorded %u arenas (ticks %d..%d stride %d rotate=%d ch=%d hops=%d hub=%d inner=%d scan=%d hub_skips=%llu waves=%llu), %llu hot / %llu active / %llu total objects -> %s\n",
+        nent, cfg_pgsp_start, cfg_pgsp_end, cfg_pgsp_stride, cfg_pgsp_rotate, cfg_pgsp_children,
         cfg_pgsp_hops, cfg_pgsp_hub_cap, cfg_pgsp_inner_max, cfg_pgsp_scan_max,
         pgsp_bfs_hub_skips, pgsp_bfs_waves_run,
         tot_hot, tot_ranked, tot_ords, cfg_pgsp_record);

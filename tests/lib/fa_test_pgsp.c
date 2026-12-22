@@ -714,6 +714,50 @@ int fa_test_pgsp_enm_ffm_and_retire(void) {
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
 
+int fa_test_pgsp_sampling(void) {
+    ensure_init();
+    const int start = cfg_pgsp_start, end = cfg_pgsp_end;
+    const int stride = cfg_pgsp_stride, rotate = cfg_pgsp_rotate;
+    int errs = 0;
+    cfg_pgsp_start = 50;
+    cfg_pgsp_end = 1050;
+    cfg_pgsp_stride = 10;
+    for (int mode = 0; mode <= 1; mode++) {
+        cfg_pgsp_rotate = mode;
+        uint32_t count = 0, phases = 0;
+        for (uint32_t t = 0; t <= 1060U; t++) {
+            if (!pgsp_sample_active_tick(t)) continue;
+            uint32_t expected = 50U + 10U * count + (mode ? (3U * count) % 10U : 0U);
+            if (t != expected || pgsp_sample_id_for_tick(t) != count + 1U) errs++;
+            phases |= 1U << (t % 10U);
+            count++;
+        }
+        if (count != 101U || phases != (mode ? 0x3ffU : 1U)) errs++;
+    }
+
+    // One complete phase cycle, followed by every possible partial bucket.
+    cfg_pgsp_rotate = 1;
+    for (uint32_t s = 1; s <= 16U; s++) {
+        cfg_pgsp_stride = (int)s;
+        for (uint32_t tail = 0; tail < s; tail++) {
+            cfg_pgsp_end = (int)(50U + (s + 1U) * s + tail);
+            uint32_t count = 0, phases = 0;
+            for (uint32_t t = 49; t <= (uint32_t)cfg_pgsp_end + s; t++) {
+                if (!pgsp_sample_active_tick(t)) continue;
+                if (t > (uint32_t)cfg_pgsp_end || pgsp_sample_id_for_tick(t) != count + 1U) errs++;
+                if (count < s) phases |= 1U << ((t - 50U) % s);
+                count++;
+            }
+            if (count != s + 2U || phases != (1U << s) - 1U) errs++;
+        }
+    }
+    cfg_pgsp_start = start;
+    cfg_pgsp_end = end;
+    cfg_pgsp_stride = stride;
+    cfg_pgsp_rotate = rotate;
+    return errs ? -1 : 0;
+}
+
 int fa_test_pgsp_hardening(void) {
     ensure_init();
     int errs = 0;
