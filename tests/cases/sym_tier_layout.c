@@ -275,6 +275,8 @@ int main(int argc, char **argv) {
     test_sym_lookup_and_unwrap();
     CHECK(fa_test_func_arena_ops() == 0, "func_arena_find and insert");
     CHECK(fa_test_tier_alloc_check() == 0, "tier cold_start_page and eff_cold");
+    CHECK(fa_test_surf_shard() == 0, "FA_SURF_SHARD per-surface sharding and PGSP preservation");
+    CHECK(fa_test_surf_shard_fork_check() == 0, "tls_surf_shard cleared in fork child");
     test_remap_edge_cases();
 
     // Verify FA_INHERIT and FA_INHERIT_STATS stripping and FA_STATS=2 exit path

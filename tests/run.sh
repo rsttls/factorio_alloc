@@ -155,6 +155,7 @@ MATRIX=(
     "FA_SYM=0 FA_PC_SHIFT=16"
     "FA_SYM=0"
     "FA_SYM_CAT=1"
+    "FA_SURF_SHARD=1"
     "FA_TIER=2"
     "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"

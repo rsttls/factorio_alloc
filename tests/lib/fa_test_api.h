@@ -92,6 +92,8 @@ FA_TEST_HOOK void   fa_test_sym_format(const char *mangled, char *out, size_t ca
 FA_TEST_HOOK void   fa_test_sym_parse_build_id(const uint8_t *note, size_t sz, char *out_bid, size_t cap);
 FA_TEST_HOOK int    fa_test_func_arena_ops(void);
 FA_TEST_HOOK int    fa_test_tier_alloc_check(void);
+FA_TEST_HOOK int    fa_test_surf_shard(void);
+FA_TEST_HOOK int    fa_test_surf_shard_fork_check(void);
 FA_TEST_HOOK int    fa_test_unwrap_check(uintptr_t pc);
 FA_TEST_HOOK int32_t fa_test_unwrap_decode_buf(const uint8_t *buf, size_t len, size_t pc_off);
 
