@@ -96,7 +96,19 @@ static uint8_t             pgsp_has_w0[MAX_ARENAS];
 #define PGSP_TICK_ARRS 256U
 static void               *pgsp_tick_arrs[PGSP_TICK_ARRS];
 static uint32_t            pgsp_tick_arr_cnt;
-static int                 pgsp_has_tick_hook;
+enum { PGSP_CLOCK_UNSET, PGSP_CLOCK_CBM, PGSP_CLOCK_EOL, PGSP_CLOCK_TLM };
+static int pgsp_clock;
+
+// An installed ControlBehaviorManager hook may never run on a map without
+// active circuits. Pick a single observed source per recording instead.
+static int pgsp_clock_is(int source) {
+    if (pgsp_step_clock) return 0;
+    int clock = __atomic_load_n(&pgsp_clock, __ATOMIC_ACQUIRE);
+    if (clock == PGSP_CLOCK_UNSET &&
+        __atomic_compare_exchange_n(&pgsp_clock, &clock, source, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    return clock == source;
+}
 
 // Flat double-buffered BFS wave queues (lazily allocated when cfg_pgsp_hops > 0)
 #define PGSP_BFS_MAX_NODES (1U << 21) // 2,097,152 nodes (32 MiB virtual each)
@@ -788,13 +800,15 @@ static inline void pgsp_merge_list_plan(FaListPlan *dst, const FaListPlan *cand)
     if (cand->body_bytes > dst->body_bytes) dst->body_bytes = cand->body_bytes;
 }
 
+static void pgsp_advance_clock(void) {
+    uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
+    pgsp_maybe_snapshot(t);
+    pgsp_maybe_finish_auto_record(t);
+}
+
 static void pgsp_record_eol_common(void *arr) {
-    if (!pgsp_has_tick_hook && pgsp_eol_tick_advance(arr)) {
-        uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
-        pgsp_maybe_snapshot(t);
-        // The first tick after the recording window never passes the sampling guard.
-        pgsp_maybe_finish_auto_record(t);
-    }
+    if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
+    if (pgsp_clock_is(PGSP_CLOCK_EOL) && pgsp_eol_tick_advance(arr)) pgsp_advance_clock();
     uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE)) return;
 
@@ -889,8 +903,9 @@ static void hook_eol_update_2arg(void *arr, void *iter) {
 }
 
 static void pgsp_record_cbm_common(void *cbm_ptr) {
-    uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
-    pgsp_maybe_snapshot(t);
+    if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
+    if (pgsp_clock_is(PGSP_CLOCK_CBM)) pgsp_advance_clock();
+    uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
             uint16_t sid = pgsp_sample_id_for_tick(t);
             uint8_t *cbm = (uint8_t *)cbm_ptr;
@@ -1032,7 +1047,6 @@ static void pgsp_record_cbm_common(void *cbm_ptr) {
             }
             futex_unlock(&pgsp_rec_lock);
         }
-    pgsp_maybe_finish_auto_record(t);
 }
 
 static void hook_cbm_record(void *cbm_ptr, uint32_t worker_idx) {
@@ -1426,16 +1440,13 @@ static void install_pgsp_hooks(void) {
     if (fa_cbm.valid && !orig_cbm_update && !cb_detour_active) {
         ok_cbm = install_trampoline_auto(fa_cbm.addr, fa_cbm.func_len,
                                          (void *)&hook_cbm_record, (void **)&orig_cbm_update);
-        if (ok_cbm) pgsp_has_tick_hook = 1;
     } else if (orig_cbm_update || cb_detour_active) {
         ok_cbm = 1;
-        pgsp_has_tick_hook = 1;
     }
     if (fa_tlm.valid && !orig_tlm_raw && !tl_detour_active) {
         if (fa_tlm.is_v11) {
             ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
                                              (void *)&hook_tlm_record_11, &orig_tlm_raw);
-            if (ok_tlm) pgsp_has_tick_hook = 1;
         } else {
             ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
                                              (void *)&hook_tlm_record_2x, &orig_tlm_raw);
@@ -1443,6 +1454,7 @@ static void install_pgsp_hooks(void) {
     } else if (orig_tlm_raw) {
         ok_tlm = 1;
     }
+    if (ok_tlm && fa_tlm.is_v11) pgsp_clock = PGSP_CLOCK_TLM;
     if (cfg_pgsp_ext > 0) {
         if (fa_enm.valid && !orig_enm_raw && !scout_enm_detour_active) {
             void *eh = fa_enm.is_v11 ? (void *)&hook_enm_record_11 : (void *)&hook_enm_record_2x;
@@ -1699,6 +1711,14 @@ static int pgsp_build_chunk_tmap(uint16_t a, uint32_t snap, uint32_t *tmap,
 
 // Caller holds pgsp_rec_lock
 static void pgsp_write_profile_locked(void) {
+    if (cfg_stats) {
+        char msg[128];
+        const char *clock = pgsp_step_clock ? "step" : pgsp_clock == PGSP_CLOCK_TLM ? "tlm" :
+                            pgsp_clock == PGSP_CLOCK_CBM ? "cbm" : pgsp_clock == PGSP_CLOCK_EOL ? "eol" : "none";
+        int n = snprintf(msg, sizeof(msg), "[FA PGSP] clock=%s ticks_seen=%u\n",
+                         clock, __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE));
+        fa_write_stderr_sn(msg, sizeof(msg), n);
+    }
     if (cfg_pgsp_hops > 0 && pgsp_w0_len > 0U) {
         pgsp_flush_bfs();
     }
@@ -1927,6 +1947,7 @@ static void pgsp_maybe_finish_auto_record(uint32_t t) {
 
 // Caller holds pgsp_rec_lock
 static void pgsp_reset_record_state_locked(void) {
+    pgsp_clock = PGSP_CLOCK_UNSET;
     pgsp_tick = 0U;
     __atomic_store_n(&pgsp_snapped, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&auto_pgsp_done_write, 0, __ATOMIC_RELEASE);

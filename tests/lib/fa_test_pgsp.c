@@ -1665,9 +1665,9 @@ int fa_test_auto_pgsp_e2e(void) {
     }
     // Without CBM or 1.1 TLM, a repeated surface advances the fallback clock.
     // Finish only after every surface on the last sampled tick had its turn.
-    int saved_tick_hook = pgsp_has_tick_hook, saved_start = cfg_pgsp_start;
+    int saved_tick_hook = pgsp_clock, saved_start = cfg_pgsp_start;
     FaEolInfo saved_eol = fa_eol;
-    pgsp_has_tick_hook = 0;
+    pgsp_clock = 0;
     cfg_pgsp_start = cfg_pgsp_end;
     pgsp_tick = (uint32_t)cfg_pgsp_end - 1U;
     pgsp_snapped = 1; // Synthetic ordinal snapshot above.
@@ -1683,7 +1683,7 @@ int fa_test_auto_pgsp_e2e(void) {
     if (pgsp_tick != 11U || pgsp_rec_active || !auto_pgsp_done_write) errs++;
     fa_eol = saved_eol;
     cfg_pgsp_start = saved_start;
-    pgsp_has_tick_hook = saved_tick_hook;
+    pgsp_clock = saved_tick_hook;
 
     // 2nd load: hit -> loads 2 entries, attaches a_empty, skips a_busy
     hook_map_load_data(s1, s2, s3, s4);
@@ -1928,4 +1928,48 @@ int fa_test_pgsp_enm11_cat_and_hbm(void) {
     pgsp_hbm_last_tick = s_hbm_lt;
 
     return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
+}
+
+static uint64_t pgsp_test_step(void *counter) {
+    return ++*(uint32_t *)counter;
+}
+
+int fa_test_pgsp_clock(void) {
+    int active = pgsp_rec_active, step = pgsp_step_clock, clock = pgsp_clock;
+    int start = cfg_pgsp_start, snap = pgsp_snapped, errs = 0;
+    uint32_t tick = pgsp_tick, count = 0, other = 0;
+    void *orig = orig_pin_tick_raw;
+    orig_pin_tick_raw = (void *)&pgsp_test_step;
+    cfg_pgsp_start = 10;
+    pgsp_snapped = 0;
+    pgsp_tick = pgsp_tick_arr_cnt = 0;
+    pgsp_rec_active = 1;
+    pgsp_clock = PGSP_CLOCK_UNSET;
+    pgsp_step_clock = 0;
+    pgsp_record_eol_common(&count);
+    pgsp_record_eol_common(&other);
+    pgsp_record_eol_common(&count);
+    pgsp_record_cbm_common(NULL);
+    if (pgsp_tick != 2 || pgsp_clock != PGSP_CLOCK_EOL) errs++;
+    pgsp_clock = PGSP_CLOCK_UNSET;
+    pgsp_record_cbm_common(NULL);
+    pgsp_record_eol_common(&other);
+    if (pgsp_tick != 3 || pgsp_clock != PGSP_CLOCK_CBM) errs++;
+    pgsp_step_clock = 1;
+    if (hook_pin_tick(&count) != 1) errs++;
+    pgsp_record_cbm_common(NULL);
+    pgsp_record_cbm_common(NULL);
+    pgsp_record_eol_common(&count);
+    if (hook_pin_tick(&count) != 2 || pgsp_tick != 5) errs++;
+    pgsp_rec_active = 0;
+    if (hook_pin_tick(&count) != 3 || pgsp_tick != 5) errs++;
+    orig_pin_tick_raw = orig;
+    cfg_pgsp_start = start;
+    pgsp_tick_arr_cnt = 0;
+    pgsp_rec_active = active;
+    pgsp_step_clock = step;
+    pgsp_clock = clock;
+    pgsp_tick = tick;
+    pgsp_snapped = snap;
+    return errs;
 }

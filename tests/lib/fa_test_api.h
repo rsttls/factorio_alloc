@@ -154,6 +154,7 @@ FA_TEST_HOOK int    fa_test_pgsp_tight(void);
 FA_TEST_HOOK int    fa_test_pgsp_replay_full(const char *path);
 FA_TEST_HOOK int    fa_test_pgsp_bfs_3hop(void);
 FA_TEST_HOOK int    fa_test_pgsp_enm_ffm_and_retire(void);
+FA_TEST_HOOK int    fa_test_pgsp_clock(void);
 FA_TEST_HOOK int    fa_test_pgsp_sampling(void);
 FA_TEST_HOOK int    fa_test_pgsp_hardening(void);
 FA_TEST_HOOK int    fa_test_pgsp_chunk_morton(void);

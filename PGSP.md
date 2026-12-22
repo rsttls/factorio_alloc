@@ -15,12 +15,14 @@ See [README.md](README.md) for the core allocator, [PREFETCHING.md](PREFETCHING.
 When `FA_PGSP_RECORD` is set, `factorio_alloc` resolves target hooks at startup from `.symtab` and decodes struct offsets directly from machine code (see [PREFETCHING.md](PREFETCHING.md) for decoder details):
 
 - **`EntityOrderList::update`** — supports both Factorio `1.1` (2-arg ABI, `stride=0x20`, `count=+0x18`) and `2.0`/`2.1+` (3-arg ABI, `stride=0x58`, `count=+0x50`).
-- **`ControlBehaviorManager::update`** — Factorio `2.0`/`2.1+` (also drives the tick counter; decodes `begin`, `end`, `GenericOnOffControlBehavior` delta, and `red`/`green` `CircuitNetwork` offsets).
+- **`ControlBehaviorManager::update`** — Factorio `2.0`/`2.1+` (can drive the tick counter when it runs before the first entity update; decodes `begin`, `end`, `GenericOnOffControlBehavior` delta, and `red`/`green` `CircuitNetwork` offsets).
 - **`TransportLineManager::update`** — supports both `2.0`/`2.1+` and `1.1` (`TransportLineUpdateState::update`, which also serves as the tick counter on `1.1` where `ControlBehaviorManager` does not exist).
 
 Every profile embeds the executable's `NT_GNU_BUILD_ID` (or a synthesized `nobid-<entry>-<size>` fingerprint when absent, as on Factorio 1.1). `FA_PGSP_REPLAY` strictly rejects mismatched profiles so a profile from one Factorio binary is never applied to another.
 
 ### 2. Two-Pass Primary-Then-Children Recording
+On 2.x the first observed control-behavior or entity-list callback selects the clock for that recording. The entity-list fallback counts a new tick when a surface repeats. For a clock independent of optional managers or surface order, set `FA_PGSP_STEP=1` during recording. This shares the pinning trampoline for `Scenario::updateStep`, including on Auto-PGSP misses. If discovery or prologue validation fails, PGSP retains the normal clock. Check `clock=` and `ticks_seen=` with `FA_STATS=1`.
+
 Fixed sampling can miss objects that wake periodically. For example, ticks 50, 60 and 70 all end in zero. With `FA_PGSP_ROTATE=1`, the default window samples ticks 50, 63, 76, 89, 92, …, 1050. Both schedules take 101 samples. Rotation advances by three positions per interval, or by one for strides divisible by three, so it visits every phase. If the last interval is short, the sample is capped at `FA_PGSP_END`. Record a new profile to try this option. Replay needs no additional flag.
 
 Inside each sampled tick (`FA_PGSP_START..FA_PGSP_END` once per `FA_PGSP_STRIDE` interval), PGSP records in two separate passes so child pointers never scramble primary traversal order:
@@ -99,6 +101,7 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_RECORD` | *(unset)* | Output path for Pass-1 PGSP v2 recording (`.symtab` + auto-decoded offsets across Factorio 1.1, 2.0, 2.1+). |
 | `FA_PGSP_REPLAY` | *(unset)* | Input path for Pass-2 PGSP v2 replay (pure `LD_PRELOAD`, zero binary patching, strictly BuildID-verified). |
 | `FA_PGSP_TIGHT` | `0` | Experimental manual replay. Set to `16` or `32` to round new streaming arenas to that byte quantum. Reuse the same v2 profile for both runs. |
+| `FA_PGSP_STEP` | `0` | Request the shared scenario-step recording clock on 2.x. |
 | `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
 | `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
 | `FA_PGSP_STRIDE` | `10` | Tick interval between PGSP samples. |
