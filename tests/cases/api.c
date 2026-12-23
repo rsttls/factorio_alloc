@@ -249,7 +249,10 @@ static void test_alignment(void) {
     free(odd);
     errno = 0;
     invalid_align = 0;
-    CHECK(aligned_alloc(invalid_align, 16) == NULL && errno == EINVAL, "aligned_alloc(0) must fail with EINVAL");
+    odd = aligned_alloc(invalid_align, 16);
+    odd_err = errno;
+    CHECK(odd ? malloc_from_libc() : odd_err == EINVAL, "aligned_alloc(0) must fail with EINVAL");
+    free(odd);
 
     // 1 GiB alignment goes to the OS fallback, its usable size may be close to 1 GiB
     // so only the requested bytes are written

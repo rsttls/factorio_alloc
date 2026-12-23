@@ -63,10 +63,11 @@ static void test_unwrap(void) {
 static void test_remap_edge_cases(void) {
     CHECK(fa_test_remap_2m(0x200000, 0x200000, PROT_READ) == 0, "empty remap range");
     CHECK(fa_test_remap_2m(0x1000, 0x100000, PROT_READ) == 0, "sub 2 MiB remap range");
-    // Self overlap guard rejects range containing remap_range_2m inside libfa_test.so
+    // Self overlap guard rejects range containing remap_range_2m inside the library.
+    // A 2 MiB boundary can lie between it and the hook, so take one more range on each side.
     uintptr_t lib_fn = (uintptr_t)&fa_test_remap_2m;
-    uintptr_t a0 = lib_fn & ~((uintptr_t)(2UL << 20) - 1UL);
-    CHECK(fa_test_remap_2m(a0, a0 + (4UL << 20), PROT_READ | PROT_EXEC) == 0,
+    uintptr_t a0 = (lib_fn & ~((uintptr_t)(2UL << 20) - 1UL)) - (2UL << 20);
+    CHECK(fa_test_remap_2m(a0, a0 + (6UL << 20), PROT_READ | PROT_EXEC) == 0,
           "remap self overlap rejected");
     // Unaligned 4 MiB anonymous mapping preserves full bytes if remapped or kept
     size_t map_sz = 4UL << 20;
@@ -74,10 +75,9 @@ static void test_remap_edge_cases(void) {
                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(buf != MAP_FAILED, "mmap 4 MiB");
     for (size_t i = 0; i < map_sz; i += 4096) buf[i] = (uint8_t)((i >> 12) ^ 0x5a);
-    size_t remapped = fa_test_remap_2m((uintptr_t)buf, (uintptr_t)buf + map_sz,
-                                       PROT_READ | PROT_WRITE);
-    CHECK(remapped == 0 || remapped == (2UL << 20) || remapped == (4UL << 20),
-          "remap returned %zu", remapped);
+    size_t want = ((uintptr_t)buf & ((2UL << 20) - 1UL)) ? 2UL << 20 : 4UL << 20;
+    size_t remapped = remap_with_retry((uintptr_t)buf, (uintptr_t)buf + map_sz, PROT_READ | PROT_WRITE);
+    CHECK(remapped == want || (remapped == 0 && !thp_collapse_works()), "remap returned %zu", remapped);
     int intact = 1;
     for (size_t i = 0; i < map_sz; i += 4096) {
         if (buf[i] != (uint8_t)((i >> 12) ^ 0x5a)) { intact = 0; break; }
@@ -152,20 +152,8 @@ int main(int argc, char **argv) {
     test_remap_edge_cases();
 
     // Verify FA_INHERIT and FA_INHERIT_STATS stripping and FA_STATS=2 exit path
-    char derived_lib[512];
-    const char *lib_path = getenv("FA_TEST_LIB_PATH");
-    if (!lib_path || !lib_path[0]) {
-        const char *slash = strrchr(argv[0], '/');
-        if (slash && (size_t)(slash - argv[0]) + 20 < sizeof(derived_lib)) {
-            size_t dlen = (size_t)(slash - argv[0]);
-            memcpy(derived_lib, argv[0], dlen);
-            snprintf(derived_lib + dlen, sizeof(derived_lib) - dlen, "/libfa_test.so");
-            lib_path = derived_lib;
-        } else {
-            lib_path = "build/libfa_test.so";
-        }
-    }
-    REQUIRE(access(lib_path, R_OK) == 0, "libfa_test.so readable at %s", lib_path);
+    const char *lib_path = malloc_library();
+    REQUIRE(lib_path, "cannot find the allocator library");
     run_inherit_case(argv[0], lib_path, 0, 0);
     run_inherit_case(argv[0], lib_path, 1, 0);
     run_inherit_case(argv[0], lib_path, 0, 1);

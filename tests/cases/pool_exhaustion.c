@@ -33,6 +33,7 @@ int main(void) {
     if (has_test_hooks()) {
         printf("pool_exhaustion: pool %lu MiB\n", (unsigned long)(info.pool_size >> 20));
         if (info.pool_size > ((size_t)256 << 20)) {
+            CHECK(env_int("FA_TEST_POOL_MB", 0) <= 0, "FA_TEST_POOL_MB did not limit the pool");
             printf("pool_exhaustion: pool is not limited, set FA_TEST_POOL_MB and FA_FORCE_INIT=1, skipping\n");
             return test_finish("pool_exhaustion");
         }

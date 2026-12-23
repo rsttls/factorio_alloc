@@ -75,15 +75,17 @@ int fa_test_cb_vt_collision_stress(void) {
 
     pthread_t th[8];
     CbCollArg args[8];
-    for (int i = 0; i < 8; i++) {
-        args[i].targets = targets;
-        args[i].n_targets = 2;
-        args[i].iters = 4000;
-        args[i].errs = 0;
-        pthread_create(&th[i], NULL, cb_coll_worker, &args[i]);
+    int started = 0;
+    for (; started < 8; started++) {
+        CbCollArg *a = &args[started];
+        a->targets = targets;
+        a->n_targets = 2;
+        a->iters = 4000;
+        a->errs = 0;
+        if (pthread_create(&th[started], NULL, cb_coll_worker, a) != 0) break;
     }
-    int total_errs = 0;
-    for (int i = 0; i < 8; i++) {
+    int total_errs = 8 - started;
+    for (int i = 0; i < started; i++) {
         pthread_join(th[i], NULL);
         total_errs += args[i].errs;
     }
@@ -343,13 +345,16 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     } else {
         pthread_t th[8];
         CbRunArg args[8];
-        for (int w = 0; w < n_workers; w++) {
-            args[w].update = update;
-            args[w].cbm = &cbm;
-            args[w].widx = (uint32_t)w;
-            pthread_create(&th[w], NULL, cb_run_worker, &args[w]);
+        int started = 0;
+        for (; started < n_workers; started++) {
+            CbRunArg *a = &args[started];
+            a->update = update;
+            a->cbm = &cbm;
+            a->widx = (uint32_t)started;
+            if (pthread_create(&th[started], NULL, cb_run_worker, a) != 0) break;
         }
-        for (int w = 0; w < n_workers; w++) pthread_join(th[w], NULL);
+        g_cb_errs += n_workers - started;
+        for (int w = 0; w < started; w++) pthread_join(th[w], NULL);
     }
 
     int total_v = 0;

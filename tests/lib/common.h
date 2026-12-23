@@ -7,6 +7,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -75,6 +76,13 @@ static inline FaTestInfo test_info(void) {
     memset(&info, 0, sizeof(info));
     if (fa_test_info) fa_test_info(&info);
     return info;
+}
+
+// Path of the preloaded allocator, NULL when malloc comes from libc
+static inline const char *malloc_library(void) {
+    Dl_info info;
+    if (!dladdr((void *)(uintptr_t)&malloc, &info) || !info.dli_fname) return NULL;
+    return strstr(info.dli_fname, "libc.so") ? NULL : info.dli_fname;
 }
 
 static inline int env_int(const char *name, int def) {
@@ -156,6 +164,28 @@ static inline void *test_mmap(size_t bytes) {
         exit(2);
     }
     return p;
+}
+
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25
+#endif
+
+// True when the kernel gives anonymous memory a 2 MiB page on request
+static inline int thp_collapse_works(void) {
+    const uintptr_t huge = (uintptr_t)2 << 20;
+    void *map = test_mmap(2 * huge);
+    void *p = (void *)(((uintptr_t)map + huge - 1) & ~(huge - 1));
+    memset(p, 1, huge);
+    int ok = madvise(p, huge, MADV_COLLAPSE) == 0;
+    munmap(map, 2 * huge);
+    return ok;
+}
+
+// The kernel can be short of free 2 MiB pages for a moment
+static inline size_t remap_with_retry(uintptr_t start, uintptr_t end, int prot) {
+    size_t n = 0;
+    for (int i = 0; i < 20 && n == 0; i++) n = fa_test_remap_2m(start, end, prot);
+    return n;
 }
 
 static inline long rss_kb(void) {

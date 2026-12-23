@@ -21,13 +21,13 @@ int main(void) {
     // Multi worker cb_vt_cache collision stress
     CHECK(fa_test_cb_vt_stress() == 0, "cb_vt_cache multi worker stress");
 
-    // Anonymous 2 MiB remap preserves all bytes and returns 0 or 2 MiB
+    // Anonymous 2 MiB remap preserves all bytes, only a kernel without huge pages refuses it
     void *mem = mmap(NULL, 4UL << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(mem != MAP_FAILED, "mmap 4 MiB");
     uintptr_t s = ((uintptr_t)mem + (2UL << 20) - 1UL) & ~((2UL << 20) - 1UL);
     memset((void *)s, 0x42, 2UL << 20);
-    size_t remapped = fa_test_remap_2m(s, s + (2UL << 20), PROT_READ | PROT_WRITE);
-    CHECK(remapped == 0 || remapped == (2UL << 20), "remap_range_2m return %zu", remapped);
+    size_t remapped = remap_with_retry(s, s + (2UL << 20), PROT_READ | PROT_WRITE);
+    CHECK(remapped == (2UL << 20) || (remapped == 0 && !thp_collapse_works()), "remap_range_2m return %zu", remapped);
     int intact = 1;
     const uint8_t *bp = (const uint8_t *)s;
     for (size_t off = 0; off < (2UL << 20); off += 4096) {

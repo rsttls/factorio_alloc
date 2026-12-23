@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
     }
     long rss_after = rss_kb();
     FaTestInfo after = test_info();
-    REQUIRE(rss_before >= 0 && rss_after >= 0, "cannot read RSS from /proc/self/status");
+    REQUIRE(rss_before >= 0 && rss_after >= 0, "cannot read RSS from /proc/self/statm");
     printf("thread_churn %d sequential threads: rss %+ld KiB, meta %+ld KiB, %.1fs\n", threads,
            rss_after - rss_before, (long)(after.meta_bump - before.meta_bump) / 1024, now_sec() - t0);
     CHECK(rss_after - rss_before < 64 * 1024, "RSS grew by %ld KiB over %d threads", rss_after - rss_before, threads);
