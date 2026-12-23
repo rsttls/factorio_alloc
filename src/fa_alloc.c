@@ -314,7 +314,20 @@ extern void _IO_list_lock(void) __attribute__((weak));
 extern void _IO_list_unlock(void) __attribute__((weak));
 extern void _IO_list_resetlock(void) __attribute__((weak));
 
+// A single thread can only hold a lock when fork runs in a signal handler that
+// interrupted it. Waiting would never end then, glibc skips its malloc locks as well.
+extern char __libc_single_threaded __attribute__((weak));
+
+static int single_threaded(void) {
+    if (&__libc_single_threaded) return __libc_single_threaded != 0;
+    // glibc before 2.32 reads this flag of the thread header in fork
+    int multiple_threads;
+    __asm__ volatile("movl %%fs:0x18, %0" : "=r"(multiple_threads));
+    return multiple_threads == 0;
+}
+
 static void atfork_prepare(void) {
+    if (single_threaded()) return;
     if (_IO_list_lock) _IO_list_lock();
     futex_lock(&pc_lock);
     uint16_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
@@ -329,11 +342,14 @@ static void atfork_prepare(void) {
 }
 
 static void atfork_parent(void) {
+    uint16_t n = atfork_arena_count;
+    if (n == 0) return;
+    atfork_arena_count = 0;
     futex_unlock(&os_lock);
     futex_unlock(&meta_lock);
     futex_unlock(&pool_lock);
     futex_unlock(&huge_lock);
-    for (uint16_t i = atfork_arena_count; i > 0; i--) {
+    for (uint16_t i = n; i > 0; i--) {
         futex_unlock(&arenas[i - 1U].lock);
     }
     futex_unlock(&pc_lock);
@@ -341,11 +357,14 @@ static void atfork_parent(void) {
 }
 
 static void atfork_child(void) {
+    uint16_t n = atfork_arena_count;
+    if (n == 0) return;
+    atfork_arena_count = 0;
     __atomic_store_n(&os_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&meta_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&pool_lock, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&huge_lock, 0, __ATOMIC_RELEASE);
-    for (uint16_t i = atfork_arena_count; i > 0; i--) {
+    for (uint16_t i = n; i > 0; i--) {
         __atomic_store_n(&arenas[i - 1U].lock, 0, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pc_lock, 0, __ATOMIC_RELEASE);

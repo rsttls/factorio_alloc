@@ -182,7 +182,7 @@ static uint32_t       os_cap;
 static uint32_t       os_count;
 static uint32_t       os_used;
 static int            os_lock;
-static uint16_t       atfork_arena_count;
+static uint16_t       atfork_arena_count; // 0 while fork holds no locks
 
 // Runtime configuration flags (tuned defaults from Factorio 1.1 & 2.0 PMU/UPS sweeps)
 static int            cfg_pool_gb      = 0;  // 0 = auto-claim all free 1 GiB hugepages (up to MAX_POOL_GB)

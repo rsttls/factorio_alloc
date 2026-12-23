@@ -1,8 +1,11 @@
 // fork() next to a library that has its own fork handlers and locks, and next to
 // threads that use streams. Every scenario runs in its own process group and is
-// killed when it hangs. Also covers a first malloc that comes from setenv.
+// killed when it hangs. Also covers a first malloc that comes from setenv and
+// fork() in a signal handler.
 #include "common.h"
 #include "early_lib.h"
+
+#include <sys/time.h>
 
 #define WORKERS     4
 #define FORKS       300
@@ -86,6 +89,39 @@ static void streams(void) {
     fork_loop(stream_worker);
 }
 
+static volatile sig_atomic_t handled;
+
+static void fork_in_handler(int sig) {
+    (void)sig;
+    int saved_errno = errno, st = 0;
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    handled = pid > 0 && st == 0 ? 1 : -1;
+    errno = saved_errno;
+}
+
+// The signal often interrupts malloc and free while they hold a lock.
+// glibc allows this in a process with a single thread.
+static void signal_handlers(void) {
+    uint64_t rng = 1;
+    void *slots[64] = { NULL };
+    signal(SIGALRM, fork_in_handler);
+    for (int i = 0; i < FORKS * 4; i++) {
+        struct itimerval once = { { 0, 0 }, { 0, 20 + (int)rng_below(&rng, 200) } };
+        handled = 0;
+        REQUIRE(setitimer(ITIMER_REAL, &once, NULL) == 0, "setitimer");
+        while (!handled) {
+            int k = (int)rng_below(&rng, 64);
+            free(slots[k]);
+            slots[k] = malloc(1 + rng_below(&rng, rng_below(&rng, 8) ? 4000 : 200000));
+        }
+        CHECK(handled == 1, "fork %d in a signal handler failed", i);
+    }
+    for (int k = 0; k < 64; k++) free(slots[k]);
+    heap_check("after forks in a signal handler");
+}
+
 static void first_malloc_in_setenv(void) {
     // The allocator removes itself from the environment of a target process
     const char *lib = malloc_library();
@@ -126,5 +162,6 @@ int main(int argc, char **argv) {
     scenario("fork handlers that allocate", handlers_allocate);
     scenario("fork handlers that lock", handlers_lock);
     scenario("fork while streams are in use", streams);
+    scenario("fork in a signal handler", signal_handlers);
     return test_finish("fork_handlers");
 }
