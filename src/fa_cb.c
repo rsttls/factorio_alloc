@@ -7,7 +7,7 @@
 #include <cpuid.h>
 
 typedef enum { CB_FULL_T0, CB_FULL_NTA, CB_BATCH_ONLY } CbProfile;
-static int cb_write_active, cb_early_active;
+static int cb_write_active;
 
 static int cb_has_prefetchw(void) {
     unsigned a, b, c, d;
@@ -131,55 +131,6 @@ typedef struct {
     cb_update_fn fn;
 } CbPending;
 
-typedef struct {
-    uintptr_t pool, red_delta, wire_span;
-    size_t valid_starts;
-} CbLookahead;
-
-static inline CbLookahead cb_lookahead(const FaCbmInfo *layout, uintptr_t pool, size_t bytes) {
-    // The decoder guarantees red precedes green. Count the red addresses
-    // that leave room through the last byte of the green pointer.
-    uintptr_t span = layout->goocb_grn_off - layout->goocb_red_off;
-    size_t need = span + sizeof(void *);
-    return (CbLookahead){
-        .pool = pool,
-        .red_delta = (uintptr_t)(intptr_t)layout->goocb_delta + layout->goocb_red_off,
-        .wire_span = span,
-        .valid_starts = bytes < need ? 0 : bytes - need + 1,
-    };
-}
-
-typedef struct {
-    const void *red, *grn;
-} CbWireHints;
-
-// The predicted layout can be wrong. Use unsigned address arithmetic
-// and redirect both hints to the behavior itself if either field falls outside.
-static inline __attribute__((always_inline))
-CbWireHints cb_early_targets(const void *p, const CbLookahead *early) {
-    uintptr_t red = (uintptr_t)p + early->red_delta;
-    uintptr_t grn = red + early->wire_span;
-    // GCC can turn two ternaries back into a branch in the warm-up loop.
-    // Share one unsigned comparison across both conditional moves.
-    __asm__("cmp %[limit], %[off]\n\t"
-            "cmovae %[item], %[red]\n\t"
-            "cmovae %[item], %[grn]"
-            : [red] "+&r"(red), [grn] "+r"(grn)
-            : [off] "r"(red - early->pool), [limit] "rm"(early->valid_starts), [item] "r"(p)
-            : "cc");
-    return (CbWireHints){ (const void *)red, (const void *)grn };
-}
-
-static inline __attribute__((always_inline))
-void cb_stage0(const void *p, const CbVtEntry *last, const CbLookahead *early) {
-    __builtin_prefetch(p, 0, 3);
-    if (early && __builtin_expect(last->is_goocb, 1)) {
-        CbWireHints hints = cb_early_targets(p, early);
-        __builtin_prefetch(hints.red, 0, 0);
-        __builtin_prefetch(hints.grn, 0, 0);
-    }
-}
-
 static inline __attribute__((always_inline))
 void cb_prefetch_body(const void *p, CbProfile profile) {
     if (profile == CB_FULL_T0) __builtin_prefetch(p, 0, 3);
@@ -244,7 +195,7 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
 static inline __attribute__((always_inline))
 void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
                        CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
-                       void *mt_out, CbProfile profile, int write_state, const CbLookahead *early) {
+                       void *mt_out, CbProfile profile, int write_state) {
     // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
     // than d2 slots, including for custom distances up to batch-1 (127).
     const size_t mask = d2 < 32 ? 31 : 127;
@@ -252,14 +203,14 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
     uint8_t flags[128];
 
     for (size_t j = 0; j < d1 - d2; j++) {
-        cb_stage0(items[j], last, early);
+        __builtin_prefetch(items[j], 0, 3);
     }
     for (size_t j = 0; j < d2 - d3; j++) {
-        cb_stage0(items[j + (d1 - d2)], last, early);
+        __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
         cb_stage1(items[j], j & mask, ring, flags, last, layout, profile, write_state);
     }
     for (size_t j = 0; j < d3; j++) {
-        cb_stage0(items[j + (d1 - d3)], last, early);
+        __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
         size_t idx = j + (d2 - d3);
         cb_stage1(items[idx], idx & mask, ring, flags, last, layout, profile, write_state);
         cb_stage2(j & mask, ring, flags, layout);
@@ -267,7 +218,7 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
 
     size_t steady_end = len - d1;
     for (size_t k = 0; k < steady_end; k++) {
-        cb_stage0(items[k + d1], last, early);
+        __builtin_prefetch(items[k + d1], 0, 3);
         cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile, write_state);
         cb_stage2((k + d3) & mask, ring, flags, layout);
         cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
@@ -282,7 +233,7 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
 
 static inline __attribute__((always_inline))
 void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
-                        int write_state, int early) {
+                        int write_state) {
     if (__builtin_expect(worker_idx == 0U &&
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
         pgsp_record_cbm_common(cbm_ptr);
@@ -303,12 +254,6 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
 
-    CbLookahead lookahead;
-    if (early) {
-        size_t hw = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
-        size_t size = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
-        lookahead = cb_lookahead(&layout, (uintptr_t)pool_base, hw < size ? hw : size);
-    }
     CbVtEntry last = {0};
 
     for (;;) {
@@ -324,8 +269,7 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
         if (profile == CB_BATCH_ONLY || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick,
-                              mt_out, profile, write_state, early ? &lookahead : NULL);
+            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile, write_state);
         }
         finish_fn(mt_out, start);
     }
@@ -333,25 +277,22 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
 
 // Only the selected entry is installed. Keep all profile decisions out of
 // the worker loop, including the batch-only bypass.
-#define CB_WORKER(name, profile, state, early)                                 \
+#define CB_WORKER(name, profile, state)                                        \
     static void fa_cbm_update_##name(void *cbm, uint32_t worker) {             \
-        fa_cbm_update_impl(cbm, worker, profile, state, early);                \
+        fa_cbm_update_impl(cbm, worker, profile, state);                       \
     }
-CB_WORKER(batch_only, CB_BATCH_ONLY, 0, 0)
-CB_WORKER(full_t0, CB_FULL_T0, 0, 0)
-CB_WORKER(full_nta, CB_FULL_NTA, 0, 0)
-CB_WORKER(full_nta_write, CB_FULL_NTA, 1, 0)
-CB_WORKER(full_nta_early, CB_FULL_NTA, 0, 1)
-CB_WORKER(full_nta_early_write, CB_FULL_NTA, 1, 1)
+CB_WORKER(batch_only, CB_BATCH_ONLY, 0)
+CB_WORKER(full_t0, CB_FULL_T0, 0)
+CB_WORKER(full_nta, CB_FULL_NTA, 0)
+CB_WORKER(full_nta_write, CB_FULL_NTA, 1)
 #undef CB_WORKER
 
 static cb_worker_fn cb_select_update(void) {
     if (cfg_cb_opt == 3) return fa_cbm_update_batch_only;
     if (cfg_cb_opt != 2) return fa_cbm_update_full_t0;
-    int write = cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, cb_has_prefetchw());
-    if (cfg_cb_early && fa_cbm.goocb_valid && cfg_cb_d1 > cfg_cb_d2 && cfg_cb_batch > cfg_cb_d1)
-        return write ? fa_cbm_update_full_nta_early_write : fa_cbm_update_full_nta_early;
-    return write ? fa_cbm_update_full_nta_write : fa_cbm_update_full_nta;
+    if (cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, cb_has_prefetchw()))
+        return fa_cbm_update_full_nta_write;
+    return fa_cbm_update_full_nta;
 }
 
 static void install_cbm_detour(void) {
@@ -359,8 +300,7 @@ static void install_cbm_detour(void) {
     if (!fa_cbm.valid || !fa_cbm.finish_addr) return;
     cb_worker_fn update = cb_select_update();
     if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)update)) {
-        cb_write_active = update == fa_cbm_update_full_nta_write || update == fa_cbm_update_full_nta_early_write;
-        cb_early_active = update == fa_cbm_update_full_nta_early || update == fa_cbm_update_full_nta_early_write;
+        cb_write_active = update == fa_cbm_update_full_nta_write;
         cb_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: cbm_update prologue rejected, detour skipped\n";

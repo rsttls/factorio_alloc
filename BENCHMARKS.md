@@ -8,7 +8,7 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ## Control behavior prefetching (2026-12-23)
 
-**Early wire hints increased CB time on every save on both CPUs.** At batch 64 and `16/10/4`, adding early hints alone reduced average UPS by 1.11% on the Ryzen 5 5500 and 0.33% on the Core i7-12700KF. For these saves, start with [mode 2](PREFETCHING.md#mode-2-prefetch-hints) and `FA_CB_EARLY=0`. State-only writes showed small UPS gains on Intel and losses on Ryzen in both interleaved comparisons.
+**Early wire hints increased CB time on every save on both CPUs.** At batch 64 and `16/10/4`, adding early hints alone reduced average UPS by 1.11% on the Ryzen 5 5500 and 0.33% on the Core i7-12700KF. We removed the early hints. [Mode 2](PREFETCHING.md#mode-2-prefetch-hints) now defaults to the state-only configuration where supported. State-only writes showed small UPS gains on Intel and losses on Ryzen in both interleaved comparisons.
 
 The four reports below cover four unmodded saves on each CPU, with two 1,500-tick repetitions per candidate and save. CB time means `controlBehaviorUpdate` in ms/tick. Higher UPS and lower CB time are better. The reports do not establish free HugeTLB page counts before and after each run. Checksum coverage is listed separately for each comparison.
 
@@ -69,9 +69,9 @@ State-only writes improved UPS in both repetitions on Intel `abucnasty`, `ammo` 
 
 ### Patch 3 interleaved comparison
 
-The cleanup at `76bd1b0` removed the compact, T1 and output variants. Patch 3 added Stage 0 wire hints in `8e3dd3c` and refined the bounds check in `096d5ee` and `53f8880`. One comparison now checks both fields. Stage 1 still prefetches them after confirming the behavior type.
+The cleanup at `76bd1b0` removed the compact, T1 and output variants. Patch 3 added Stage 0 wire hints in `8e3dd3c` and refined the bounds check in `096d5ee` and `53f8880`. One comparison checked both fields. Stage 1 still prefetched them after confirming the behavior type.
 
-At `a03eb29`, the runner interleaved each candidate with a full NTA control using `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. Each CPU and save had 14 control runs. The table gives equal weight to the four per-save percentage changes in `results_a03eb29.md`, each measured against neighboring controls. The mode 2 defaults correspond to **Both, 64, 16/10/4** on these hosts.
+At `a03eb29`, the runner interleaved each candidate with a full NTA control using `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. Each CPU and save had 14 control runs. The table gives equal weight to the four per-save percentage changes in `results_a03eb29.md`, each measured against neighboring controls. The mode 2 defaults at that commit corresponded to **Both, 64, 16/10/4** on these hosts.
 
 | CPU | Hints | Batch | D1/D2/D3 | Δ UPS | Δ ms/tick | Δ CB time | Δ entity time | Δ cycles | Δ L1 loads |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -88,7 +88,7 @@ At `a03eb29`, the runner interleaved each candidate with a full NTA control usin
 | Intel | Both | 64 | 20/12/6 | -0.26% | +0.26% | +3.14% | -0.25% | +1.12% | +0.52% |
 | Intel | Both | 128 | 16/10/4 | +0.01% | -0.01% | +1.01% | -0.30% | +0.37% | +0.74% |
 
-- **Early hints alone** reduced UPS in all 16 repetitions. Across the five configurations with early hints, CB time and cycles rose in all 40 per-save comparisons. L1 data loads rose in 38. At `16/10/4`, Stage 1 repeats the predicted wire hints six items later on matching behaviors. The counters cover the whole run. Isolating the cost of those repeats would require a variant that skips only the hints already issued for confirmed matches.
+- **Early hints alone** reduced UPS in all 16 repetitions. Across the five configurations with early hints, CB time and cycles rose in all 40 per-save comparisons. L1 data loads rose in 38. At `16/10/4`, Stage 1 repeated the predicted wire hints six items later on matching behaviors. The counters cover the whole run. Isolating the cost of those repeats would require a variant that skips only the hints already issued for confirmed matches.
 - **State writes alone** gave the highest mean UPS on Intel. The control led on Ryzen. Compared with state writes alone, enabling early hints at batch 64 and `16/10/4` worsened the control-relative CB time by 6.04 percentage points on Ryzen and 1.60 on Intel. The corresponding UPS changes were -0.38 and -0.19 percentage points.
 - **Longer distances and larger batches** yielded no consistent recovery. Batch 128 ran only at `16/10/4` with both hints. The report leaves batch 128 at `16/10/6` and `20/12/6` untested.
 

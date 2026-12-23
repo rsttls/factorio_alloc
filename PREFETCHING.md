@@ -124,17 +124,13 @@ On Factorio `1.1` (which has no `ControlBehaviorManager::update`), `FA_CB_OPT` a
 
 ### Mode 2 prefetch hints
 
-For the four saves in the [Patch 3 comparison](BENCHMARKS.md#patch-3-interleaved-comparison), the best average UPS came from `FA_CB_EARLY=0` with batch 64 and `16/10/4`. The Ryzen 5 5500 did best with `FA_CB_PREFETCHW=0` and the Core i7-12700KF with `FA_CB_PREFETCHW=1`. The write hint changed average UPS by less than 0.4% on either CPU over two repetitions per save.
+Stage 0 prefetches just the behavior with `prefetcht0`. We removed speculative wire hints after they increased CB time on all four saves on both CPUs in the [Patch 3 comparison](BENCHMARKS.md#patch-3-interleaved-comparison). At batch 64 and `16/10/4`, the Ryzen 5 5500 did best with `FA_CB_PREFETCHW=0` and the Core i7-12700KF with `FA_CB_PREFETCHW=1`. The write hint changed average UPS by less than 0.4% on either CPU over two repetitions per save.
 
-**Early wire hints** are enabled by default in mode 2. Stage 0 always prefetches the behavior itself with `prefetcht0`. When the last behavior classified in Stage 1 was a `GenericOnOffControlBehavior`, Stage 0 predicts the same layout for the item at `D1`. One unsigned comparison checks the span from the red field through the last byte of the green pointer. If both fit in the worker's pool snapshot, Stage 0 issues two `prefetchnta` hints at those fields. Otherwise two conditional moves redirect both hints to the behavior itself. A prediction never authorizes a load or dispatch. Stage 1 checks the item's actual vtable and Stage 2 reads the network pointers only for confirmed matches.
-
-Set `FA_CB_EARLY=0` to disable these extra hints. The installer skips them when wire discovery fails, `D1 <= D2` or `FA_CB_BATCH <= D1`. At the default distances the speculative hints lead Stage 1 by six items. Stage 1 keeps its own wire hints so a change of behavior type cannot leave the first matching item uncovered. The first batch starts without a prediction and later batches reuse the most recent classification.
-
-**State write hints** are independent of early wire hints. For `GenericOnOffControlBehavior`, Stage 1 targets the base, red and green wire fields, `+0x100`, `+0x180` and `+0x1c0`. Mode 2 defaults to replacing the final read hint with `prefetchw` at the decoded state byte. Set `FA_CB_PREFETCHW=0` to keep all six read targets.
+For `GenericOnOffControlBehavior`, Stage 1 targets the base, red and green wire fields, `+0x100`, `+0x180` and `+0x1c0`. Mode 2 defaults to replacing the final read hint with `prefetchw` at the decoded state byte. Set `FA_CB_PREFETCHW=0` to keep all six read targets.
 
 The installer requires CPU support for PRFCHW and a decoded state offset in `0x1c0..0x1ff` at least 64 bytes after each wire field. Otherwise it keeps the read at `+0x1c0`. The two offsets can occupy different physical cache lines on an unaligned base. The write worker always targets the actual state byte. Neither worker tests the write setting inside the loop.
 
-With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbw=1(state=0x1d8)` indicates an installed write worker and its decoded offset. A disabled or unavailable write hint reports `cbw=0`. The `cbearly` field indicates whether the installed worker supports early wire hints. The predicted targets depend on the previous classification and the bounds of the pair.
+With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbw=1(state=0x1d8)` indicates an installed write worker and its decoded offset. A disabled or unavailable write hint reports `cbw=0`.
 
 ---
 
@@ -200,7 +196,6 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | Variable | Default | Description |
 | :--- | :---: | :--- |
 | `FA_CB_OPT` | `0` | `ControlBehaviorManager::update` batched AMAC prefetch detour (`0`=off, `1`=`prefetcht0`, `2`=`prefetchnta` body reads with `prefetcht0` for pointers and networks, `3`=batch only). |
-| `FA_CB_EARLY` | `1` | Enable [mode 2 early wire hints](#mode-2-prefetch-hints) when Stage 0 leads Stage 1. Only `1` enables them. |
 | `FA_CB_PREFETCHW` | `1` | Enable the [mode 2 state write hint](#mode-2-prefetch-hints) when supported. Only `1` enables it. |
 | `FA_CB_BATCH` | `64` | Work batch size per worker thread (`8`–`128`) for `FA_CB_OPT`. |
 | `FA_CB_D1`..`FA_CB_D3` | `16`/`10`/`4` | Pipeline lookahead distances for Stages 0–2 in `FA_CB_OPT`. |
