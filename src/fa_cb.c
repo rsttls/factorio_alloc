@@ -4,15 +4,8 @@
 // Works across Factorio 2.0.x, 2.1.x, and future versions with matching shape.
 // ============================================================================
 
-#include <cpuid.h>
-
 typedef enum { CB_FULL_T0, CB_FULL_NTA, CB_BATCH_ONLY } CbProfile;
 static int cb_write_active;
-
-static int cb_has_prefetchw(void) {
-    unsigned a, b, c, d;
-    return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
-}
 
 static int cb_can_write_state(const FaCbmInfo *layout, int supported) {
     // Replace the final body hint only for the decoded state region.
@@ -20,12 +13,6 @@ static int cb_can_write_state(const FaCbmInfo *layout, int supported) {
     uint32_t state = layout->goocb_state_off;
     return supported && layout->goocb_valid && state >= 0x1c0 && state < 0x200 &&
            layout->goocb_red_off <= state - 64U && layout->goocb_grn_off <= state - 64U;
-}
-
-static inline void cb_prefetch_write(const void *p) {
-    // The portable build can lower __builtin_prefetch(p, 1, 3) to a read.
-    // Only the CPUID-gated paths may issue this instruction.
-    __asm__ volatile ("prefetchw %0" : : "m"(*(const char *)p));
 }
 
 typedef void (*cb_update_fn)(void *, uint64_t, void *);
@@ -164,7 +151,7 @@ void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
     if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, profile);
     cb_prefetch_body(b + 0x100, profile);
     cb_prefetch_body(b + 0x180, profile);
-    if (write_state) cb_prefetch_write(b + layout->goocb_state_off);
+    if (write_state) fa_prefetch_write(b + layout->goocb_state_off);
     else cb_prefetch_body(b + 0x1c0, profile);
 }
 
@@ -290,7 +277,7 @@ CB_WORKER(full_nta_write, CB_FULL_NTA, 1)
 static cb_worker_fn cb_select_update(void) {
     if (cfg_cb_opt == 3) return fa_cbm_update_batch_only;
     if (cfg_cb_opt != 2) return fa_cbm_update_full_t0;
-    if (cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, cb_has_prefetchw()))
+    if (cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, fa_has_prefetchw()))
         return fa_cbm_update_full_nta_write;
     return fa_cbm_update_full_nta;
 }

@@ -107,11 +107,11 @@ static void test_cb_detour_runtime(void) {
 
 static void test_tl_detour_runtime(void) {
     int visits = 0, finishes = 0, cal_state = 0, errs = 0;
-    const int n_groups = 32;
+    const int n_groups = 83;
     const int exp_visits = n_groups * 12;
 
-    // All TL modes across batch sizes 1, 4, 16 with 4 workers and corrupt child pointers
-    int batches[] = { 1, 4, 16 };
+    // All TL modes across batch sizes 1, 4, 8, 16 with 4 workers and corrupt child pointers
+    int batches[] = { 1, 4, 8, 16 };
     for (int mode = 1; mode <= 4; mode++) {
         for (size_t bi = 0; bi < sizeof(batches) / sizeof(batches[0]); bi++) {
             int b = batches[bi];

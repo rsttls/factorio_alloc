@@ -42,6 +42,7 @@ static void ensure_init(void) {
         cfg_cb_d3          = env_flag("FA_CB_D3",          4);
         cfg_tl_opt         = env_flag("FA_TL_OPT",         0);
         cfg_tl_batch       = env_flag("FA_TL_BATCH",       1);
+        cfg_tl_prefetchw   = env_flag("FA_TL_PREFETCHW",   0) == 1;
         if (cfg_tl_opt < 0) cfg_tl_opt = 0;
         if (cfg_tl_opt > 4) cfg_tl_opt = 4;
         if (cfg_tl_batch < 1) cfg_tl_batch = 1;

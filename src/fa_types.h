@@ -1,6 +1,8 @@
 #ifndef FA_TYPES_H
 #define FA_TYPES_H
 
+#include <cpuid.h>
+
 // ============================================================================
 // Shared constants, data structures, globals, and low-level helpers
 // ============================================================================
@@ -562,6 +564,7 @@ static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
 static int            cfg_tl_opt       = 0;  // 0=off, 1=2-ahead t0 + 1-ahead children, 2=nta body + t0 children, 3=1-ahead t0 body, 4=batch only
 static int            cfg_tl_batch     = 1;  // 1..16 groups per lock xadd
+static int            cfg_tl_prefetchw = 0;  // write hints on supported CPUs
 static int            tl_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
@@ -668,6 +671,17 @@ static inline void page_live_bm_clear_range(uint32_t p, uint32_t npages) {
         __atomic_fetch_and(&page_live_bm[w], ~mask, __ATOMIC_RELEASE);
         p += take;
     }
+}
+
+static int fa_has_prefetchw(void) {
+    unsigned a, b, c, d;
+    return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
+}
+
+static inline void fa_prefetch_write(const void *p) {
+    // The portable build can lower __builtin_prefetch(p, 1, 3) to a read.
+    // Only the CPUID-gated paths may issue this instruction.
+    __asm__ volatile ("prefetchw %0" : : "m"(*(const char *)p));
 }
 
 // Range-only check for non-faulting PREFETCH* instructions (zero metadata loads).

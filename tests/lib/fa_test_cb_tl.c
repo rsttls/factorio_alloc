@@ -335,7 +335,7 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     g_cb_errs      = 0;
 
     cb_worker_fn update = cb_select_update();
-    if ((update == fa_cbm_update_full_nta_write) != (mode == 2 && writes && cb_has_prefetchw()))
+    if ((update == fa_cbm_update_full_nta_write) != (mode == 2 && writes && fa_has_prefetchw()))
         g_cb_errs++;
     if (n_workers == 1) {
         memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
@@ -437,7 +437,7 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
                          int *out_visits, int *out_finishes,
                          int *out_cal_state, int *out_errors) {
     ensure_init();
-    if (n_groups < 1 || n_groups > 64 || n_workers < 1 || n_workers > 8) return -1;
+    if (n_groups < 1 || n_groups > 128 || n_workers < 1 || n_workers > 8) return -1;
 
     const int per_grp = 12;
     int total_objs = n_groups * per_grp;
@@ -496,7 +496,8 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
     int saved_cal = tl_plan_cal_state;
-    int saved_stats = cfg_stats;
+    int saved_stats = cfg_stats, saved_writes = cfg_tl_prefetchw;
+    cfg_tl_prefetchw = batch == 8;
     TlStats saved_totals = tl_totals;
     tl_totals = (TlStats){0};
     cfg_stats = 1;
@@ -534,7 +535,9 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
 
     // Verify out of range worker_idx returns cleanly without running any group
     tl_worker_fn update = tl_select_update();
-    if (update != (mode == 1 ? fa_tlm_update_t0 :
+    int write = mode != 4 && cfg_tl_prefetchw && fa_has_prefetchw();
+    if (update != (write ? (mode == 3 ? fa_tlm_update_one_write : fa_tlm_update_write) :
+                   mode == 1 ? fa_tlm_update_t0 :
                    mode == 2 ? fa_tlm_update_nta :
                    mode == 3 ? fa_tlm_update_one_ahead : fa_tlm_update_batch_stats)) g_tl_mt_errs++;
     update(&tlm, (uint32_t)n_workers);
@@ -569,6 +572,10 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     tl_format_stats(report, sizeof(report));
     if (!strstr(report, "[FA TL] groups=") || !strstr(report, "avg_len=12.000 ") ||
         !strstr(report, "decoded_off=0x40 ") || !strstr(report, "resyncs=0")) g_tl_mt_errs++;
+    if (tl_claim_size(8, 100, 35) != 8 || tl_claim_size(8, 100, 36) != 4 ||
+        tl_claim_size(8, 100, 83) != 4 || tl_claim_size(8, 100, 84) != 1 ||
+        tl_claim_size(8, 100, 105) != 1 || tl_claim_size(2, 32, 0) != 2) g_tl_mt_errs++;
+    cfg_tl_prefetchw = saved_writes;
     cfg_stats = saved_stats;
     tl_totals = saved_totals;
     if (out_visits)    *out_visits    = g_tl_mt_visits;

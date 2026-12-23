@@ -1143,7 +1143,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
         prev->next = &gcal.sent;
         gcal.sent.prev = prev;
 
-        TestTlGroup empty = { .ctx = sentinel_ctx, .id = 3 };
+        TestTlGroup empty = { .ctx = sentinel_ctx, .id = 3, .iter = &empty };
         empty.sent.next = empty.sent.prev = &empty.sent;
         void *groups2[] = { &empty, &g1, &gcal };
         tlm.gb = groups2; tlm.ge = groups2 + 3;
@@ -1156,7 +1156,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
         test_tl_fin_cnt = 0;
         update(&tlm, 0U);
         if (test_tl_visit_cnt != NCAL + 1 || test_tl_fin_cnt != 3 ||
-            empty.ctx != sentinel_ctx || empty.iter || gcal.ctx != sentinel_ctx || gcal.iter ||
+            empty.ctx != sentinel_ctx || empty.iter != &empty || gcal.ctx != sentinel_ctx || gcal.iter ||
             __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != (mode >= 3 ? 0 : 2)) {
             ok = 0;
         }

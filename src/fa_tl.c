@@ -4,6 +4,9 @@
 // Preserves live-iterator mutation invariant (*iter_ptr updated before call).
 // ============================================================================
 
+typedef enum { TL_T0, TL_NTA, TL_WRITE } TlHint;
+static int tl_write_active;
+
 typedef void (*tl_worker_fn)(void *, uint32_t);
 typedef void (*fa_tl_upd_fn)(void *, uint64_t, uint32_t);
 typedef void (*fa_tl_fin_fn)(void *, size_t);
@@ -44,10 +47,10 @@ static void tl_format_stats(char *buf, size_t cap) {
         pos += (size_t)snprintf(offsets + pos, sizeof(offsets) - pos, "%s0x%x",
                                 i ? "," : "", tl_plan.ch[i].off);
     snprintf(buf, cap, "[FA TL] groups=%llu empty_groups=%llu lines=%llu avg_len=%.3f "
-             "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu\n",
+             "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu write=%d\n",
              groups, empty, lines, groups ? (double)lines / groups : 0.0,
              ready ? tl_plan.body_bytes : 0, ready ? tl_plan.node_off : 0,
-             0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs);
+             0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs, tl_write_active);
 }
 
 static void tl_print_stats(void) {
@@ -71,14 +74,39 @@ static __attribute__((noinline)) int tl_try_calibrate(const void *cur, const voi
     return ok;
 }
 
+// A stale estimate can only change the size of the next exclusive claim.
+static inline size_t tl_claim_size(size_t batch, size_t count, size_t estimate) {
+    size_t left = estimate < count ? count - estimate : 0;
+    if (left <= 16) return 1;
+    return left <= 64 && batch > 4 ? 4 : batch;
+}
+
 static inline __attribute__((always_inline))
-void tl_prefetch_lines(const uint8_t *base, uint32_t lines, int is_nta) {
+void tl_prefetch_pair(const uint8_t *base, TlHint hint) {
+    if (hint == TL_WRITE) {
+        fa_prefetch_write(base);
+        fa_prefetch_write(base + 64);
+    } else if (hint == TL_NTA) {
+        __builtin_prefetch(base, 0, 0);
+        __builtin_prefetch(base + 64, 0, 0);
+    } else {
+        __builtin_prefetch(base, 0, 3);
+        __builtin_prefetch(base + 64, 0, 3);
+    }
+}
+
+static inline __attribute__((always_inline))
+void tl_prefetch_lines(const uint8_t *base, uint32_t lines, TlHint hint) {
+    if (hint == TL_WRITE) {
+        tl_prefetch_pair(base, hint);
+        return;
+    }
     // Keep the calibrated bounds visible to the compiler when it unrolls the loop.
     if (lines < 2U) lines = 2U;
     if (lines > 8U) lines = 8U;
     for (uint32_t i = 0; i < lines; i++) {
         const uint8_t *line = base + ((size_t)i << 6);
-        if (is_nta) __builtin_prefetch(line, 0, 0);
+        if (hint == TL_NTA) __builtin_prefetch(line, 0, 0);
         else __builtin_prefetch(line, 0, 3);
     }
 }
@@ -99,7 +127,7 @@ static inline void tl_prefetch_children(const FaListPlan *pl, const uint8_t *obj
 }
 
 static inline __attribute__((always_inline))
-void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats) {
+void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hint, int stats) {
     TlStats counts = {0};
     uint8_t *tlm = (uint8_t *)tlm_ptr;
     uint8_t *mt_beg = *(uint8_t **)(tlm + fa_tlm.mt_begin_off);
@@ -127,7 +155,6 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats)
     const size_t iter_off = (size_t)fa_tlm.grp_iter_off;
     const intptr_t ndelta = (intptr_t)fa_tlm.node_delta;
 
-    const int is_nta   = (mode == 2);
     const size_t batch = (size_t)cfg_tl_batch;
 
     int plan_ready = 0;
@@ -143,32 +170,46 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats)
     }
 
     for (;;) {
-        size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
+        size_t step = batch;
+        if (batch > 1)
+            step = tl_claim_size(batch, gcount, __atomic_load_n(atomic_idx, __ATOMIC_RELAXED));
+        size_t start = __atomic_fetch_add(atomic_idx, step, __ATOMIC_RELAXED);
         if (start >= gcount) break;
-        size_t stop = start + batch;
-        if (stop > gcount) stop = gcount;
+        size_t stop = step < gcount - start ? start + step : gcount;
 
         for (size_t g = start; g < stop; g++) {
             uint8_t *grp = (uint8_t *)groups_beg[g];
+            // Only inspect groups in our own claim. Prime the next head and
+            // the following group's header without carrying either across a call.
             if (mode != 4 && g + 1U < stop) {
-                const uint8_t *nxt_grp = (const uint8_t *)groups_beg[g + 1U];
-                __builtin_prefetch(nxt_grp + sent_off, 0, 3);
-                __builtin_prefetch(nxt_grp + ctx_off, 0, 3);
+                if (g + 2U < stop) {
+                    const uint8_t *later = groups_beg[g + 2U];
+                    __builtin_prefetch(later + sent_off, 0, 3);
+                    __builtin_prefetch(later + ctx_off, 0, 3);
+                }
+                const uint8_t *next_sent = (const uint8_t *)groups_beg[g + 1U] + sent_off;
+                const uint8_t *head = *(const uint8_t *const *)next_sent;
+                if (head != next_sent) tl_prefetch_pair(head + ndelta, hint);
             }
 
-            void **saved_ctx_slot = (void **)(grp + ctx_off);
-            void *saved_ctx = *saved_ctx_slot;
             uint8_t *sent = grp + sent_off;
-            void **iter_ptr = (void **)(grp + iter_off);
             void *cur = *(void *const *)sent;
             if (stats) {
                 counts.groups++;
                 counts.empty_groups += cur == sent;
             }
+            if (cur == sent) {
+                fin_fn(mt_out, *(const uint32_t *)(grp + id_off));
+                continue;
+            }
+
+            void **saved_ctx_slot = (void **)(grp + ctx_off);
+            void *saved_ctx = *saved_ctx_slot;
+            void **iter_ptr = (void **)(grp + iter_off);
             *saved_ctx_slot = &ctx;
             *iter_ptr = cur;
 
-            if (mode <= 2 && cur != sent) {
+            if (mode <= 2) {
                 // A published plan is immutable. Reuse its settings across all batches.
                 if (!plan_ready) {
                     int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
@@ -183,7 +224,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats)
                 // including the tail, without repeating its body at the sentinel.
                 void *second = *(void *const *)cur;
                 if (second != sent)
-                    tl_prefetch_lines((const uint8_t *)second + ndelta, body_lines, is_nta);
+                    tl_prefetch_lines((const uint8_t *)second + ndelta, body_lines, hint);
             }
 
             while (cur != sent) {
@@ -191,11 +232,11 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats)
                 *iter_ptr = n1;
                 if (mode != 4 && n1 != sent) {
                     if (mode == 3) {
-                        tl_prefetch_lines((const uint8_t *)n1 + ndelta, 5U, 0);
+                        tl_prefetch_pair((const uint8_t *)n1 + ndelta, hint);
                     } else {
                         void *n2 = *(void *const *)n1;
                         if (n2 != sent)
-                            tl_prefetch_lines((const uint8_t *)n2 + ndelta, body_lines, is_nta);
+                            tl_prefetch_lines((const uint8_t *)n2 + ndelta, body_lines, hint);
                         if (children) {
                             const uint8_t *obj1 = (const uint8_t *)n1 - children->node_off;
                             tl_prefetch_children(children, obj1, pbase, hw_bytes);
@@ -223,27 +264,37 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats)
 
 // Resolve the hint policy once, before the first group is claimed.
 static void fa_tlm_update_t0(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 1, cfg_stats);
+    fa_tlm_update_impl(tlm, worker, 1, TL_T0, cfg_stats);
 }
 
 static void fa_tlm_update_nta(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 2, cfg_stats);
+    fa_tlm_update_impl(tlm, worker, 2, TL_NTA, cfg_stats);
 }
 
 static void fa_tlm_update_one_ahead(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 3, cfg_stats);
+    fa_tlm_update_impl(tlm, worker, 3, TL_T0, cfg_stats);
 }
 
 static void fa_tlm_update_batch(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 4, 0);
+    fa_tlm_update_impl(tlm, worker, 4, TL_T0, 0);
 }
 
 static void fa_tlm_update_batch_stats(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 4, 1);
+    fa_tlm_update_impl(tlm, worker, 4, TL_T0, 1);
+}
+
+static void fa_tlm_update_write(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 1, TL_WRITE, cfg_stats);
+}
+
+static void fa_tlm_update_one_write(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 3, TL_WRITE, cfg_stats);
 }
 
 static tl_worker_fn tl_select_update(void) {
     if (cfg_tl_opt == 4) return cfg_stats ? fa_tlm_update_batch_stats : fa_tlm_update_batch;
+    if (cfg_tl_prefetchw && fa_has_prefetchw())
+        return cfg_tl_opt == 3 ? fa_tlm_update_one_write : fa_tlm_update_write;
     if (cfg_tl_opt == 3) return fa_tlm_update_one_ahead;
     if (cfg_tl_opt == 2) return fa_tlm_update_nta;
     return fa_tlm_update_t0;
@@ -252,7 +303,9 @@ static tl_worker_fn tl_select_update(void) {
 static void install_tl_detour(void) {
     if (!cfg_target_proc || cfg_tl_opt <= 0) return;
     if (!fa_tlm.valid || fa_tlm.is_v11 || !fa_tlm.detour_valid) return;
-    if (install_detour_replace(fa_tlm.addr, fa_tlm.func_len, (void *)tl_select_update())) {
+    tl_worker_fn update = tl_select_update();
+    if (install_detour_replace(fa_tlm.addr, fa_tlm.func_len, (void *)update)) {
+        tl_write_active = update == fa_tlm_update_write || update == fa_tlm_update_one_write;
         tl_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: tlm_update prologue rejected, detour skipped\n";
