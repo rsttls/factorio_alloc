@@ -195,8 +195,8 @@ On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update`
 | `FA_TL_OPT` | `0` | `0` leaves the native update in place. `1` uses rolling T0 body hints, `2` uses rolling NTA body hints, `3` uses one-ahead T0 hints, and `4` batches groups without prefetching or calibration. |
 | `FA_TL_BATCH` | `1` | Maximum groups per atomic claim, clamped to 1–16. |
 | `FA_TL_PREFETCHW` | `0` | Set to `1` to replace the first two body hints, including group heads, and active child hints with `PREFETCHW` on CPUs with PRFCHW. Only modes 1 and 3 accept write hints. Mode 2 always uses NTA for the body. Unsupported CPUs keep the selected read policy. |
-| `FA_TL_D1` | `2` | Rolling body lookahead in transport lines, 2–4. |
-| `FA_TL_D2` | `D1 / 2` | Child lookahead, at least 1 and less than D1. Invalid settings use half D1 rounded down. |
+| `FA_TL_D1` | `2` | Rolling body lookahead in transport lines, clamped to 2–4. |
+| `FA_TL_D2` | `D1 / 2` | Child lookahead, clamped to 1 through D1 inclusive. The default rounds down. At D2 = D1 the body and child hints run in the same iteration. |
 | `FA_TL_LINES` | `2` | Rolling body burst, 2–4 cache lines. The optional third and fourth hints use NTA at `+0x80` and `+0xc0` when the sampled body covers those offsets. |
 | `FA_TL_CHILDREN` | `0` | In rolling modes, hint the first cache line of up to 0, 1 or 2 ranked children using T0 or the selected write policy. |
 

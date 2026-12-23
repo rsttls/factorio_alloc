@@ -46,9 +46,11 @@ static void ensure_init(void) {
         cfg_tl_children    = env_flag("FA_TL_CHILDREN",    0);
         if (cfg_tl_children < 0 || cfg_tl_children > 2) cfg_tl_children = 0;
         cfg_tl_d1          = env_flag("FA_TL_D1",          2);
-        if (cfg_tl_d1 < 2 || cfg_tl_d1 > 4) cfg_tl_d1 = 2;
+        if (cfg_tl_d1 < 2) cfg_tl_d1 = 2;
+        if (cfg_tl_d1 > 4) cfg_tl_d1 = 4;
         cfg_tl_d2          = env_flag("FA_TL_D2",          cfg_tl_d1 / 2);
-        if (cfg_tl_d2 < 1 || cfg_tl_d2 >= cfg_tl_d1) cfg_tl_d2 = cfg_tl_d1 / 2;
+        if (cfg_tl_d2 < 1) cfg_tl_d2 = 1;
+        if (cfg_tl_d2 > cfg_tl_d1) cfg_tl_d2 = cfg_tl_d1;
         cfg_tl_lines       = env_flag("FA_TL_LINES",       2);
         if (cfg_tl_lines < 2 || cfg_tl_lines > 4) cfg_tl_lines = 2;
         if (cfg_tl_opt < 0) cfg_tl_opt = 0;

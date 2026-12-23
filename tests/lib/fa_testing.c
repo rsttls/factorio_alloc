@@ -1046,7 +1046,7 @@ int fa_test_tl_cursor(void) {
     int errors = 0;
     for (unsigned d = 2; d <= 4; ++d) {
         w.d1 = d;
-        for (unsigned lag = 1; lag < d; ++lag) {
+        for (unsigned lag = 1; lag <= d; ++lag) {
             w.d2 = lag;
             for (unsigned removed = 1; removed <= d; ++removed) {
                 TestTlGroup g = {0};

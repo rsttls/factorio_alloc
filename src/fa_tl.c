@@ -233,6 +233,7 @@ void tl_roll(const TlWalk *walk, void *cur, void *sent, void **iter, TlStats *co
             } else {
                 pf = sent;
             }
+            // Fill the last slot before the child stage, including D2 == D1.
             ring[(k + d) & 7] = pf;
 
             if (w.children.first) {
