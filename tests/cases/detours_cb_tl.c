@@ -91,6 +91,7 @@ static void test_cb_detour_runtime(void) {
         }
     }
 
+    CHECK(fa_test_cb_read_masks() == 0, "CB state and read hints across all base alignments");
     CHECK(fa_test_cb_write_mask(3, 0, 0x1d8) == 0 &&
           fa_test_cb_write_mask(1, 1, 0) == 0 &&
           fa_test_cb_write_mask(3, 1, 0) == 2 &&
@@ -98,9 +99,12 @@ static void test_cb_detour_runtime(void) {
           fa_test_cb_write_mask(-1, 1, 0x1d8) == 0, "CB write hint fallback");
     for (int mask = 1; mask <= 3; mask++) {
         CHECK(fa_test_cb_write_mask(mask, 1, 0x1d8) == mask, "CB write mask %d", mask);
-        CHECK(fa_test_cb_detour_run(2, 0, mask, 64, 16, 10, 4, 203, 4,
-                                    &visits, &finishes, &errs) == 0 &&
-              visits == 203 && finishes == 8 && errs == 0, "CB write hints %d", mask);
+        for (int profile = 0; profile <= 4; profile++) {
+            CHECK(fa_test_cb_detour_run(2, profile, mask, 64, 16, 10, 4, 203, 4,
+                                        &visits, &finishes, &errs) == 0 &&
+                  visits == 203 && finishes == 8 && errs == 0,
+                  "CB profile %d write hints %d", profile, mask);
+        }
     }
 
     // Full 512 item multi worker run across modes 1, 2 (NTA), and 3 (bypass)

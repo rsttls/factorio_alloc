@@ -185,6 +185,40 @@ static void *cb_run_worker(void *arg) {
     return NULL;
 }
 
+int fa_test_cb_read_masks(void) {
+    const unsigned compact = CB_BASE | CB_RED | CB_GRN;
+    const unsigned full = compact | CB_100 | CB_180 | CB_1C0;
+    if (cb_profile_reads(CB_FULL_NTA) != full || cb_profile_reads(CB_FULL_T1) != full ||
+        cb_profile_reads(CB_COMPACT_NTA) != compact || cb_profile_reads(CB_COMPACT_T1) != compact ||
+        cb_profile_reads(CB_COMPACT_T1_4) != (compact | CB_180)) return -1;
+
+    // Include synthetic state offsets on every target, between targets,
+    // beyond the final target, and on either side of a cache-line boundary.
+    const unsigned states[] = {1, 0x40, 0xb8, 0x100, 0x140, 0x180, 0x1bf, 0x1c0, 0x1d8, 0x200};
+    const unsigned fields[][2] = {{0xb8, 0x140}, {0xc8, 0x150}, {0x90, 0x98}};
+    const unsigned bits[] = {CB_BASE, CB_RED, CB_GRN, CB_100, CB_180, CB_1C0};
+    uint8_t storage[640] __attribute__((aligned(64)));
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++) {
+        const unsigned targets[] = {0, fields[f][0], fields[f][1], 0x100, 0x180, 0x1c0};
+        for (size_t i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
+            FaCbmInfo layout = {.goocb_red_off = fields[f][0], .goocb_grn_off = fields[f][1],
+                                .goocb_state_off = states[i]};
+            uint8_t masks[64];
+            cb_build_read_masks(masks, &layout);
+            for (unsigned a = 0; a < 64; a++) {
+                uintptr_t base = (uintptr_t)(storage + a);
+                for (unsigned j = 0; j < sizeof(bits) / sizeof(bits[0]); j++) {
+                    uintptr_t line = (base + targets[j]) / 64;
+                    int keep = line != (base + states[i]) / 64;
+                    if (bits[j] == CB_GRN && line == (base + fields[f][0]) / 64) keep = 0;
+                    if (!!(masks[a] & bits[j]) != keep) return -2;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int fa_test_cb_write_mask(int requested, int supported, uint32_t state_off) {
     return cb_write_mask(requested, supported, state_off);
 }

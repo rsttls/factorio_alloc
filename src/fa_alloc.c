@@ -535,7 +535,7 @@ static void on_load(void) {
         fa_factorio_discover();
     }
     // Resolve the write experiment once, after discovery and before workers.
-    if (cfg_target_proc && cfg_cb_opt == 2 && cfg_cb_profile == CB_FULL_NTA) {
+    if (cfg_target_proc && cfg_cb_opt == 2) {
         int requested = env_flag("FA_CB_PREFETCHW", 0);
         if (requested)
             cfg_cb_prefetchw = cb_write_mask(requested, cb_has_prefetchw(), fa_cbm.goocb_state_off);

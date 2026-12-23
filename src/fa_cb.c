@@ -134,33 +134,67 @@ void cb_prefetch_body(const void *p, CbProfile profile) {
     else __builtin_prefetch(p, 0, 0);
 }
 
+// A base need not be cache-line aligned. Precompute the surviving read
+// targets for every possible alignment before publishing the write worker.
+enum {
+    CB_BASE = 1, CB_RED = 2, CB_GRN = 4, CB_100 = 8, CB_180 = 16, CB_1C0 = 32
+};
+static uint8_t cb_state_reads[64] __attribute__((aligned(64)));
+
+static inline uint8_t cb_profile_reads(CbProfile profile) {
+    const uint8_t compact = CB_BASE | CB_RED | CB_GRN;
+    if (profile == CB_COMPACT_T1 || profile == CB_COMPACT_NTA) return compact;
+    if (profile == CB_COMPACT_T1_4) return compact | CB_180;
+    return compact | CB_100 | CB_180 | CB_1C0;
+}
+
+static void cb_build_read_masks(uint8_t masks[64], const FaCbmInfo *layout) {
+    for (unsigned a = 0; a < 64; a++) {
+        unsigned state_line = (a + layout->goocb_state_off) >> 6;
+        unsigned red_line = (a + layout->goocb_red_off) >> 6;
+        unsigned grn_line = (a + layout->goocb_grn_off) >> 6;
+        masks[a] = (state_line != 0 ? CB_BASE : 0) |
+                   (state_line != red_line ? CB_RED : 0) |
+                   (state_line != grn_line && grn_line != red_line ? CB_GRN : 0) |
+                   (state_line != (0x100 >> 6) ? CB_100 : 0) |
+                   (state_line != (0x180 >> 6) ? CB_180 : 0) |
+                   (state_line != (0x1c0 >> 6) ? CB_1C0 : 0);
+    }
+}
+
 static inline __attribute__((always_inline))
 void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
-               CbVtEntry *last, const FaCbmInfo *layout, CbProfile profile) {
+               CbVtEntry *last, const FaCbmInfo *layout, CbProfile profile, int write_state) {
     uintptr_t vt = *(const uintptr_t *)p;
     if (__builtin_expect(vt != last->vt, 0)) *last = cb_lookup_vt(vt, layout);
     uint8_t *b = p + last->delta;
     ring[slot] = (CbPending){ b, last->real_fn };
     flags[slot] = (uint8_t)last->is_goocb;
 
-    cb_prefetch_body(b, profile);
-    if (last->is_goocb) {
-        const uint8_t *red = b + layout->goocb_red_off;
-        const uint8_t *grn = b + layout->goocb_grn_off;
-        cb_prefetch_body(red, profile);
-        if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, profile);
-        if (profile == CB_COMPACT_NTA || profile == CB_COMPACT_T1) return;
-        if (profile != CB_COMPACT_T1_4) cb_prefetch_body(b + 0x100, profile);
-        cb_prefetch_body(b + 0x180, profile);
-        if (profile == CB_COMPACT_T1_4) return;
-        if (profile == CB_FULL_NTA_WRITE) cb_prefetch_write(b + layout->goocb_state_off);
-        else cb_prefetch_body(b + 0x1c0, profile);
-    } else if (last->delta < 0) {
-        if (last->delta < -0x80) cb_prefetch_body(b + 0x80, profile);
-        if (last->delta < -0x100) cb_prefetch_body(b + 0x100, profile);
-    } else {
-        cb_prefetch_body(b + 0x40, profile);
+    if (!last->is_goocb) {
+        cb_prefetch_body(b, profile);
+        if (last->delta < 0) {
+            if (last->delta < -0x80) cb_prefetch_body(b + 0x80, profile);
+            if (last->delta < -0x100) cb_prefetch_body(b + 0x100, profile);
+        } else {
+            cb_prefetch_body(b + 0x40, profile);
+        }
+        return;
     }
+
+    const uint8_t *red = b + layout->goocb_red_off;
+    const uint8_t *grn = b + layout->goocb_grn_off;
+    uint8_t reads = cb_profile_reads(profile);
+    if (write_state) reads &= cb_state_reads[(uintptr_t)b & 63U];
+    else if (((uintptr_t)red >> 6) == ((uintptr_t)grn >> 6)) reads &= ~CB_GRN;
+
+    if (reads & CB_BASE) cb_prefetch_body(b, profile);
+    if (reads & CB_RED) cb_prefetch_body(red, profile);
+    if (reads & CB_GRN) cb_prefetch_body(grn, profile);
+    if (reads & CB_100) cb_prefetch_body(b + 0x100, profile);
+    if (reads & CB_180) cb_prefetch_body(b + 0x180, profile);
+    if (reads & CB_1C0) cb_prefetch_body(b + 0x1c0, profile);
+    if (write_state) cb_prefetch_write(b + layout->goocb_state_off);
 }
 
 static inline void cb_stage2(size_t slot, const CbPending *ring, const uint8_t *flags,
@@ -190,7 +224,7 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
 static inline __attribute__((always_inline))
 void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
                        CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
-                       void *mt_out, CbProfile profile) {
+                       void *mt_out, CbProfile profile, int write_state) {
     // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
     // than d2 slots, including for custom distances up to batch-1 (127).
     const size_t mask = d2 < 32 ? 31 : 127;
@@ -202,32 +236,33 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
     }
     for (size_t j = 0; j < d2 - d3; j++) {
         __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
-        cb_stage1(items[j], j & mask, ring, flags, last, layout, profile);
+        cb_stage1(items[j], j & mask, ring, flags, last, layout, profile, write_state);
     }
     for (size_t j = 0; j < d3; j++) {
         __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
         size_t idx = j + (d2 - d3);
-        cb_stage1(items[idx], idx & mask, ring, flags, last, layout, profile);
+        cb_stage1(items[idx], idx & mask, ring, flags, last, layout, profile, write_state);
         cb_stage2(j & mask, ring, flags, layout);
     }
 
     size_t steady_end = len - d1;
     for (size_t k = 0; k < steady_end; k++) {
         __builtin_prefetch(items[k + d1], 0, 3);
-        cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile);
+        cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile, write_state);
         cb_stage2((k + d3) & mask, ring, flags, layout);
         cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
     }
     for (size_t k = steady_end; k < len; k++) {
         if (k + d2 < len)
-            cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile);
+            cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile, write_state);
         if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, layout);
         cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
     }
 }
 
 static inline __attribute__((always_inline))
-void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile, int write_out) {
+void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
+                        int write_state, int write_out) {
     if (__builtin_expect(worker_idx == 0U &&
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
         pgsp_record_cbm_common(cbm_ptr);
@@ -264,7 +299,7 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile, i
         if (profile == CB_BATCH_ONLY || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile);
+            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile, write_state);
         }
         finish_fn(mt_out, start);
     }
@@ -272,33 +307,38 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile, i
 
 // Only the selected entry is installed. Keep all profile decisions out of
 // the worker loop, including the batch-only bypass.
-#define CB_WORKER(name, profile, output)                                       \
+#define CB_WORKER(name, profile, state, output)                                 \
     static void fa_cbm_update_##name(void *cbm, uint32_t worker) {             \
-        fa_cbm_update_impl(cbm, worker, profile, output);                       \
+        fa_cbm_update_impl(cbm, worker, profile, state, output);                \
     }
+#define CB_PROFILE_WORKERS(name, profile)                                      \
+    CB_WORKER(name, profile, 0, cfg_cb_prefetchw & CB_WRITE_OUTPUT)            \
+    CB_WORKER(name##_write, profile, 1, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
 
-CB_WORKER(batch_only, CB_BATCH_ONLY, 0)
-CB_WORKER(full_t0, CB_FULL_T0, 0)
-CB_WORKER(full_nta, CB_FULL_NTA, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
-CB_WORKER(full_nta_write, CB_FULL_NTA_WRITE, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
-CB_WORKER(compact_nta, CB_COMPACT_NTA, 0)
-CB_WORKER(compact_t1, CB_COMPACT_T1, 0)
-CB_WORKER(full_t1, CB_FULL_T1, 0)
-CB_WORKER(compact_t1_4, CB_COMPACT_T1_4, 0)
+CB_WORKER(batch_only, CB_BATCH_ONLY, 0, 0)
+CB_WORKER(full_t0, CB_FULL_T0, 0, 0)
+CB_PROFILE_WORKERS(full_nta, CB_FULL_NTA)
+CB_PROFILE_WORKERS(compact_nta, CB_COMPACT_NTA)
+CB_PROFILE_WORKERS(compact_t1, CB_COMPACT_T1)
+CB_PROFILE_WORKERS(full_t1, CB_FULL_T1)
+CB_PROFILE_WORKERS(compact_t1_4, CB_COMPACT_T1_4)
+#undef CB_PROFILE_WORKERS
 #undef CB_WORKER
 
 static cb_worker_fn cb_select_update(void) {
     if (cfg_cb_opt == 3) return fa_cbm_update_batch_only;
     if (cfg_cb_opt != 2) return fa_cbm_update_full_t0;
-    switch (cfg_cb_profile) {
-    case CB_COMPACT_NTA: return fa_cbm_update_compact_nta;
-    case CB_COMPACT_T1:  return fa_cbm_update_compact_t1;
-    case CB_FULL_T1:     return fa_cbm_update_full_t1;
-    case CB_COMPACT_T1_4: return fa_cbm_update_compact_t1_4;
-    default:
-        return (cfg_cb_prefetchw & CB_WRITE_STATE) ? fa_cbm_update_full_nta_write
-                                                  : fa_cbm_update_full_nta;
-    }
+
+    static const cb_worker_fn workers[][2] = {
+        [CB_FULL_NTA]     = {fa_cbm_update_full_nta, fa_cbm_update_full_nta_write},
+        [CB_COMPACT_NTA]  = {fa_cbm_update_compact_nta, fa_cbm_update_compact_nta_write},
+        [CB_COMPACT_T1]   = {fa_cbm_update_compact_t1, fa_cbm_update_compact_t1_write},
+        [CB_FULL_T1]      = {fa_cbm_update_full_t1, fa_cbm_update_full_t1_write},
+        [CB_COMPACT_T1_4] = {fa_cbm_update_compact_t1_4, fa_cbm_update_compact_t1_4_write},
+    };
+    int state = !!(cfg_cb_prefetchw & CB_WRITE_STATE);
+    if (state) cb_build_read_masks(cb_state_reads, &fa_cbm);
+    return workers[cfg_cb_profile][state];
 }
 
 static void install_cbm_detour(void) {
