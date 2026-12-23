@@ -1749,7 +1749,7 @@ int fa_test_pgsp_pipeline(int mode) {
         unsigned visits[2] = {0};
         PgspTestManager manager = {controls, controls + N, 0, visits, 0};
         orig_cbm_update = pgsp_test_original_update;
-        pgsp_mgr_update_fn update = cfg_cb_opt ? fa_cbm_update : hook_cbm_record;
+        pgsp_mgr_update_fn update = cfg_cb_opt ? cb_select_update() : hook_cbm_record;
         fa_cbm = (FaCbmInfo){
             .begin_off = offsetof(PgspTestManager, begin), .end_off = offsetof(PgspTestManager, end),
             .tick_off = offsetof(PgspTestManager, tick), .mt_out_off = offsetof(PgspTestManager, out),

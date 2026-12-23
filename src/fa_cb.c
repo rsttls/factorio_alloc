@@ -24,6 +24,7 @@ static inline void cb_prefetch_write(const void *p) {
 }
 
 typedef void (*cb_update_fn)(void *, uint64_t, void *);
+typedef void (*cb_worker_fn)(void *, uint32_t);
 typedef void (*cb_finish_fn)(void *, size_t);
 
 typedef struct {
@@ -182,7 +183,7 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
     else cb_dispatch(items[k], vt_idx, tick, out);
 }
 
-// Specialize all three phases for one body profile per batch.
+// Each installed worker has one compile-time body profile.
 // Keep the last vtable across batches, but only pending work needs ring slots.
 static inline __attribute__((always_inline))
 void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
@@ -223,7 +224,8 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
     }
 }
 
-static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
+static inline __attribute__((always_inline))
+void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile, int write_out) {
     if (__builtin_expect(worker_idx == 0U &&
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
         pgsp_record_cbm_common(cbm_ptr);
@@ -236,15 +238,11 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     size_t count = (size_t)(end - begin);
     uint64_t map_tick = *(uint64_t *)(cbm + layout.tick_off);
     uint8_t *mt_out = *(uint8_t **)(cbm + layout.mt_out_off) + (size_t)worker_idx * layout.mt_stride;
-    const int writes = cfg_cb_prefetchw;
-    if (writes & CB_WRITE_OUTPUT) cb_prefetch_write(mt_out);
+    if (write_out) cb_prefetch_write(mt_out);
     size_t *atomic_idx = (size_t *)(cbm + layout.atomic_off);
     cb_finish_fn finish_fn = (cb_finish_fn)layout.finish_addr;
 
     const size_t batch = (size_t)cfg_cb_batch;
-    const int mode = cfg_cb_opt;
-    const CbProfile profile = mode != 2 ? CB_FULL_T0 :
-                              (writes & CB_WRITE_STATE) ? CB_FULL_NTA_WRITE : cfg_cb_profile;
     const size_t d1 = (size_t)cfg_cb_d1;
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
@@ -261,39 +259,48 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
         if (len > batch) len = batch;
         void *const *items = begin + start;
 
-        if (mode == 3 || len <= d1) {
+        if (profile == CB_BATCH_ONLY || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            // Pass constants even across opaque update calls in the steady loop.
-            switch (profile) {
-            case CB_FULL_NTA:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_NTA);
-                break;
-            case CB_FULL_NTA_WRITE:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_NTA_WRITE);
-                break;
-            case CB_COMPACT_NTA:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_COMPACT_NTA);
-                break;
-            case CB_COMPACT_T1:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_COMPACT_T1);
-                break;
-            case CB_FULL_T1:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_T1);
-                break;
-            case CB_FULL_T0:
-                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_T0);
-                break;
-            }
+            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile);
         }
         finish_fn(mt_out, start);
+    }
+}
+
+// Only the selected entry is installed. Keep all profile decisions out of
+// the worker loop, including the batch-only bypass.
+#define CB_WORKER(name, profile, output)                                       \
+    static void fa_cbm_update_##name(void *cbm, uint32_t worker) {             \
+        fa_cbm_update_impl(cbm, worker, profile, output);                       \
+    }
+
+CB_WORKER(batch_only, CB_BATCH_ONLY, 0)
+CB_WORKER(full_t0, CB_FULL_T0, 0)
+CB_WORKER(full_nta, CB_FULL_NTA, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
+CB_WORKER(full_nta_write, CB_FULL_NTA_WRITE, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
+CB_WORKER(compact_nta, CB_COMPACT_NTA, 0)
+CB_WORKER(compact_t1, CB_COMPACT_T1, 0)
+CB_WORKER(full_t1, CB_FULL_T1, 0)
+#undef CB_WORKER
+
+static cb_worker_fn cb_select_update(void) {
+    if (cfg_cb_opt == 3) return fa_cbm_update_batch_only;
+    if (cfg_cb_opt != 2) return fa_cbm_update_full_t0;
+    switch (cfg_cb_profile) {
+    case CB_COMPACT_NTA: return fa_cbm_update_compact_nta;
+    case CB_COMPACT_T1:  return fa_cbm_update_compact_t1;
+    case CB_FULL_T1:     return fa_cbm_update_full_t1;
+    default:
+        return (cfg_cb_prefetchw & CB_WRITE_STATE) ? fa_cbm_update_full_nta_write
+                                                  : fa_cbm_update_full_nta;
     }
 }
 
 static void install_cbm_detour(void) {
     if (!cfg_target_proc || cfg_cb_opt <= 0) return;
     if (!fa_cbm.valid || !fa_cbm.finish_addr) return;
-    if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)&fa_cbm_update)) {
+    if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)cb_select_update())) {
         cb_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: cbm_update prologue rejected, detour skipped\n";

@@ -175,12 +175,13 @@ static void cb_test_finish(void *mt_out, size_t start) {
 typedef struct {
     void    *cbm;
     uint32_t widx;
+    cb_worker_fn update;
 } CbRunArg;
 
 static void *cb_run_worker(void *arg) {
     CbRunArg *a = (CbRunArg *)arg;
     memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
-    fa_cbm_update(a->cbm, a->widx);
+    a->update(a->cbm, a->widx);
     return NULL;
 }
 
@@ -318,13 +319,15 @@ int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, 
     g_cb_finishes  = 0;
     g_cb_errs      = 0;
 
+    cb_worker_fn update = cb_select_update();
     if (n_workers == 1) {
         memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
-        fa_cbm_update(&cbm, 0);
+        update(&cbm, 0);
     } else {
         pthread_t th[8];
         CbRunArg args[8];
         for (int w = 0; w < n_workers; w++) {
+            args[w].update = update;
             args[w].cbm = &cbm;
             args[w].widx = (uint32_t)w;
             pthread_create(&th[w], NULL, cb_run_worker, &args[w]);
