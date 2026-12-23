@@ -28,20 +28,25 @@ done
 
 The [test build](tests/README.md#builds) needs static libstdc++ and GCC's UBSan runtime. Check `tests/build/logs/` for quick-suite failures.
 
-- Inspect `objdump -d --disassemble=fa_cbm_update` on both libraries. Check for fixed stack allocation, per-batch profile selection, and separate NTA, T0, T1 and PREFETCHW paths.
-- `decoder_patch` must reject partial or out-of-range state stores without losing valid wire fields. `detours_cb_tl` must visit every item once and finish each batch and worker across all profiles and write masks.
+- List workers with `nm -S libfactorio_alloc.so | grep fa_cbm_update_`. Inspect both builds with `objdump -d --disassemble=fa_cbm_update_compact_t1_4_write` and the library path. Expect a fixed stack frame, no profile switch, one optional output hint before batch claims, and T1 body reads plus a state write hint. Compare with `fa_cbm_update_compact_t1_write` to isolate the extra `+0x180` target.
+- `decoder_patch` must reject partial or out-of-range state stores without losing valid wire fields. `detours_cb_tl` must visit every item once and finish each batch and worker across all five profiles and write masks. Check for state-line overlap at every base alignment.
 - `pgsp_pipeline.py` checks effective options, trace and profile equality across CB modes, and sampling after a menu map.
 
 ## Comparison plan for separate authorization
 
-**Leave this section pending until the user authorizes benchmarks.** Use the same build and save for each comparison. Plan three repetitions of 2,000 ticks per configuration on the remote hosts. Test `abucnasty` and `ammo` with `FA_STATS=1 FA_CB_OPT=2 FA_CB_BATCH=64`. Keep Scout, TL and PGSP off. Include the default allocator with CB off as a checksum reference. Repeat the mode 2 baseline in the same session. The hotfix report only measured mode 2.
+**Leave this section pending until the user authorizes benchmarks.** Use the same build and save for each comparison. Plan three repetitions of 2,000 ticks per configuration on the remote hosts. Test `abucnasty` and `ammo` with `FA_STATS=1 FA_CB_OPT=2 FA_CB_BATCH=64`. Keep Scout, TL and PGSP off. Include the default allocator with CB off as a checksum reference.
+
+**Interleave the baseline in every run.** For each host, save and repetition, use `B → candidate 1 → B → candidate 2 → B → … → B`. Set B to `FA_CB_PROFILE=0 FA_CB_PREFETCHW=0 FA_CB_D1=16 FA_CB_D2=10 FA_CB_D3=4`. Rotate candidate order between repetitions. Compare each candidate to the mean of its neighboring baselines. Keep the two earlier reports for context only.
 
 | Host | `FA_CB_PROFILE` | `FA_CB_PREFETCHW` | `FA_CB_D1` / `FA_CB_D2` / `FA_CB_D3` |
 | --- | --- | --- | --- |
-| i7-12700KF | 0, 1, 2, 3 | 0 | Each profile at 16/10/4, 10/6/3 and 8/5/2 |
-| Ryzen 5 5500 | 0 | 0, 1, 2, 3 | 16/10/4 |
+| i7-12700KF | 0, 1, 2, 3, 4 | 0 | 16/10/4, 10/6/3 and 8/5/2, skipping B as a candidate |
+| i7-12700KF | 0 | 1 | 16/10/4 |
+| Ryzen 5 5500 | 0 | 1, 2, 3 | 16/10/4 |
 
-Check [profile meanings](PREFETCHING.md#experimental-cb-profiles). Capture the final `[FA]` flags line in addition to `[FA DISCOVER]`. Require `on=1` for mode 2. Flag any `cbprof` or `cbw` fallback and exclude it from the intended comparison. Report per-repetition UPS, ms/tick, `controlBehaviorUpdate`, and checksums. Compare each variant to mode 2 with both flags zero and distances 16/10/4. Stop on any checksum mismatch. Keep the existing results files intact.
+Compare three-target T1 (2) to four-target T1 (4) at each shorter window. For a follow-up on combined hints, pair the best compact profile with write masks 0 and 1 at the same distances.
+
+Capture the final `[FA]` flags line and `[FA DISCOVER]`. Check `on=1`, distances, [profile](PREFETCHING.md#experimental-cb-profiles) and effective `cbw`. Exclude fallbacks from the intended comparison. Report each repetition's UPS, ms/tick, `controlBehaviorUpdate`, `entityUpdate` and checksums. Stop on any checksum mismatch. Keep the existing results files intact.
 
 ## Interactive checks with Factorio available
 

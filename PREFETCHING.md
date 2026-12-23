@@ -116,7 +116,7 @@ Replaces `ControlBehaviorManager::update` on Factorio `2.0` and `2.1+` with a ba
 
 - **Atomic batching (`FA_CB_BATCH=64`):** Cuts cross-core `lock xadd` contention by 8× vs Factorio's default batch size of `8`.
 - Each worker copies the decoded layout once per update. Consecutive behaviors with the same vtable reuse the previous lookup. A 128-entry thread-local cache stores the pointer adjustment and direct jump target in 32-byte entries. Unresolved thunk targets fall back to virtual dispatch.
-- With the default distances, Stage 0 prefetches the behavior pointer 16 items ahead. Stage 1 prefetches its body 10 items ahead. The worker selects a specialized loop once per batch. Mode 1 uses `prefetcht0` and mode 2 defaults to `prefetchnta` for the body. It targets the decoded red and green wire fields, issuing one hint when they share a cache line. Stage 2 prefetches the networks four items ahead. A disconnected wire uses the behavior address as a safe fallback.
+- With the default distances, Stage 0 prefetches the behavior pointer 16 items ahead. Stage 1 prefetches its body 10 items ahead. The installer selects a specialized worker once for the configured profile and state hint. Mode 1 uses `prefetcht0` and mode 2 defaults to `prefetchnta` for the body. It targets the decoded red and green wire fields, issuing one hint when they share a cache line. Stage 2 prefetches the networks four items ahead. A disconnected wire uses the behavior address as a safe fallback.
 - Each worker reserves a fixed 128-slot dispatch ring. For `D2 < 32`, the index wraps within the first 32 slots. A batch with at most `D1` items uses virtual dispatch. Mode 3 always uses that path.
 - During [manual PGSP recording](PGSP.md#clock-and-sampling), worker zero samples the control vector once before taking batches.
 
@@ -136,9 +136,9 @@ Enable these experiments with `FA_CB_OPT=2`. Both new options default to zero. M
 
 The compact profiles reduce the number of hints for GenericOnOffControlBehavior. Other classes keep their existing target addresses. Stages 0 and 2 always use `prefetcht0`. Selecting a profile leaves the lookahead distances unchanged. For example, set `FA_CB_OPT=2 FA_CB_PROFILE=2 FA_CB_D1=10 FA_CB_D2=6 FA_CB_D3=3` for compact T1 with a shorter window. Invalid profile numbers select profile 0.
 
-**Write hints** apply only to profile 0 on CPUs advertising PRFCHW. Set `FA_CB_PREFETCHW` to `1` for behavior state, `2` for worker output, or `3` for both. Other values disable write hints.
+**Write hints** work with every mode 2 profile on CPUs advertising PRFCHW. Set `FA_CB_PREFETCHW` to `1` for behavior state, `2` for worker output, or `3` for both. Other values disable write hints.
 
-- The state hint replaces the final `+0x1c0` read hint with `prefetchw` at the state byte decoded from paired stores in `computeOnOffState`. If discovery fails, the original read hint stays in place. The decoded address is used only for prefetching.
+- The state hint uses `prefetchw` at the state byte decoded from paired stores in `computeOnOffState`. At installation, the allocator builds one read mask per possible base alignment within a 64-byte line. Stage 1 skips any body read hint sharing the state line. Full profiles retain `+0x1c0` whenever it falls on a different line. If discovery fails, the selected read profile stays intact.
 - The output hint targets the current worker's `mt_out` once per worker update, before the first batch claim.
 
 With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbprof` and `cbw` fields show the selected profile and effective write mask. For example, `cbw=2(state=0x0)` means only the output hint is enabled and no state offset was found. An unsupported CPU reports `cbw=0`.
@@ -208,7 +208,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | :--- | :---: | :--- |
 | `FA_CB_OPT` | `0` | `ControlBehaviorManager::update` batched AMAC prefetch detour (`0`=off, `1`=`prefetcht0`, `2`=selectable body hint with `prefetcht0` for pointers and networks, `3`=batch only). |
 | `FA_CB_PROFILE` | `0` | [Stage 1 hint and burst size](#experimental-cb-profiles) for mode 2. |
-| `FA_CB_PREFETCHW` | `0` | Write hint mask for mode 2, profile 0. Bit 0 targets behavior state and bit 1 targets worker output. |
+| `FA_CB_PREFETCHW` | `0` | Write hint mask for all mode 2 profiles. Bit 0 targets behavior state and bit 1 targets worker output. |
 | `FA_CB_BATCH` | `64` | Work batch size per worker thread (`8`–`128`) for `FA_CB_OPT`. |
 | `FA_CB_D1`..`FA_CB_D3` | `16`/`10`/`4` | Pipeline lookahead distances for Stages 0–2 in `FA_CB_OPT`. |
 
