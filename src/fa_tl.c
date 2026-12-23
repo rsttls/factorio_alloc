@@ -123,55 +123,44 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
             *saved_ctx_slot = &ctx;
             *iter_ptr = cur;
 
-            if (mode == 3) {
-                // Mode 3: group batching + native 1-ahead body prefetch only
-                while (cur != sent) {
-                    void *n1 = *(void *const *)cur;
-                    *iter_ptr = n1;
-                    if (n1 != sent) {
-                        const uint8_t *l1 = (const uint8_t *)n1 + ndelta;
-                        tl_prefetch_lines(l1, 5U, 0);
-                    }
-                    tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
-                    cur = *iter_ptr;
-                }
-            } else {
-                // Modes 1 & 2: 2-ahead body + 1-ahead auto-calibrated children (zero n3 stall)
-                if (cur != sent) {
-                    // A published plan is immutable. Reuse its settings across all batches.
-                    if (!plan_ready) {
-                        int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
-                        plan_ready = state == 2 || (state == 0 && tl_try_calibrate(cur, sent, pbase, hw_bytes));
-                        if (plan_ready && tl_plan.uniform && tl_plan.n_children) {
-                            children = &tl_plan;
-                            body_lines = (children->body_bytes + 63U) >> 6;
-                        }
-                    }
-                    void *f1 = *(void *const *)cur;
-                    if (f1 != sent) {
-                        tl_prefetch_lines((const uint8_t *)f1 + ndelta, body_lines, is_nta);
+            if (mode != 3 && cur != sent) {
+                // A published plan is immutable. Reuse its settings across all batches.
+                if (!plan_ready) {
+                    int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
+                    plan_ready = state == 2 || (state == 0 && tl_try_calibrate(cur, sent, pbase, hw_bytes));
+                    if (plan_ready && tl_plan.uniform && tl_plan.n_children) {
+                        children = &tl_plan;
+                        body_lines = (children->body_bytes + 63U) >> 6;
                     }
                 }
-                while (cur != sent) {
-                    void *n1 = *(void *const *)cur;
-                    *iter_ptr = n1;
-                    if (n1 != sent) {
-                        const uint8_t *l1 = (const uint8_t *)n1 + ndelta;
+
+                // Seed the second line. The two-ahead step covers the rest,
+                // including the tail, without repeating its body at the sentinel.
+                void *second = *(void *const *)cur;
+                if (second != sent)
+                    tl_prefetch_lines((const uint8_t *)second + ndelta, body_lines, is_nta);
+            }
+
+            while (cur != sent) {
+                void *n1 = *(void *const *)cur;
+                *iter_ptr = n1;
+                if (n1 != sent) {
+                    if (mode == 3) {
+                        tl_prefetch_lines((const uint8_t *)n1 + ndelta, 5U, 0);
+                    } else {
                         void *n2 = *(void *const *)n1;
-                        if (n2 != sent) {
-                            const uint8_t *l2 = (const uint8_t *)n2 + ndelta;
-                            tl_prefetch_lines(l2, body_lines, is_nta);
-                        } else {
-                            tl_prefetch_lines(l1, body_lines, is_nta);
-                        }
+                        if (n2 != sent)
+                            tl_prefetch_lines((const uint8_t *)n2 + ndelta, body_lines, is_nta);
                         if (children) {
                             const uint8_t *obj1 = (const uint8_t *)n1 - children->node_off;
                             tl_prefetch_children(children, obj1, pbase, hw_bytes);
                         }
                     }
-                    tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
-                    cur = *iter_ptr;
                 }
+                // The update may unlink n1 or insert another line. Only the
+                // live iterator decides which line is visited next.
+                tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
+                cur = *iter_ptr;
             }
 
             *iter_ptr = NULL;
