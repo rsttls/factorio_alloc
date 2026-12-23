@@ -1106,6 +1106,21 @@ static void *cpp_new_alloc(size_t s, int has_align, size_t align, uintptr_t call
     }
 }
 
+// Nothrow new without memory. With a new handler installed libstdc++ takes over,
+// it runs the handler through our throwing operator and catches the exception.
+static void *nothrow_new_failed(const char *name, size_t s, void *nt) {
+    if (!_ZSt15get_new_handlerv || !_ZSt15get_new_handlerv()) return NULL;
+    void *(*next)(size_t, void *) = (void *(*)(size_t, void *))dlvsym(RTLD_NEXT, name, "GLIBCXX_3.4");
+    return next ? next(s, nt) : NULL;
+}
+
+static void *nothrow_aligned_new_failed(const char *name, size_t s, size_t a, void *nt) {
+    if (!_ZSt15get_new_handlerv || !_ZSt15get_new_handlerv()) return NULL;
+    void *(*next)(size_t, size_t, void *) =
+        (void *(*)(size_t, size_t, void *))dlvsym(RTLD_NEXT, name, "CXXABI_1.3.11");
+    return next ? next(s, a, nt) : NULL;
+}
+
 // C++ operator new / delete (for dynamically linked libstdc++ binaries)
 void *_Znwm(size_t s) {
     return cpp_new_alloc(s, 0, 0, (uintptr_t)__builtin_return_address(0));
@@ -1114,12 +1129,12 @@ void *_Znam(size_t s) {
     return cpp_new_alloc(s, 0, 0, (uintptr_t)__builtin_return_address(0));
 }
 void *_ZnwmRKSt9nothrow_t(size_t s, void *nt) {
-    (void)nt;
-    return dispatch_alloc(s, 0, (uintptr_t)__builtin_return_address(0));
+    void *p = dispatch_alloc(s, 0, (uintptr_t)__builtin_return_address(0));
+    return __builtin_expect(p != NULL, 1) ? p : nothrow_new_failed("_ZnwmRKSt9nothrow_t", s, nt);
 }
 void *_ZnamRKSt9nothrow_t(size_t s, void *nt) {
-    (void)nt;
-    return dispatch_alloc(s, 0, (uintptr_t)__builtin_return_address(0));
+    void *p = dispatch_alloc(s, 0, (uintptr_t)__builtin_return_address(0));
+    return __builtin_expect(p != NULL, 1) ? p : nothrow_new_failed("_ZnamRKSt9nothrow_t", s, nt);
 }
 void *_ZnwmSt11align_val_t(size_t s, size_t a) {
     return cpp_new_alloc(s, 1, a, (uintptr_t)__builtin_return_address(0));
@@ -1128,12 +1143,12 @@ void *_ZnamSt11align_val_t(size_t s, size_t a) {
     return cpp_new_alloc(s, 1, a, (uintptr_t)__builtin_return_address(0));
 }
 void *_ZnwmSt11align_val_tRKSt9nothrow_t(size_t s, size_t a, void *nt) {
-    (void)nt;
-    return dispatch_aligned_alloc(a, s, (uintptr_t)__builtin_return_address(0));
+    void *p = dispatch_aligned_alloc(a, s, (uintptr_t)__builtin_return_address(0));
+    return __builtin_expect(p != NULL, 1) ? p : nothrow_aligned_new_failed("_ZnwmSt11align_val_tRKSt9nothrow_t", s, a, nt);
 }
 void *_ZnamSt11align_val_tRKSt9nothrow_t(size_t s, size_t a, void *nt) {
-    (void)nt;
-    return dispatch_aligned_alloc(a, s, (uintptr_t)__builtin_return_address(0));
+    void *p = dispatch_aligned_alloc(a, s, (uintptr_t)__builtin_return_address(0));
+    return __builtin_expect(p != NULL, 1) ? p : nothrow_aligned_new_failed("_ZnamSt11align_val_tRKSt9nothrow_t", s, a, nt);
 }
 
 void _ZdlPv(void *p)                                       { dispatch_free(p); }

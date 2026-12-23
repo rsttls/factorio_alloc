@@ -146,6 +146,45 @@ static void out_of_memory() {
     CHECK(threw, "aligned operator new of 2^50 must throw");
 }
 
+static int handler_calls;
+
+static void handler_gives_up() {
+    if (++handler_calls == 3) std::set_new_handler(nullptr);
+}
+
+static void handler_throws() {
+    handler_calls++;
+    throw std::bad_alloc();
+}
+
+// Every form of new runs the installed handler before it fails
+static void new_handler() {
+    for (int form = 0; form < 6; form++) {
+        for (int throws = 0; throws < 2; throws++) {
+            handler_calls = 0;
+            std::set_new_handler(throws ? handler_throws : handler_gives_up);
+            void *p = &handler_calls;
+            bool threw = false;
+            try {
+                switch (form) {
+                case 0: p = ::operator new(huge_size, std::nothrow); break;
+                case 1: p = ::operator new[](huge_size, std::nothrow); break;
+                case 2: p = ::operator new(huge_size, std::align_val_t(256), std::nothrow); break;
+                case 3: p = ::operator new[](huge_size, std::align_val_t(256), std::nothrow); break;
+                case 4: p = ::operator new(huge_size); break;
+                case 5: p = ::operator new[](huge_size, std::align_val_t(256)); break;
+                }
+            } catch (const std::bad_alloc &) {
+                threw = true;
+            }
+            std::set_new_handler(nullptr);
+            CHECK(handler_calls == (throws ? 1 : 3), "new form %d ran the handler %d times", form, handler_calls);
+            CHECK(threw == (form >= 4), "new form %d threw %d", form, threw);
+            if (form < 4) CHECK(p == nullptr, "new form %d returned %p", form, p);
+        }
+    }
+}
+
 // True when operator new returns through leave, as in a libstdc++ built with
 // frame pointers. The unwrapper only reads pop and add epilogues, which is
 // what the libstdc++ linked into Factorio uses.
@@ -215,6 +254,7 @@ int main() {
     check_aligned_new<Page4096>(300);
     containers(5);
     out_of_memory();
+    new_handler();
     promotion();
     sized_delete();
     heap_check("cxx end");
