@@ -117,7 +117,7 @@ static void test_tl_detour_runtime(void) {
             int b = batches[bi];
             CHECK(fa_test_tl_detour_mt(mode, b, n_groups, 4, 1,
                                        &visits, &finishes, &cal_state, &errs) == 0 &&
-                  visits == exp_visits && finishes == n_groups && cal_state == 2 && errs == 0,
+                  visits == exp_visits && finishes == n_groups && cal_state == (mode == 3 ? 0 : 2) && errs == 0,
                   "tl detour mode=%d batch=%d visits=%d fin=%d cal=%d errs=%d",
                   mode, b, visits, finishes, cal_state, errs);
         }

@@ -421,13 +421,14 @@ static void tl_mt_fin_cb(void *mt_out, size_t gid) {
 }
 
 typedef struct {
+    tl_worker_fn update;
     void    *tlm;
     uint32_t widx;
 } TlMtArg;
 
 static void *tl_mt_worker(void *arg) {
     TlMtArg *a = (TlMtArg *)arg;
-    fa_tlm_update(a->tlm, a->widx);
+    a->update(a->tlm, a->widx);
     return NULL;
 }
 
@@ -528,15 +529,19 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     g_tl_mt_exp_tick = fake_map[16];
 
     // Verify out of range worker_idx returns cleanly without running any group
-    fa_tlm_update(&tlm, (uint32_t)n_workers);
+    tl_worker_fn update = tl_select_update();
+    if (update != (mode == 1 ? fa_tlm_update_t0 :
+                   mode == 2 ? fa_tlm_update_nta : fa_tlm_update_one_ahead)) g_tl_mt_errs++;
+    update(&tlm, (uint32_t)n_workers);
     if (g_tl_mt_visits != 0 || g_tl_mt_finishes != 0) g_tl_mt_errs++;
 
     if (n_workers == 1) {
-        fa_tlm_update(&tlm, 0);
+        update(&tlm, 0);
     } else {
         pthread_t th[8];
         TlMtArg args[8];
         for (int w = 0; w < n_workers; w++) {
+            args[w].update = update;
             args[w].tlm = &tlm;
             args[w].widx = (uint32_t)w;
             pthread_create(&th[w], NULL, tl_mt_worker, &args[w]);

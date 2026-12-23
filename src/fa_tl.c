@@ -4,6 +4,7 @@
 // Preserves live-iterator mutation invariant (*iter_ptr updated before call).
 // ============================================================================
 
+typedef void (*tl_worker_fn)(void *, uint32_t);
 typedef void (*fa_tl_upd_fn)(void *, uint64_t, uint32_t);
 typedef void (*fa_tl_fin_fn)(void *, size_t);
 
@@ -15,15 +16,30 @@ typedef struct {
 static FaListPlan tl_plan;
 static int        tl_plan_cal_state; // 0=uncalibrated, 1=calibrating, 2=ready
 
-static inline void tl_prefetch_lines(const uint8_t *base, uint32_t lines, int is_nta) {
-    if (is_nta) {
-        for (uint32_t i = 0; i < lines; i++) {
-            __builtin_prefetch(base + ((size_t)i << 6), 0, 0);
-        }
-    } else {
-        for (uint32_t i = 0; i < lines; i++) {
-            __builtin_prefetch(base + ((size_t)i << 6), 0, 3);
-        }
+// Only the winning worker samples the list. Other workers use body hints
+// until a later group sees the published plan. Short lists can fail sampling.
+static __attribute__((noinline)) int tl_try_calibrate(const void *cur, const void *sent,
+                                                      uintptr_t pbase, size_t hw_bytes) {
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&tl_plan_cal_state, &expected, 1, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return expected == 2;
+
+    FaListPlan tmp;
+    int ok = fa_calibrate_list_plan(cur, sent, 1, pbase, hw_bytes, &tmp);
+    if (ok) tl_plan = tmp;
+    __atomic_store_n(&tl_plan_cal_state, ok ? 2 : 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+static inline __attribute__((always_inline))
+void tl_prefetch_lines(const uint8_t *base, uint32_t lines, int is_nta) {
+    // Keep the calibrated bounds visible to the compiler when it unrolls the loop.
+    if (lines < 2U) lines = 2U;
+    if (lines > 8U) lines = 8U;
+    for (uint32_t i = 0; i < lines; i++) {
+        const uint8_t *line = base + ((size_t)i << 6);
+        if (is_nta) __builtin_prefetch(line, 0, 0);
+        else __builtin_prefetch(line, 0, 3);
     }
 }
 
@@ -42,7 +58,8 @@ static inline void tl_prefetch_children(const FaListPlan *pl, const uint8_t *obj
     }
 }
 
-static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
+static inline __attribute__((always_inline))
+void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
     uint8_t *tlm = (uint8_t *)tlm_ptr;
     uint8_t *mt_beg = *(uint8_t **)(tlm + fa_tlm.mt_begin_off);
     uint8_t *mt_end = *(uint8_t **)(tlm + fa_tlm.mt_end_off);
@@ -69,14 +86,20 @@ static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
     const size_t iter_off = (size_t)fa_tlm.grp_iter_off;
     const intptr_t ndelta = (intptr_t)fa_tlm.node_delta;
 
-    const int mode     = cfg_tl_opt;
     const int is_nta   = (mode == 2);
     const size_t batch = (size_t)cfg_tl_batch;
 
-    const uintptr_t pbase = (uintptr_t)pool_base;
-    size_t hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
-    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
-    if (hw_bytes > psz) hw_bytes = psz;
+    int plan_ready = 0;
+    const FaListPlan *children = NULL;
+    uint32_t body_lines = 5U;
+    uintptr_t pbase = 0;
+    size_t hw_bytes = 0;
+    if (mode != 3) {
+        pbase = (uintptr_t)pool_base;
+        hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+        size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+        if (hw_bytes > psz) hw_bytes = psz;
+    }
 
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
@@ -100,25 +123,6 @@ static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
             *saved_ctx_slot = &ctx;
             *iter_ptr = cur;
 
-            // One-time lock-free auto-calibration on first non-empty group
-            if (__builtin_expect(cur != sent &&
-                __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) == 0, 0)) {
-                int expected = 0;
-                if (__atomic_compare_exchange_n(&tl_plan_cal_state, &expected, 1, 0,
-                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    FaListPlan tmp;
-                    if (fa_calibrate_list_plan(cur, sent, 1, pbase, hw_bytes, &tmp)) {
-                        tl_plan = tmp;
-                        __atomic_store_n(&tl_plan_cal_state, 2, __ATOMIC_RELEASE);
-                    } else {
-                        __atomic_store_n(&tl_plan_cal_state, 0, __ATOMIC_RELEASE);
-                    }
-                }
-            }
-
-            const int have_plan = (__atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) == 2 &&
-                                   tl_plan.uniform && tl_plan.n_children > 0U);
-
             if (mode == 3) {
                 // Mode 3: group batching + native 1-ahead body prefetch only
                 while (cur != sent) {
@@ -133,12 +137,16 @@ static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
                 }
             } else {
                 // Modes 1 & 2: 2-ahead body + 1-ahead auto-calibrated children (zero n3 stall)
-                uint32_t body_lines = have_plan
-                    ? ((tl_plan.body_bytes + 63U) >> 6)
-                    : 5U;
-                if (body_lines < 2U) body_lines = 2U;
-                if (body_lines > 8U) body_lines = 8U;
                 if (cur != sent) {
+                    // A published plan is immutable. Reuse its settings across all batches.
+                    if (!plan_ready) {
+                        int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
+                        plan_ready = state == 2 || (state == 0 && tl_try_calibrate(cur, sent, pbase, hw_bytes));
+                        if (plan_ready && tl_plan.uniform && tl_plan.n_children) {
+                            children = &tl_plan;
+                            body_lines = (children->body_bytes + 63U) >> 6;
+                        }
+                    }
                     void *f1 = *(void *const *)cur;
                     if (f1 != sent) {
                         tl_prefetch_lines((const uint8_t *)f1 + ndelta, body_lines, is_nta);
@@ -156,9 +164,9 @@ static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
                         } else {
                             tl_prefetch_lines(l1, body_lines, is_nta);
                         }
-                        if (have_plan) {
-                            const uint8_t *obj1 = (const uint8_t *)n1 - (size_t)tl_plan.node_off;
-                            tl_prefetch_children(&tl_plan, obj1, pbase, hw_bytes);
+                        if (children) {
+                            const uint8_t *obj1 = (const uint8_t *)n1 - children->node_off;
+                            tl_prefetch_children(children, obj1, pbase, hw_bytes);
                         }
                     }
                     tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
@@ -174,10 +182,29 @@ static void fa_tlm_update(void *tlm_ptr, uint32_t worker_idx) {
     }
 }
 
+// Resolve the hint policy once, before the first group is claimed.
+static void fa_tlm_update_t0(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 1);
+}
+
+static void fa_tlm_update_nta(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 2);
+}
+
+static void fa_tlm_update_one_ahead(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 3);
+}
+
+static tl_worker_fn tl_select_update(void) {
+    if (cfg_tl_opt == 3) return fa_tlm_update_one_ahead;
+    if (cfg_tl_opt == 2) return fa_tlm_update_nta;
+    return fa_tlm_update_t0;
+}
+
 static void install_tl_detour(void) {
     if (!cfg_target_proc || cfg_tl_opt <= 0) return;
     if (!fa_tlm.valid || fa_tlm.is_v11 || !fa_tlm.detour_valid) return;
-    if (install_detour_replace(fa_tlm.addr, fa_tlm.func_len, (void *)&fa_tlm_update)) {
+    if (install_detour_replace(fa_tlm.addr, fa_tlm.func_len, (void *)tl_select_update())) {
         tl_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: tlm_update prologue rejected, detour skipped\n";

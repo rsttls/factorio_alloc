@@ -1032,6 +1032,7 @@ static void test_tl_mock_fin(void *mt_out, size_t gid) {
 int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishes) {
     ensure_init();
     FaTlmInfo saved_tlm = fa_tlm;
+    FaListPlan saved_plan = tl_plan;
     int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch, saved_cal = tl_plan_cal_state;
 
     struct {
@@ -1107,7 +1108,8 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     test_tl_unlink_target = &lines[1];
     test_tl_extra_line = &lines[3];
 
-    fa_tlm_update(&tlm, 0U);
+    tl_worker_fn update = tl_select_update();
+    update(&tlm, 0U);
 
     int ok = (test_tl_visit_cnt == 4 && test_tl_fin_cnt == 2 &&
               test_tl_visit_order[0] == 1 && test_tl_visit_order[1] == 3 &&
@@ -1117,8 +1119,9 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     if (out_visits)   *out_visits = test_tl_visit_cnt;
     if (out_finishes) *out_finishes = test_tl_fin_cnt;
 
-    // Also test pool-allocated >=20 nodes with children so auto-calibrator reaches state 2
-    if (ok && mode != 3) {
+    // The empty and singleton groups cannot calibrate. A later group in
+    // the same update must still publish its plan, except in one-ahead mode.
+    if (ok) {
         typedef struct { uint64_t pad[8]; } TlChild;
         TestTlGroup gcal;
         memset(&gcal, 0, sizeof(gcal));
@@ -1140,8 +1143,10 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
         prev->next = &gcal.sent;
         gcal.sent.prev = prev;
 
-        void *groups2[1] = { &gcal };
-        tlm.gb = groups2; tlm.ge = groups2 + 1;
+        TestTlGroup empty = { .ctx = sentinel_ctx, .id = 3 };
+        empty.sent.next = empty.sent.prev = &empty.sent;
+        void *groups2[] = { &empty, &g1, &gcal };
+        tlm.gb = groups2; tlm.ge = groups2 + 3;
         tlm.atomic_idx = 0;
         tl_plan_cal_state = 0;
         test_tl_cur_grp = NULL;
@@ -1149,9 +1154,10 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
         test_tl_extra_line = NULL;
         test_tl_visit_cnt = 0;
         test_tl_fin_cnt = 0;
-        fa_tlm_update(&tlm, 0U);
-        if (test_tl_visit_cnt != NCAL || test_tl_fin_cnt != 1 ||
-            __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != 2) {
+        update(&tlm, 0U);
+        if (test_tl_visit_cnt != NCAL + 1 || test_tl_fin_cnt != 3 ||
+            empty.ctx != sentinel_ctx || empty.iter || gcal.ctx != sentinel_ctx || gcal.iter ||
+            __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != (mode == 3 ? 0 : 2)) {
             ok = 0;
         }
         for (int i = 0; i < NCAL; i++) {
@@ -1161,6 +1167,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     }
 
     fa_tlm = saved_tlm;
+    tl_plan = saved_plan;
     cfg_tl_opt = saved_opt;
     cfg_tl_batch = saved_batch;
     tl_plan_cal_state = saved_cal;
