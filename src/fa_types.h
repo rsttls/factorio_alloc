@@ -42,6 +42,7 @@ typedef struct {
 
 typedef enum {
     CB_FULL_NTA = 0, CB_COMPACT_NTA = 1, CB_COMPACT_T1 = 2, CB_FULL_T1 = 3,
+    CB_COMPACT_T1_4 = 4,
     CB_FULL_T0, CB_FULL_NTA_WRITE, CB_BATCH_ONLY  // internal specializations
 } CbProfile;
 

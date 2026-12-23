@@ -36,7 +36,7 @@ static void ensure_init(void) {
         cfg_huge_text      = env_flag("FA_HUGE_TEXT",      0);
         cfg_cb_opt         = env_flag("FA_CB_OPT",         0);
         cfg_cb_profile     = env_flag("FA_CB_PROFILE",     CB_FULL_NTA);
-        if (cfg_cb_opt != 2 || cfg_cb_profile < CB_FULL_NTA || cfg_cb_profile > CB_FULL_T1)
+        if (cfg_cb_opt != 2 || cfg_cb_profile < CB_FULL_NTA || cfg_cb_profile > CB_COMPACT_T1_4)
             cfg_cb_profile = CB_FULL_NTA;
         cfg_cb_batch       = env_flag("FA_CB_BATCH",       64);
         cfg_cb_d1          = env_flag("FA_CB_D1",          16);

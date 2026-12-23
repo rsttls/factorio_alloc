@@ -132,6 +132,7 @@ Enable these experiments with `FA_CB_OPT=2`. Both new options default to zero. M
 | 1 | `prefetchnta` | Base, red, green |
 | 2 | `prefetcht1` | Base, red, green |
 | 3 | `prefetcht1` | Same as profile 0 |
+| 4 | `prefetcht1` | Base, red, green, `+0x180` |
 
 The compact profiles reduce the number of hints for GenericOnOffControlBehavior. Other classes keep their existing target addresses. Stages 0 and 2 always use `prefetcht0`. Selecting a profile leaves the lookahead distances unchanged. For example, set `FA_CB_OPT=2 FA_CB_PROFILE=2 FA_CB_D1=10 FA_CB_D2=6 FA_CB_D3=3` for compact T1 with a shorter window. Invalid profile numbers select profile 0.
 

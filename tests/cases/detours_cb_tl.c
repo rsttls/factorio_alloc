@@ -81,7 +81,7 @@ static void test_cb_detour_runtime(void) {
 
     // A full pipeline and an eight-item tail at each experimental distance.
     const int windows[][3] = { {16, 10, 4}, {10, 6, 3}, {8, 5, 2} };
-    for (int profile = 0; profile <= 3; profile++) {
+    for (int profile = 0; profile <= 4; profile++) {
         for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); i++) {
             const int *d = windows[i];
             CHECK(fa_test_cb_detour_run(2, profile, 0, 64, d[0], d[1], d[2], 200, 4,

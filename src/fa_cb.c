@@ -129,7 +129,8 @@ typedef struct {
 static inline __attribute__((always_inline))
 void cb_prefetch_body(const void *p, CbProfile profile) {
     if (profile == CB_FULL_T0) __builtin_prefetch(p, 0, 3);
-    else if (profile == CB_FULL_T1 || profile == CB_COMPACT_T1) __builtin_prefetch(p, 0, 2);
+    else if (profile == CB_FULL_T1 || profile == CB_COMPACT_T1 || profile == CB_COMPACT_T1_4)
+        __builtin_prefetch(p, 0, 2);
     else __builtin_prefetch(p, 0, 0);
 }
 
@@ -149,8 +150,9 @@ void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
         cb_prefetch_body(red, profile);
         if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, profile);
         if (profile == CB_COMPACT_NTA || profile == CB_COMPACT_T1) return;
-        cb_prefetch_body(b + 0x100, profile);
+        if (profile != CB_COMPACT_T1_4) cb_prefetch_body(b + 0x100, profile);
         cb_prefetch_body(b + 0x180, profile);
+        if (profile == CB_COMPACT_T1_4) return;
         if (profile == CB_FULL_NTA_WRITE) cb_prefetch_write(b + layout->goocb_state_off);
         else cb_prefetch_body(b + 0x1c0, profile);
     } else if (last->delta < 0) {
@@ -282,6 +284,7 @@ CB_WORKER(full_nta_write, CB_FULL_NTA_WRITE, cfg_cb_prefetchw & CB_WRITE_OUTPUT)
 CB_WORKER(compact_nta, CB_COMPACT_NTA, 0)
 CB_WORKER(compact_t1, CB_COMPACT_T1, 0)
 CB_WORKER(full_t1, CB_FULL_T1, 0)
+CB_WORKER(compact_t1_4, CB_COMPACT_T1_4, 0)
 #undef CB_WORKER
 
 static cb_worker_fn cb_select_update(void) {
@@ -291,6 +294,7 @@ static cb_worker_fn cb_select_update(void) {
     case CB_COMPACT_NTA: return fa_cbm_update_compact_nta;
     case CB_COMPACT_T1:  return fa_cbm_update_compact_t1;
     case CB_FULL_T1:     return fa_cbm_update_full_t1;
+    case CB_COMPACT_T1_4: return fa_cbm_update_compact_t1_4;
     default:
         return (cfg_cb_prefetchw & CB_WRITE_STATE) ? fa_cbm_update_full_nta_write
                                                   : fa_cbm_update_full_nta;
