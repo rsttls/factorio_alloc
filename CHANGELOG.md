@@ -2,16 +2,20 @@
 
 Changes since public release `22b329b`.
 
-## Experimental control behavior prefetching
+## Control behavior prefetching (2026-12-23)
 
-- Mode 2 now predicts the next behavior's wire fields in Stage 0 using the last confirmed layout. Set `FA_CB_EARLY=0` to disable these range-checked hints. The default batch and distances remain `64` and `16/10/4`. Patch 3 performance and in-game checksums are pending.
-- Mode 2 uses full NTA body reads and defaults to a [CPU- and layout-gated state write hint](PREFETCHING.md#mode-2-prefetch-hints). Set `FA_CB_PREFETCHW=0` to disable it. The compact profiles, T1 options and worker output hint have been removed. The Patch 2 sweep at `cafc044` matched each host's reference checksums across four saves. State-only writes averaged +0.27% UPS on the i7-12700KF and −0.16% on the Ryzen 5 5500 over two repetitions per save.
+`FA_CB_OPT` remains off by default. With `FA_CB_OPT=2`, the batch size stays at 64 and the lookahead distances stay at `16/10/4`. Two [mode 2 hints](PREFETCHING.md#mode-2-prefetch-hints) now default to on. Set `FA_CB_EARLY=0 FA_CB_PREFETCHW=0` to restore the previous full NTA hint pattern. With `FA_STATS=1`, check `cbearly` and `cbw` for the installed worker's settings.
 
-## Recording and control behavior fixes
+- **Patch 1 and hotfix** (`5efb519`, `3f17bd9`). The pipeline uses decoded red and green wire offsets, handles disconnected wires and reuses the last vtable lookup. A fixed 128-slot dispatch ring wraps within 32 slots for `D2 < 32`. Separate T0 and NTA loops remove per-item hint selection.
+- **Patch 2 and cleanup** (`cafc044`, `76bd1b0`). The [interleaved comparison](BENCHMARKS.md#patch-2-interleaved-comparison) found lower average UPS with compact and T1 variants on both CPUs. We removed `FA_CB_PROFILE` and the worker output hint. `FA_CB_PREFETCHW` now accepts `1` for state writes and `0` to disable them. The old masks `2` and `3` disable writes. Installation checks CPU support and the decoded layout once. Eligible workers replace the final `+0x1c0` read hint with `prefetchw` at the state byte, with no mask lookup or extra branch in the loop.
+- **Patch 3** (`8e3dd3c`, `096d5ee`). When the last confirmed behavior was a `GenericOnOffControlBehavior`, Stage 0 predicts the wire field addresses of the item at `D1`. Each hint must fit within the worker's pool snapshot. Only the subsequent vtable check permits network pointer loads. `FA_CB_EARLY=0` disables the prediction independently of state writes.
+
+At `096d5ee`, all 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. [Patch 3 timing and in-game checksums](BENCHMARKS.md#patch-3-validation-status) remain pending.
+
+## Manual recording and test fixes
 
 - Removed Auto-PGSP. Set `FA_PGSP_RECORD` or `FA_PGSP_REPLAY` explicitly. Neither option selects a save or creates a profile directory.
-- Manual PGSP restarts sampling on each map load, keeps allocation ordinals aligned with replay and leaves existing profiles intact when no arenas qualify. The optimized control update now supports manual recording.
-- The CB pipeline uses decoded network field offsets, avoids prefetching null pointers, reuses consecutive vtable lookups and stores pending updates in a ring.
+- Manual PGSP [restarts sampling on each detected map load](PGSP.md#choosing-the-map), preserves allocation ordinals for replay and leaves existing profiles intact when no arenas qualify. During recording, worker zero in the optimized control update samples the behavior vector once per update.
 - The thread churn test captures the process thread count before creating workers so a recently joined thread cannot inflate the baseline.
 
 ## Experimental PGSP layouts and Scout hints
@@ -41,9 +45,9 @@ Changes since public release `22b329b`.
   - Frequency-tiered packing orders slots as hot (`hits >= max_hits/2`), then warm (`1..hot_thresh-1`), then cold (`0`).
 - **Pass-2 replay (`FA_PGSP_REPLAY`):** **Pure `LD_PRELOAD` with zero binary patching.** Pre-sizes matched arenas and places objects deterministically into their profiled slots during save load.
 
-### Prefetch Accelerators (Factorio 2.1.28 BuildID- & prologue-gated, opt-in)
+### Prefetch accelerators (opt-in)
 - **`FA_SCOUT=0/1/2/3` (`FA_SCOUT_LEAD_KB`, `FA_SCOUT_CHILDREN`, `FA_SCOUT_CPU`):** Dedicated L3-pinned helper/scout prefetch thread triggered at `EntityOrderList::update` entry and sleeping via `futex` during multi-threaded phases. Replaces `FA_EOL_OPT` / `FA_EOL_MASK` / `FA_TL_OPT` with zero main-thread inner-loop instructions and Tick-1 speedup even with no PGSP profile. Auto-detects L3 size and topology via sysfs (`lead = L3/16`, `1024 KiB` on 16 MiB L3).
-- **`FA_CB_OPT=0/1/2/3` (`FA_CB_BATCH`, `FA_CB_D1..D4`):** Batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` with a lock-free 128-entry `cb_vt_cache`, `prefetchnta` on streaming behavior bodies (`=2`), and branchless `prefetcht0` on shared `CircuitNetwork` pointers (kept alongside `FA_SCOUT`).
+- **`FA_CB_OPT=0/1/2/3`** controls the three-stage AMAC pipeline for `ControlBehaviorManager::update`. It uses a thread-local 128-entry vtable cache and `prefetcht0` for shared circuit networks. Tune the batch with `FA_CB_BATCH` and the three distances with `FA_CB_D1`, `FA_CB_D2` and `FA_CB_D3`.
 
 ### Modular Codebase Split & Generic N-Hop PGSP BFS Scanner
 - **Modular `src/` layout + `Makefile`:** Split `factorio_alloc.c` (unity entry point) into `src/{fa_types.h,fa_unwrap.c,fa_sym.c,fa_pool.c,fa_cb.c,fa_pgsp.c,fa_scout.c,fa_alloc.c}` while preserving zero-warning `-Werror` builds, unity `FA_TESTING` support, and `tests/check_prologue.sh` compatibility.
