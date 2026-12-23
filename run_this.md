@@ -6,6 +6,7 @@ Run from the repository root on Linux x86-64. **Do not run benchmarks.** Report 
 
 ```bash
 set -e
+gcc -Werror=vla -fsyntax-only factorio_alloc.c
 make -j2 all portable
 # This Fedora workspace has local test dependencies. Elsewhere use the system toolchain.
 deps="$PWD/tests/build/test-deps/usr"

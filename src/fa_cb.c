@@ -183,8 +183,8 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
     // than d2 slots, including for custom distances up to batch-1 (127).
     const size_t mask = d2 < 32 ? 31 : 127;
-    CbPending ring[mask + 1];
-    uint8_t flags[mask + 1];
+    CbPending ring[128];
+    uint8_t flags[128];
     CbVtEntry last = {0};
 
     for (;;) {
