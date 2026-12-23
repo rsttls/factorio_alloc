@@ -2,6 +2,13 @@
 
 Changes since public release `22b329b`.
 
+## Transport line prefetching
+
+- `d1c6186` selects one of three workers when the detour is installed. Modes 1 and 2 reuse the published calibration settings across groups. Mode 3 skips child calibration and pool limit reads. Defaults remain `FA_TL_OPT=0` and `FA_TL_BATCH=1`.
+- `7898ae0` removes the repeated body hints for the final transport line in modes 1 and 2. All workers save the next iterator before calling the game and reload it afterward so removals and insertions still take effect.
+- All 44 quick tests and 19 Python tests passed. Targeted detour, decoder and PGSP checks passed under GCC, Clang and UBSan.
+- The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates both commits. Its single configuration gives phase timings only. Performance and game checksums for the new workers are pending.
+
 ## Control behavior prefetching (2026-12-23)
 
 `FA_CB_OPT` remains off by default. With `FA_CB_OPT=2`, the batch size stays at 64 and the lookahead distances stay at `16/10/4`. The [state write hint](PREFETCHING.md#mode-2-prefetch-hints) defaults to on where supported. Set `FA_CB_PREFETCHW=0` for full NTA reads. With `FA_STATS=1`, check `cbw` for the installed worker's setting.

@@ -186,11 +186,18 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | `FA_PIN_THREADS` | `0` | `0`=off; `1`=pin the active tick thread to one core, move all other game threads to the remaining CPUs of the process, and place `FA_SCOUT` on `FA_SCOUT_CPU` (or the last allowed L3-peer CPU when auto); `2`=also confine other game threads to the tick thread's L3 cache domain (e.g., X3D CCD0 without needing external `taskset`). |
 | `FA_MAIN_CPU` | `-1` *(auto)* | Explicit logical CPU for the active tick thread (`-1`=auto primary SMT thread with largest L3, highest CPPC/preferred-core rank or max frequency, avoiding CPU 0). |
 
-### `FA_TL_OPT` (`TransportLineManager` Detour, Factorio `2.0`/`2.1+`)
+### Transport line workers
+
+On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the TL detour off. Set `FA_STATS=1` and check the final `[FA]` line for the mode, batch and installation status, for example `tl=1(b=1,on=1)`. The discovery field `det=1` alone only confirms a compatible layout.
+
 | Variable | Default | Description |
 | :--- | :---: | :--- |
-| `FA_TL_OPT` | `0` | Universal `TransportLineManager::update` detour (`0`=off, `1`=2-ahead `t0` body + 1-ahead auto-calibrated children, `2`=`nta` body + `t0` children, `3`=group batching + native 1-ahead body only). |
-| `FA_TL_BATCH` | `1` | Groups claimed per `lock xadd` (`1`–`16`). `FA_TL_OPT=3 FA_TL_BATCH=4` eliminated the old Round 3 regression (`-0.03%` to `-0.63%` vs `univ_r5` on 6C/12T). |
+| `FA_TL_OPT` | `0` | `0` disables the detour. Modes `1` (T0) and `2` (NTA) prefetch bodies two lines ahead and calibrated children one line ahead with T0. Mode `3` prefetches just the next body with T0. |
+| `FA_TL_BATCH` | `1` | Claim 1 to 16 groups per atomic increment. A group can contain multiple transport lines. |
+
+Modes 1 and 2 prefetch the second transport line at group entry, then look two links ahead. On an unchanged list this covers each subsequent body once, including the last. One worker samples a nonempty group. If the sample is too short, a later group can retry. Workers use five cache lines per body until they see a uniform plan with child offsets. They then reuse the plan with two to eight cache lines per body. Child pointer loads require live pages and the hints stay within the pool snapshot. Mode 3 always uses five cache lines and skips calibration.
+
+The game can change a group during a callback. Every mode saves the successor to the live iterator before the call and takes the next line from that iterator afterward. Lookahead only supplies hints. See the [earlier measurements and comparison plan](BENCHMARKS.md#transport-line-prefetching).
 
 ### `FA_CB_OPT` (`ControlBehaviorManager` Pipeline)
 | Variable | Default | Description |

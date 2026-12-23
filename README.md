@@ -10,7 +10,7 @@ In large Factorio saves, steady-state simulation ticks spend very little time in
 - **[PGSP.md](PGSP.md)** — Profile-Guided Deterministic Slot Placement (`FA_PGSP_RECORD` / `FA_PGSP_REPLAY`, universal across 1.1 / 2.0 / 2.1+)
 - **[PREFETCHING.md](PREFETCHING.md)** — Universal auto-discovered prefetch accelerators (`FA_SCOUT` helper thread & `FA_CB_OPT` AMAC pipeline)
 - **[BENCHMARKS.md](BENCHMARKS.md)** — Round 6 extended ablation, Round 5 universal benchmarks (2.1.28, 1.1.110 SE, 2.0.77, topology), contributor 9950X3D/i7-12700KF results, and extended `10k→36k` steady-state deep dive
-- **[Tests](tests/README.md)** and [Patch 3 benchmark results](BENCHMARKS.md#patch-3-interleaved-comparison)
+- **[Tests](tests/README.md)** alongside [CB results](BENCHMARKS.md#patch-3-interleaved-comparison) and [TL timings](BENCHMARKS.md#transport-line-prefetching)
 - **[CHANGELOG.md](CHANGELOG.md)** — Chronological optimization history and pruned experiments
 
 ## How It Works (Core Allocator)

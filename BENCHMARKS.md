@@ -2,7 +2,40 @@
 
 Unless a section specifies otherwise, benchmarks ran on the Ryzen 5 5500 server (`rsttls@192.168.1.130`: AMD Ryzen 5 5500 Zen 3, 6C/12T, 16 MiB L3, 15 GiB RAM, `6 × 1 GiB` static HugeTLB, Fedora 45 / Linux `7.3.6-3.cachyserver1.fc45.x86_64`) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums across all compared configs.
 
-See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT` and `FA_CB_OPT`.
+See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT`, `FA_CB_OPT` and `FA_TL_OPT`.
+
+---
+
+## Transport line prefetching
+
+**Transport line updates accounted for 6.04% to 8.81% of mean tick time** in the `FA_TL_OPT=1` report. A 5% reduction in that phase would save about 0.30% to 0.44% of tick time if everything else stayed fixed. That makes same-session controls important.
+
+### What earlier runs tested
+
+- The Round 3 worker synchronously chased a third successor. On a PGSP layout it increased `transportLinesUpdate` time by 2.89%. Round 4 removed that worker.
+- Round 6 tried two-ahead T0 bodies at batches 1 and 4, two-ahead NTA bodies at batch 1, and one-ahead T0 bodies at batch 4. Both two-ahead modes also issued T0 hints for calibrated children. The one-ahead worker gained 0.53% UPS on `abucnasty` and 0.93% on `prom` relative to `r6_pgsp`.
+- With the faster `univ_r5` setup in the [four-save validation](#factorio-2128-full-4-save-validation-fa_tl_opt-on-univ_r5-2000-ticks-3-reps-shuffled-ck4281504388), both batch-4 variants lost UPS on all four saves. Mode 3 lost 0.03% to 0.63% and mode 1 lost 0.38% to 1.17%. The PGSP, CB and Scout settings in that run limit comparisons with the new report.
+
+### Mode 1 before TL worker specialization
+
+Both server sections of `results_a03eb29_tl1.md` identify `a03eb29` despite the stale `5efb519` title. Each row averages two 1,500-tick runs. Ryzen is the Ryzen 5 5500 and Intel is the Core i7-12700KF. TL time is the verbose `transportLinesUpdate` mean. The last column divides that value by the timing summary's mean ms/tick.
+
+| CPU | Unmodded save | UPS | ms/tick | TL ms/tick | TL share |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ryzen | `clux` | 58.1 | 17.207 | 1.170 | 6.80% |
+| Ryzen | `abucnasty` | 85.0 | 11.765 | 1.036 | 8.81% |
+| Ryzen | `ammo` | 97.5 | 10.256 | 0.791 | 7.71% |
+| Ryzen | `prom` | 37.8 | 26.489 | 1.599 | 6.04% |
+| Intel | `clux` | 93.0 | 10.749 | 0.834 | 7.76% |
+| Intel | `abucnasty` | 126.9 | 7.878 | 0.678 | 8.61% |
+| Intel | `ammo` | 149.3 | 6.700 | 0.536 | 8.00% |
+| Intel | `prom` | 59.9 | 16.683 | 1.099 | 6.59% |
+
+All 16 runs exited successfully. Each first-repetition discovery log showed `tlm:beg=0x28,end=0x30,sent=0x48(det=1)`. This confirms layout discovery. The report omits the final `[FA]` line, so installation and batch size are unverified. It also lacks a TL-off control, simulation checksums and HugeTLB availability checks. These timings cannot establish a speedup or validate the later worker changes.
+
+### Next comparison
+
+Start with `abucnasty` for the largest TL share and `prom` for the highest absolute TL time on both CPUs. Interleave `FA_TL_OPT=0` with [modes 1, 2 and 3](PREFETCHING.md#transport-line-workers) at batches 1 and 4. Include the old mode 1 at batch 1 from `a03eb29` in the same session to separate the effect of this patch from enabling TL. Keep CB, Scout and PGSP off for this first comparison. Compare each candidate to its neighboring controls on the same host and save. Record final `tl=` settings, checksums, UPS, TL time and `entityUpdate`. No post-change timings are available yet.
 
 ---
 
