@@ -8,7 +8,38 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ## Transport line prefetching
 
-**Transport line updates accounted for 6.04% to 8.81% of mean tick time** in the `FA_TL_OPT=1` report. A 5% reduction in that phase would save about 0.30% to 0.44% of tick time if everything else stayed fixed. That makes same-session controls important.
+**Keep the native worker (`FA_TL_OPT=0`) as the default.** Each of the seven batch-8 configurations increased the geometric mean of `transportLinesUpdate` time on both CPUs. The clearest regression was on `ammo`, where even the worker without hints took 10.88% longer on Ryzen and 9.11% longer on Intel.
+
+### Interleaved TL comparison
+
+`results_ed41248_tl.md` identifies the allocator as `ed41248-dirty`. The uncommitted changes are unspecified. Each CPU ran four unmodded saves with two 1,500-tick repetitions per candidate. The native control used the same allocator with `FA_TL_OPT=0`. All runs used `FA_STATS=1 FA_CB_OPT=0 FA_SCOUT=0`. The report does not include free HugeTLB counts before and after each run.
+
+All **112 candidate checksums** matched the control for the same host and save. Checksums differed between hosts. All 64 first-repetition `[FA]` lines identified game build `8e96f86f` and the expected mode and batch cap. The 56 candidate `[FA TL]` lines confirmed the requested hint settings.
+
+The table shows four-save geometric mean changes against neighboring native controls. Lower TL time and higher UPS are better. All candidates used `FA_TL_BATCH=8`. PW means `PREFETCHW` on the first two body lines. The four-line variant adds two NTA reads. Only the last row enabled a child hint.
+
+| Candidate | Mode | Ryzen 5 5500 TL time | Ryzen UPS | Core i7-12700KF TL time | Intel UPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Batch only | 4 | +4.20% | -0.35% | +3.06% | -0.22% |
+| One ahead, PW | 3 | +1.55% | -0.28% | +0.88% | -0.11% |
+| D1=2, PW | 1 | +2.80% | -0.32% | +1.03% | -0.06% |
+| D1=2, PW, four lines | 1 | +1.45% | +0.11% | +2.34% | -0.21% |
+| D1=2, NTA | 2 | +2.70% | -0.07% | +2.36% | -0.27% |
+| D1=3, PW | 1 | +2.87% | +0.12% | +1.20% | -0.08% |
+| D1=4, PW, one child at D2=2 | 1 | +6.90% | -0.33% | +7.56% | -0.54% |
+
+**One-ahead PW recovered part of the batch-only cost on every save.** Comparing each worker's TL time relative to its own controls gives about 2.5% lower time on Ryzen and 2.1% lower on Intel for mode 3 versus mode 4. Mode 3 adds both cross-group hints and one-ahead hints. The report cannot separate their effects or distinguish write hints from T0 at the same distance.
+
+| Save | Mean lines/group, Ryzen / Intel | Ryzen batch only | Ryzen one ahead | Intel batch only | Intel one ahead |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `clux` | 21.743 / 21.723 | +2.52% | +0.11% | +2.97% | +0.58% |
+| `prom` | 22.824 / 22.832 | +1.94% | -0.18% | +1.18% | -0.76% |
+| `abucnasty` | 14.313 / 14.321 | +1.72% | -1.05% | -0.76% | -2.96% |
+| `ammo` | 28.596 / 28.610 | +10.88% | +7.56% | +9.11% | +6.95% |
+
+Percentages are TL time changes against native. The first repetition showed identical group and line totals across candidates within each host and save. No empty groups were observed, so the empty-group shortcut still has only synthetic coverage. `ammo` had the longest groups and the fewest group visits. The report lacks per-worker timings to establish whether load imbalance explains its slowdown.
+
+All rolling workers sampled 320-byte bodies with `node_off=decoded_off=0x18` in one to six attempts. The highest-ranked child was at `0x50` or `0x108`. The D1=4 configuration took longer than native in all 16 repetitions. Without a D1=4 control with children disabled, the cost of the child hint alone is unknown. The resync count per 100 line visits ranged from 0.35–0.64 in modes 3 and 4 to 0.81–1.23 at D1=4. Rolling workers also count changes to later links, so these rates measure different events.
 
 ### What earlier runs tested
 
@@ -17,6 +48,8 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 - With the faster `univ_r5` setup in the [four-save validation](#factorio-2128-full-4-save-validation-fa_tl_opt-on-univ_r5-2000-ticks-3-reps-shuffled-ck4281504388), both batch-4 variants lost UPS on all four saves. Mode 3 lost 0.03% to 0.63% and mode 1 lost 0.38% to 1.17%. The PGSP, CB and Scout settings in that run limit comparisons with the new report.
 
 ### Mode 1 before TL worker specialization
+
+Transport line updates accounted for 6.04% to 8.81% of mean tick time in this earlier report. A 5% reduction in that phase would save about 0.30% to 0.44% of tick time if everything else stayed fixed.
 
 Both server sections of `results_a03eb29_tl1.md` identify `a03eb29` despite the stale `5efb519` title. Each row averages two 1,500-tick runs. Ryzen is the Ryzen 5 5500 and Intel is the Core i7-12700KF. TL time is the verbose `transportLinesUpdate` mean. The last column divides that value by the timing summary's mean ms/tick.
 
@@ -35,13 +68,12 @@ All 16 runs exited successfully. Each first-repetition discovery log showed `tlm
 
 ### Next comparison
 
-The [new workers](PREFETCHING.md#transport-line-workers) have synthetic coverage only. The earlier whole-process counters cannot isolate a particular cache miss, ownership upgrade or child access. Check game checksums on each host and save before interpreting timings, especially for empty groups and live iterator changes.
+Start with `ammo` and `abucnasty` on each CPU. Use a clean build with the [specialized workers](PREFETCHING.md#transport-line-workers) from `a8a9118` or later. Verify installation and checksums with diagnostics enabled, then time all arms with `FA_STATS=0`. To estimate the cost of diagnostics, repeat the native and batch-8 mode 4 pair with `FA_STATS=1` in the same session.
 
-1. **Establish the baseline.** On both CPUs and all four saves, compare native mode 0 with mode 4 at batch 1 and 8. Mode 4 includes the detour, indirect calls and group scheduling, with zero software prefetches. Capture the final `[FA]` and `[FA TL]` lines. Get calibration data with mode 1, children off and `FA_STATS=1`. Mode 4 intentionally skips calibration. Record `decoded_off` and the game build ID. Static decoding found `0x18` in the two local builds (`471c9be3` and `272645c6`). The earlier server CB report identifies a different build (`8e96f86f`).
-2. **Separate group and line effects.** Compare mode 3 at batches 1 and 8 against mode 4 at the same batch. Compare rolling T0, NTA and supported write hints at a fixed batch with two body cache lines and no children. Use `FA_TL_OPT=2 FA_TL_PREFETCHW=0` for NTA and verify `write=0`. Use `FA_TL_OPT=1 FA_TL_PREFETCHW=1` for writes and verify `write=1`. Start with `abucnasty` for the largest TL share and `prom` for the highest absolute TL time. Include `4ecdc3b` mode 1 batch 1 as the previous implementation.
-3. **Choose further tests from diagnostics.** Check `avg_len` and the fraction of empty groups. For the mean nonempty length use `lines / (groups - empty_groups)` when the denominator is positive. Seeding can take D1−1 dependent loads before the first callback. For short groups prioritize mode 3 and D1 of 2. For longer groups, compare body distances 2, 3 and 4, then widths 2, 3 and 4 at fixed distance. Check the effective width. Test one or two child offsets only after inspecting the candidates, initially at D1/D2 of 4/2. Confirm any gain on `clux` and `ammo`.
+1. Compare mode 4 at batch caps 1, 4 and 8 against native. Batch 1 measures the detour without multi-group claims. Larger caps test scheduling changes with hints still disabled.
+2. At the best cap and at 1, compare mode 3 with writes off and on against mode 4. Batch 1 excludes cross-group hints. Confirm any improvement on `clux` and `prom` before tuning deeper lookahead.
 
-Interleave native controls around each candidate within each repetition and rotate order. Keep CB, Scout and PGSP off. Use the same stats setting across arms and repeat promising configurations with diagnostics off. Report UPS, ms/tick, `transportLinesUpdate`, `entityUpdate`, cycles, L1 loads and checksum. Normalize against the mean of the neighboring controls on that host and save. No post-change timings are available yet.
+Keep CB, Scout and PGSP off. Rotate candidates and interleave native controls around each one. Report checksums, UPS, ms/tick, `transportLinesUpdate`, `entityUpdate`, cycles and L1 loads per repetition. Normalize against the mean of the neighboring controls for the same host and save.
 
 ---
 

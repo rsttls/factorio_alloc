@@ -4,7 +4,7 @@ Changes since public release `22b329b`.
 
 ## Transport line prefetching
 
-The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_TL_OPT=0` and `FA_TL_BATCH=1` by default. Write hints and child hints are separate opt-ins. The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates these changes. The [next comparison](BENCHMARKS.md#next-comparison) starts with native and batch-only controls.
+The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_TL_OPT=0` and `FA_TL_BATCH=1` by default. Write hints and child hints are separate opt-ins. The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates these changes. The [interleaved TL comparison](BENCHMARKS.md#interleaved-tl-comparison) covers all four detour modes with the batch cap set to 8.
 
 - `d1c6186` and `7898ae0` specialized the workers, bypassed calibration in mode 3 and removed duplicate tail hints.
 - `a496660` added mode 4 for batching without hints, plus a single `[FA TL]` exit summary under `FA_STATS=1`.
@@ -15,7 +15,7 @@ The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_T
 - `f896829` adds a T0 hint when the list node lies beyond the body burst, including on unaligned allocations. `903cddd` follows verified links during seeding and steady traversal without consulting the allocator bitmap. Child fields on another page still require a live-page check.
 - `ed41248` and `a8a9118` accumulate line and resync counts per group in modes 3 and 4. With diagnostics off, both modes select workers without per-line counter updates.
 
-All 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. Factorio checksums and timing results for the new workers are pending.
+All 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. At `ed41248-dirty`, all 112 candidate runs matched the native checksum on the same host and save. With diagnostics enabled, all seven configurations increased mean TL time on both CPUs. One-ahead write hints reduced the batch-only penalty, but TL time still rose 1.55% on Ryzen and 0.88% on Intel versus native. The [next comparison](BENCHMARKS.md#next-comparison) isolates batch size with diagnostics off.
 
 ## Control behavior prefetching (2026-12-23)
 

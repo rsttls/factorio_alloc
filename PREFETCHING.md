@@ -188,7 +188,7 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 
 ### Transport line workers
 
-On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the detour off. The experimental modes differ from the [older mode 1 measurements](BENCHMARKS.md#mode-1-before-tl-worker-specialization).
+On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the detour off. Keep the native default for general use. All seven configurations in the [batch-8 comparison](BENCHMARKS.md#interleaved-tl-comparison) increased mean transport line update time on both CPUs with diagnostics enabled.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
