@@ -204,6 +204,7 @@ static int            cfg_a600         = 1;
 static int            cfg_allow_8b     = 0;
 static int            cfg_tight_big    = 0;
 static int            cfg_next_fit     = 1;  // keep filling the previous slab in slot order
+static int            cfg_sym          = 1;  // 1=group promoted sites by enclosing ELF function
 static int            cfg_huge_text    = 0;  // 0=off, 1=.text only, 2=.text+.rodata+.data.rel.ro
 static size_t         huge_text_bytes  = 0;
 static int            cfg_cb_opt       = 0;  // 0=off, 1=AMAC prefetcht0, 2=AMAC prefetchnta+t0, 3=batch only
@@ -365,6 +366,16 @@ static SymEntry       *sym_table;
 static uint32_t        sym_count;
 static const char     *sym_strtab;
 static size_t          sym_strtab_size;
+
+// Maps a function and size class to the arena shared by its promoted sites.
+// Entries are accessed under pc_lock.
+#define FUNC_ARENA_SIZE 32768U
+typedef struct {
+    uint64_t key;
+    uint16_t arena_id;
+} FuncArenaEntry;
+
+static FuncArenaEntry *func_arena_table;
 
 static inline void fa_write_stderr(const void *buf, size_t len) {
     ssize_t r = write(2, buf, len);

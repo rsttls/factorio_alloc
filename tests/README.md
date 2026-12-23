@@ -8,7 +8,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 cd tests
 make test            # build everything and run the quick suite, about a minute
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
-./run.sh matrix      # quick tests across 20 combinations of FA_* flags
+./run.sh matrix      # quick tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
@@ -58,6 +58,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `fork` | `fork()` while six threads allocate, like a non-blocking save, children must not hang and their heap must be consistent |
 | `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, frees from TLS destructors, detached threads |
 | `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas |
+| `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled. Disabled and stripped executables are checked for PC-bucket fallback |
 | `next_fit` | slot order in a dedicated arena with `FA_NEXT_FIT` on and off, wrap around inside the current slab, moving to the lowest slab with room, an emptied slab restarting at slot 0 |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |
 | `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries |
@@ -68,7 +69,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `features` | 2 MiB remapping preserves bytes, thunk rejection guards and vtable cache stress |
 | `layout` | executable segment bounds, caller unwrapper patterns A/B/C and rejection guards, huge text remap edges, `FA_INHERIT` and `FA_INHERIT_STATS` |
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, prologue patching guards and CB/GOOCB decoder checks |
-| `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3 and non-target fallback |
+| `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
 
 `random_single` and `random_threads` keep every live block in a shadow model

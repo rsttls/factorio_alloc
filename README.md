@@ -2,7 +2,7 @@
 
 A standalone Linux `LD_PRELOAD` memory allocator designed to improve Factorio UPS on large saves, including Space Exploration, Space Age and overhaul mods. It reduces translation lookaside buffer (TLB) pressure, groups objects allocated at related call sites, and improves cache locality during simulation ticks.
 
-This release candidate includes the core allocator and two opt-in features: huge-page remapping of the executable (`FA_HUGE_TEXT`) and batched prefetching for control behaviors (`FA_CB_OPT`). The allocator has no external allocator dependencies.
+This release candidate includes the core allocator with ELF-based arena grouping and two opt-in features: huge-page remapping of the executable (`FA_HUGE_TEXT`) and batched prefetching for control behaviors (`FA_CB_OPT`). The allocator has no external allocator dependencies.
 
 This project was developed with the assistance of Google's Gemini Carbon and Gemini Neon. It is experimental software. Test it on a copy of your save and compare simulation checksums and UPS before adopting it.
 
@@ -84,7 +84,7 @@ FA_FORCE_INIT=1 FA_POOL_GB=-1 \
 ## Core allocator
 
 - **Unified virtual pool.** Reserves up to 128 GiB of virtual address space for Factorio, with lazy 1 GiB HugeTLB backing at the front and seamless overflow into 2 MiB THP. Allocations that exceed the pool can use a separate `mmap` fallback.
-- **Call-site promotion.** A size class and caller-PC bucket identify each hot allocation site. Small numbers of allocations stay in nursery arenas. Frequently allocating sites get dedicated arenas, which improves locality for entities constructed together. The default 256-byte PC buckets group nearby allocation sites.
+- **Call-site promotion and ELF function grouping.** Small numbers of allocations stay in per-class nursery arenas. Frequently allocating sites get dedicated arenas. With `FA_SYM=1` (default), the allocator reads the executable’s ELF `.symtab` and groups promoted sites of the same size class by their enclosing function. This allows related allocations from multiple call sites in a loader or constructor to share an arena. Unresolved callers use individual call sites when symbol grouping is available. If symbols are unavailable or `FA_SYM=0`, grouping uses caller-PC buckets of 256 bytes by default.
 - **C++ wrapper unwinding.** The allocator recognizes supported epilogues of statically linked `operator new`, `operator new[]`, and nothrow forms in the executable to attribute allocations to their callers.
 - **Slabs and spans.** The pool uses 64 KiB allocation quanta and 32-byte page metadata. Small and medium objects use slabs that can grow geometrically up to 2 MiB. Large objects use contiguous page spans. Per-arena min-heaps and next-fit allocation concentrate live objects in active slabs. Empty slabs can be recycled.
 - **Cache-conscious layout.** 64-byte alignment, odd-cache-line strides and base-offset coloring reduce cache-set conflicts. Worker threads can reuse recently freed objects through per-arena thread-local magazines.
@@ -147,8 +147,9 @@ Prefetch effectiveness depends on the CPU and the distribution of behaviors in t
 | Variable | Default | Description |
 | :--- | :---: | :--- |
 | `FA_UNWRAP` | `1` | Recognize static C++ allocation wrapper epilogues. |
+| `FA_SYM` | `1` | Group promoted allocations by enclosing ELF function and size class. `0` selects caller-PC bucketing. |
 | `FA_PROMOTE` | `32` | Allocations at a site before promotion to a dedicated arena (`0` disables). |
-| `FA_PC_SHIFT` | `8` | Caller-PC bucket width in bits (`8` gives 256-byte buckets). |
+| `FA_PC_SHIFT` | `8` | Caller-PC bucket width in bits (`8` gives 256-byte buckets) when `FA_SYM=0` or symbols are unavailable. |
 | `FA_GEOM_SLAB` | `2` | Geometric slab growth (`0` fixed, `1` up to 1 MiB, `2` up to 2 MiB). |
 | `FA_FULL_RECYCLE` | `1` | Reclaim fully emptied dedicated slabs (`0` keeps one cached slab). |
 | `FA_RECYCLE_HYST` | `1` | Keep the sole initial slab of small scratch arenas to avoid allocation and recycling churn. |
@@ -185,6 +186,7 @@ The core allocator is designed for Linux Factorio 1.1, 2.0 and 2.1, including st
 
 Set `FA_STATS=1` to check the allocator's high-water memory usage, peak live pages, arena statistics and effective optional feature settings. The report includes:
 
+- `sym=1(20000 funcs)` for the requested function grouping mode and number of loaded function symbols.
 - `htext=2(24M)` for the requested remapping mode and amount successfully remapped.
 - `cb=2(b=64,16/10/4,on=1)` for the configured CB mode, effective batch and distances, and whether the detour was installed.
 - `cbw=1(state=0x1d8)` when the optional state write hint is active, with the decoded byte offset.

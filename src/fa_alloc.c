@@ -29,6 +29,7 @@ static void ensure_init(void) {
         cfg_allow_8b     = env_flag("FA_ALLOW_8B",     0);
         cfg_tight_big    = env_flag("FA_TIGHT",        0);
         cfg_next_fit     = env_flag("FA_NEXT_FIT",     1);
+        cfg_sym          = env_flag("FA_SYM",          1);
         cfg_huge_text    = env_flag("FA_HUGE_TEXT",    0);
         cfg_cb_opt       = env_flag("FA_CB_OPT",       0);
         cfg_cb_prefetchw = env_flag("FA_CB_PREFETCHW", 1) == 1;
@@ -46,8 +47,6 @@ static void ensure_init(void) {
         if (cfg_cb_d3 > cfg_cb_d2) cfg_cb_d3 = cfg_cb_d2;
         cfg_target_proc  = target_proc;
         cfg_stats        = target_proc ? env_flag("FA_STATS", 0) : 0;
-
-
 
         if (cfg_pc_shift < 0) cfg_pc_shift = 0;
         if (cfg_pc_shift > 16) cfg_pc_shift = 16;
@@ -87,6 +86,14 @@ static void ensure_init(void) {
                     }
                 }
             }
+        }
+
+        if (cfg_sym || (target_proc && cfg_cb_opt > 0)) {
+            sym_init();
+        }
+        if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
+            func_arena_table = (FuncArenaEntry *)mmap_2m_aligned(
+                FUNC_ARENA_SIZE * sizeof(FuncArenaEntry), target_proc);
         }
 
         size_t test_pool_bytes = 0;
@@ -338,11 +345,10 @@ static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
     if (cfg_target_proc && cfg_cb_opt > 0) {
-        sym_init();
         fa_factorio_discover();
-        sym_release();
         install_cbm_detour();
     }
+    if (!func_arena_table) sym_release();
     remap_exe_huge_segments();
     if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
         __atomic_store_n(&wtls_key_ready, 1, __ATOMIC_RELEASE);
@@ -373,7 +379,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -384,6 +390,7 @@ static void on_exit_stats(void) {
         __atomic_load_n(&stat_wrap_misses, __ATOMIC_RELAXED),
         cfg_lazy, cfg_align64, cfg_odd64, cfg_pc_shift, cfg_color_kb,
         cfg_even_color, cfg_recycle_hyst, cfg_wtls, cfg_next_fit,
+        cfg_sym, sym_count,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cb_write_active, fa_cbm.goocb_state_off);
@@ -432,7 +439,8 @@ static void on_exit_stats(void) {
 static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
     if (cfg_promote <= 0 || !pc_table) return nursery_arena[bclass];
 
-    uintptr_t bucket_pc = cfg_pc_shift ? (caller >> cfg_pc_shift) : caller;
+    int use_sym = (func_arena_table != NULL);
+    uintptr_t bucket_pc = use_sym ? caller : (cfg_pc_shift ? (caller >> cfg_pc_shift) : caller);
     uint64_t key = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
                    ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL);
     uint64_t h64 = hash64(key);
@@ -484,15 +492,28 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
             uint32_t h = hit_counted
                              ? __atomic_load_n(&pc_table[idx].hits, __ATOMIC_RELAXED)
                              : __atomic_add_fetch(&pc_table[idx].hits, 1U, __ATOMIC_RELAXED);
-            if (h >= thresh && next_arena < MAX_ARENAS) {
-                uint16_t aid = next_arena;
-                init_arena(aid, (uint8_t)bclass, class_slots[bclass], caller, 0);
-                __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
-                __atomic_store_n(&pc_table[idx].arena_id, aid, __ATOMIC_RELEASE);
-                futex_unlock(&pc_lock);
-                tls_pc_cache[tidx].key = key;
-                tls_pc_cache[tidx].arena_id = aid;
-                return aid;
+            if (h >= thresh) {
+                uint16_t aid = 0xFFFFU;
+                uint64_t fkey = 0;
+                const SymEntry *se = use_sym ? sym_lookup(caller) : NULL;
+                if (se) {
+                    fkey = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
+                           (se->start & 0x0000FFFFFFFFFFFFULL);
+                    aid = func_arena_find(fkey);
+                }
+                if (aid == 0xFFFFU && next_arena < MAX_ARENAS) {
+                    aid = next_arena;
+                    init_arena(aid, (uint8_t)bclass, class_slots[bclass], caller, 0);
+                    if (fkey) func_arena_insert(fkey, aid);
+                    __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
+                }
+                if (aid != 0xFFFFU) {
+                    __atomic_store_n(&pc_table[idx].arena_id, aid, __ATOMIC_RELEASE);
+                    futex_unlock(&pc_lock);
+                    tls_pc_cache[tidx].key = key;
+                    tls_pc_cache[tidx].arena_id = aid;
+                    return aid;
+                }
             }
             // If MAX_ARENAS exhausted, pin to nursery so we stop taking pc_lock
             if (next_arena >= MAX_ARENAS) {

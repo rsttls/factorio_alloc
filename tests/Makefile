@@ -2,6 +2,7 @@
 CC      ?= gcc
 CXX     ?= g++
 CLANG   ?= clang
+STRIP   ?= strip
 B       := build
 SRC     := ../factorio_alloc.c
 DEPS    := $(SRC) $(wildcard ../src/*.h ../src/*.c)
@@ -19,7 +20,7 @@ HEADERS   := $(wildcard lib/*.h)
 
 LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa_clang.so \
          $(B)/libfa_v3.so $(B)/libfa_v4.so
-TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static)
+TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static sym_grouping_stripped)
 
 .PHONY: all test quick full matrix smoke huge clean
 all: $(LIBS) $(TESTS)
@@ -44,6 +45,9 @@ $(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 
 $(B)/%: cases/%.c $(HEADERS) | $(B)
 	$(CC) $(T_FLAGS) $(C_TEST_WARNINGS) $< -o $@ -ldl
+
+$(B)/sym_grouping_stripped: $(B)/sym_grouping
+	$(STRIP) --strip-all -o $@ $<
 
 $(B)/cxx_dyn: cases/cxx.cc $(HEADERS) | $(B)
 	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) $< -o $@

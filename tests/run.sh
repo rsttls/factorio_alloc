@@ -81,6 +81,9 @@ suite_quick() {
     run "universal"                           300 libfa_test.so $T -- $B/universal
     run "features"                            300 libfa_test.so $T -- $B/features
     run "layout"                     300 libfa_test.so $T -- $B/layout
+    run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
+    run "sym grouping disabled"      300 libfa_test.so $T FA_SYM=0 -- $B/sym_grouping 0
+    run "sym grouping stripped"      300 libfa_test.so $T FA_SYM=1 -- $B/sym_grouping_stripped 0
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
 
@@ -94,6 +97,7 @@ suite_quick() {
     for mode in 1 2 3; do
         run "CB startup mode $mode"          300 libfa_release.so $T FA_CB_OPT=$mode -- $B/cb_startup 1
     done
+    run "CB startup FA_SYM=0"                 300 libfa_release.so $T FA_SYM=0 FA_CB_OPT=2 -- $B/cb_startup 1
     run "CB startup non-target"               300 libfa_release.so FA_CB_OPT=2 -- $B/cb_startup 0
     run "release api"                         300 libfa_release.so $T -- $B/api
     run "release invalid_free"                300 libfa_release.so $T -- $B/invalid_free
@@ -129,6 +133,8 @@ suite_full() {
         run "$lib features"                       300 $lib $T -- $B/features
         run "$lib layout"                300 $lib $T -- $B/layout
         run "$lib decoder_patch"                  300 $lib $T -- $B/decoder_patch
+        run "$lib sym_grouping"           300 $lib $T -- $B/sym_grouping 1
+        run "$lib sym_grouping stripped"  300 $lib $T FA_SYM=1 -- $B/sym_grouping_stripped 0
         run "$lib detours_cb"                     300 $lib $T -- $B/detours_cb
     done
 }
@@ -148,6 +154,9 @@ MATRIX=(
     "FA_COLOR_KB=0 FA_EVEN_COLOR=0"
     "FA_COLOR_KB=60 FA_EVEN_COLOR=0"
     "FA_SLACK_COLOR=0"
+    "FA_SYM=0"
+    "FA_SYM=0 FA_PC_SHIFT=0"
+    "FA_SYM=0 FA_PC_SHIFT=16"
     "FA_HUGE_TEXT=1"
     "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"

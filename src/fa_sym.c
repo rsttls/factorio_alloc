@@ -1,5 +1,5 @@
 // ============================================================================
-// ELF .symtab Discovery and Huge Text Remap
+// ELF .symtab Resolver, Function Arena Grouping and Huge Text Remap
 // ============================================================================
 
 static void sym_sort(SymEntry *arr, uint32_t n) {
@@ -152,7 +152,7 @@ static void sym_init(void) {
     sym_count       = nvalid;
 }
 
-// Only CB startup uses these mappings. Release them once discovery is complete.
+// Release the symbol mappings after startup when grouping is disabled or unavailable.
 static void sym_release(void) {
     if (!sym_table) return;
     munmap(sym_table, (size_t)sym_count * sizeof(*sym_table));
@@ -163,6 +163,34 @@ static void sym_release(void) {
     sym_count = 0;
     sym_strtab = NULL;
     sym_strtab_size = 0;
+}
+
+static inline const SymEntry *sym_lookup(uintptr_t caller) {
+    if (!sym_table || sym_count == 0) return NULL;
+    int in_exe = 0;
+    for (int i = 0; i < exe_x_count; i++) {
+        if (caller >= exe_x_start[i] && caller < exe_x_end[i]) {
+            in_exe = 1;
+            break;
+        }
+    }
+    if (!in_exe) return NULL;
+    uint64_t rel = (uint64_t)(caller - exe_load_bias);
+    uint32_t lo = 0, hi = sym_count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        if (sym_table[mid].start <= rel) lo = mid + 1U;
+        else hi = mid;
+    }
+    if (lo == 0) return NULL;
+    uint32_t idx = lo - 1U;
+    if (rel < sym_table[idx].end) return &sym_table[idx];
+    // Handle duplicate/overlapping outer symbol sharing an earlier start
+    while (idx > 0 && sym_table[idx - 1U].start == sym_table[lo - 1U].start) {
+        idx--;
+        if (rel < sym_table[idx].end) return &sym_table[idx];
+    }
+    return NULL;
 }
 
 static inline const char *sym_name_at(uint32_t off) {
@@ -176,6 +204,32 @@ static inline int sym_ends_with(const char *s, const char *suf) {
     size_t fl = strlen(suf);
     if (sl < fl) return 0;
     return memcmp(s + sl - fl, suf, fl) == 0;
+}
+
+static uint16_t func_arena_find(uint64_t fkey) {
+    if (!func_arena_table) return 0xFFFFU;
+    uint32_t idx = (uint32_t)(hash64(fkey) & (FUNC_ARENA_SIZE - 1U));
+    for (uint32_t pr = 0; pr < 256U; pr++) {
+        uint64_t k = func_arena_table[idx].key;
+        if (k == fkey) return func_arena_table[idx].arena_id;
+        if (k == 0) return 0xFFFFU;
+        idx = (idx + 1U) & (FUNC_ARENA_SIZE - 1U);
+    }
+    return 0xFFFFU;
+}
+
+static void func_arena_insert(uint64_t fkey, uint16_t aid) {
+    if (!func_arena_table) return;
+    uint32_t idx = (uint32_t)(hash64(fkey) & (FUNC_ARENA_SIZE - 1U));
+    for (uint32_t pr = 0; pr < 256U; pr++) {
+        uint64_t k = func_arena_table[idx].key;
+        if (k == 0 || k == fkey) {
+            func_arena_table[idx].key      = fkey;
+            func_arena_table[idx].arena_id = aid;
+            return;
+        }
+        idx = (idx + 1U) & (FUNC_ARENA_SIZE - 1U);
+    }
 }
 
 static int is_target_process(void) {
