@@ -116,6 +116,14 @@ static void test_pgsp_loader_validation(const char *self, const char *lib_path) 
     unlink(path);
 }
 
+// A discoverable load boundary for the record/replay subprocess test.
+void test_load(void *, void *, const void *, void *) __asm__("_ZN3Map8loadDataER15MapDeserialiser");
+__attribute__((noinline))
+void test_load(void *map, void *deser, const void *settings, void *observer) {
+    __asm__ volatile(".rept 40\n nop\n .endr");
+    if (map == deser && map == settings && map == observer) ++*(unsigned *)map;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--pipeline") == 0) {
         return has_test_hooks() ? fa_test_pgsp_pipeline(atoi(argv[2])) : 200;

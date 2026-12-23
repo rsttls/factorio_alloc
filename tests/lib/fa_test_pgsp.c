@@ -2074,7 +2074,29 @@ int fa_test_pgsp_pipeline(int mode) {
         if (!arena_pgsp_active[aid] || arena_pgsp[aid]->nslabs < 2) return 4;
     }
     void *obj[N];
-    for (unsigned i = 0; i < N; i++) {
+    if (!mode) {
+        if (!orig_pgsp_map_load || !pgsp_waiting_for_map) return 17;
+        list.node = &list;
+        pgsp_record_eol_common(&list);
+        pgsp_record_cbm_common(NULL);
+        pgsp_advance_clock();
+        if (pgsp_tick || pgsp_snapped || pgsp_clock) return 18;
+        // A menu map can itself load and exhaust the entire window.
+        pgsp_map_load_fn load = (pgsp_map_load_fn)fa_map_load.addr;
+        unsigned calls = 0;
+        load(&calls, &calls, &calls, &calls);
+        obj[0] = arena_alloc(aid, SIZE, 0);
+        if (!obj[0]) return 19;
+        list.node = obj[0];
+        *(void **)obj[0] = &list;
+        for (int i = 0; i <= cfg_pgsp_end; i++) pgsp_record_eol_common(&list);
+        if (!pgsp_trace.count || !pgsp_rank_map[aid] || pgsp_rec_snap_ord[aid] != 1) return 20;
+        load(&calls, &calls, &calls, &calls);
+        if (calls != 2 || pgsp_waiting_for_map || pgsp_clock || pgsp_tick || pgsp_snapped ||
+            pgsp_tick_arr_cnt || pgsp_trace.count || pgsp_rank_map[aid] ||
+            pgsp_rec_snap_ord[aid] || pgsp_rec_ord[aid] != 1) return 21;
+    }
+    for (unsigned i = mode ? 0 : 1; i < N; i++) {
         obj[i] = arena_alloc(aid, SIZE, 0);
         if (!obj[i]) return 5;
     }

@@ -11,6 +11,9 @@ typedef void (*pgsp_mgr_update_fn)(void *, uint32_t);
 typedef void (*pgsp_tlm_11_fn)(void *, uint32_t, void *);
 typedef void (*pgsp_chunk_ctor_fn)(void *, void *, const int32_t *, void *, void *, void *);
 
+typedef void (*pgsp_map_load_fn)(void *, void *, const void *, void *);
+
+static void               *orig_pgsp_map_load;
 static void               *orig_eol_raw;
 static pgsp_mgr_update_fn  orig_cbm_update;
 static void               *orig_tlm_raw;
@@ -813,14 +816,24 @@ static inline void pgsp_merge_list_plan(FaListPlan *dst, const FaListPlan *cand)
     if (cand->body_bytes > dst->body_bytes) dst->body_bytes = cand->body_bytes;
 }
 
+// Keep assigning process-wide allocation ordinals while waiting for a map.
+// Only the sampling clock stops, including during deserialization.
+static int pgsp_waiting_for_map;
+
+static int pgsp_clock_enabled(void) {
+    return __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&pgsp_waiting_for_map, __ATOMIC_ACQUIRE);
+}
+
 static void pgsp_advance_clock(void) {
+    if (!pgsp_clock_enabled()) return;
     uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
     pgsp_maybe_snapshot(t);
     pgsp_maybe_finish_auto_record(t);
 }
 
 static void pgsp_record_eol_common(void *arr) {
-    if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
+    if (!pgsp_clock_enabled()) return;
     if (pgsp_eol_tick_advance(arr)) pgsp_advance_clock();
     uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE)) return;
@@ -926,7 +939,7 @@ static void hook_eol_update_2arg(void *arr, void *iter) {
 }
 
 static void pgsp_record_cbm_common(void *cbm_ptr) {
-    if (!__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
+    if (!pgsp_clock_enabled()) return;
     if (pgsp_clock_is(PGSP_CLOCK_CBM)) pgsp_advance_clock();
     uint32_t t = __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE);
     if (__atomic_load_n(&pgsp_snapped, __ATOMIC_ACQUIRE) && pgsp_sample_active_tick(t)) {
@@ -1164,6 +1177,10 @@ static void hook_tlm_record_2x(void *tlm_ptr, uint32_t worker_idx) {
 }
 
 static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
+    if (!pgsp_clock_enabled()) {
+        ((pgsp_tlm_11_fn)orig_tlm_raw)(tlm_ptr, map_tick, tp);
+        return;
+    }
     uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
     pgsp_maybe_snapshot(t);
     uint8_t *tlm = (uint8_t *)tlm_ptr;
@@ -1459,10 +1476,30 @@ static void hook_hbm_record(void *hbm_ptr, uint32_t worker_idx) {
     ((pgsp_mgr_update_fn)orig_hbm_raw)(hbm_ptr, worker_idx);
 }
 
+static void hook_pgsp_map_load(void *map, void *deser, const void *settings, void *observer) {
+    __atomic_store_n(&pgsp_waiting_for_map, 1, __ATOMIC_RELEASE);
+    futex_lock(&pgsp_rec_lock);
+    pgsp_reset_record_state_locked();
+    futex_unlock(&pgsp_rec_lock);
+
+    // Chunk constructors and allocations inside loadData must still be visible.
+    ((pgsp_map_load_fn)orig_pgsp_map_load)(map, deser, settings, observer);
+    __atomic_store_n(&pgsp_waiting_for_map, 0, __ATOMIC_RELEASE);
+}
+
 static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
     int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_hbm = 0, ok_chk = 0;
+    if (!auto_pgsp_hook_active && !orig_pgsp_map_load) {
+        if (fa_map_load.valid && install_trampoline_auto(fa_map_load.addr, fa_map_load.func_len,
+                                                        (void *)&hook_pgsp_map_load, &orig_pgsp_map_load)) {
+            pgsp_waiting_for_map = 1;
+        } else {
+            static const char msg[] = "[FA PGSP] warning: cannot hook Map::loadData, counting from process start. Load the save directly to avoid menu samples.\n";
+            fa_write_stderr(msg, sizeof(msg) - 1);
+        }
+    }
     // Pinning may already own the fallback EOL trampoline on an Auto-PGSP miss.
     if (fa_eol.valid && !orig_eol_raw && !scout_detour_active && !orig_pin_eol_raw) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
@@ -1511,8 +1548,8 @@ static void install_pgsp_hooks(void) {
     if (cfg_stats) {
         char msg[224];
         int n = snprintf(msg, sizeof(msg),
-                         "[FA PGSP] hooks installed: eol=%d cbm=%d tlm=%d enm=%d ffm=%d hbm=%d chunk=%d hops=%d ext=%d\n",
-                         ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, ok_hbm, ok_chk, cfg_pgsp_hops, cfg_pgsp_ext);
+                         "[FA PGSP] hooks installed: mapload=%d eol=%d cbm=%d tlm=%d enm=%d ffm=%d hbm=%d chunk=%d hops=%d ext=%d\n",
+                         orig_pgsp_map_load != NULL, ok_eol, ok_cbm, ok_tlm, ok_enm, ok_ffm, ok_hbm, ok_chk, cfg_pgsp_hops, cfg_pgsp_ext);
         fa_write_stderr_sn(msg, sizeof(msg), n);
     }
 }
@@ -1792,7 +1829,9 @@ static void pgsp_write_profile_locked(void) {
         }
     }
 
-    if (cfg_pgsp_auto > 0 && nent == 0U) {
+    if (nent == 0U) {
+        static const char msg[] = "[FA PGSP] warning: no eligible arenas sampled, profile left untouched\n";
+        fa_write_stderr(msg, sizeof(msg) - 1);
         if (pgsp_chunks) {
             munmap(pgsp_chunks, (size_t)PGSP_CHUNK_MAX * sizeof(PgspChunkRec));
             pgsp_chunks = NULL;
@@ -1996,8 +2035,12 @@ static void pgsp_maybe_finish_auto_record(uint32_t t) {
 
 // Caller holds pgsp_rec_lock
 static void pgsp_reset_record_state_locked(void) {
-    pgsp_clock = PGSP_CLOCK_UNSET;
-    pgsp_tick = 0U;
+    uint8_t trace_limit = pgsp_trace.limit;
+    pgsp_trace_reset();
+    pgsp_trace.limit = trace_limit;
+    __atomic_store_n(&pgsp_clock, fa_tlm.is_v11 && orig_tlm_raw ? PGSP_CLOCK_TLM : PGSP_CLOCK_UNSET,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&pgsp_tick, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&pgsp_snapped, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&auto_pgsp_done_write, 0, __ATOMIC_RELEASE);
     pgsp_w0_len = 0U;
@@ -2011,6 +2054,8 @@ static void pgsp_reset_record_state_locked(void) {
     pgsp_chunk_cnt = 0U;
     pgsp_chunk_surf_cnt = 0U;
     pgsp_chunk_last_poll_sid = 0U;
+    pgsp_chunk_node_cnt = 0U;
+    pgsp_chunk_nodes_cal = 0U;
     memset(pgsp_eol_plans, 0, sizeof(pgsp_eol_plans));
     memset(pgsp_eol_plan_cnt, 0, sizeof(pgsp_eol_plan_cnt));
     memset(&pgsp_tlm_plan, 0, sizeof(pgsp_tlm_plan));
@@ -2036,7 +2081,9 @@ static void pgsp_reset_record_state_locked(void) {
             if (pgsp_bfs_seen_sid[a]) { munmap(pgsp_bfs_seen_sid[a], (size_t)cap * sizeof(uint16_t)); pgsp_bfs_seen_sid[a] = NULL; }
             pgsp_rec_map_cap[a] = 0U;
         }
-        pgsp_rec_ord[a] = 0U;
+        // Manual replay starts at process startup. Keep slab ordinals unique
+        // across loads, discarding only the previous map's samples.
+        if (auto_pgsp_hook_active) pgsp_rec_ord[a] = 0U;
         pgsp_rec_snap_ord[a] = 0U;
         pgsp_rank_next[a] = 0U;
         pgsp_max_hits[a] = 0U;
