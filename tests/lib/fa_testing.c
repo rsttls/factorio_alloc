@@ -1322,6 +1322,10 @@ FA_TEST_HOOK int fa_test_page_live_bm_and_prefetch(void) {
     if (hw < 64ULL * PAGE_SIZE) hw = 64ULL * PAGE_SIZE;
 
     // 1. fa_safe_prefetch() boundary checks
+    if (fa_safe_prefetch((const void *)pbase, 1U, pbase, 0) != 0) errs++;
+    if (fa_safe_prefetch((const void *)(pbase - 1U), 1U, pbase, hw) != 0) errs++;
+    if (fa_safe_prefetch((const void *)(pbase + hw - 1U), 1U, pbase, hw) != 1) errs++;
+    if (fa_safe_prefetch((const void *)(pbase + hw), 1U, pbase, hw) != 0) errs++;
     if (fa_safe_prefetch(NULL, 64U, pbase, hw) != 0) errs++;
     if (fa_safe_prefetch((const void *)pbase, 0U, pbase, hw) != 0) errs++;
     if (fa_safe_prefetch((const void *)(pbase - 8U), 8U, pbase, hw) != 0) errs++;
