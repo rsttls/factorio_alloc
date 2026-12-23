@@ -2120,9 +2120,7 @@ static void hook_eol_scout_3arg(void *arr, int flag, void *iter) {
     ScoutSurfaceHint *sh = NULL;
     int skip = 1;
     uint64_t ep = 0;
-    int rec = __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE);
-    if (__builtin_expect(cfg_pgsp_auto > 0 && rec, 0)) pgsp_record_eol_common(arr);
-    int set_sh = (cfg_surf_shard > 0 && !rec);
+    int set_sh = cfg_surf_shard > 0 && !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE);
     if (set_sh) tls_surf_shard = ((uint32_t)(hash64((uintptr_t)arr) & 7U)) + 1U;
     scout_call_enter(arr, iter, &sh, &skip, &ep);
     ((eol_update_3arg_fn)orig_scout_eol_raw)(arr, flag, iter);
@@ -2134,9 +2132,7 @@ static void hook_eol_scout_2arg(void *arr, void *iter) {
     ScoutSurfaceHint *sh = NULL;
     int skip = 1;
     uint64_t ep = 0;
-    int rec = __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE);
-    if (__builtin_expect(cfg_pgsp_auto > 0 && rec, 0)) pgsp_record_eol_common(arr);
-    int set_sh = (cfg_surf_shard > 0 && !rec);
+    int set_sh = cfg_surf_shard > 0 && !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE);
     if (set_sh) tls_surf_shard = ((uint32_t)(hash64((uintptr_t)arr) & 7U)) + 1U;
     scout_call_enter(arr, iter, &sh, &skip, &ep);
     ((eol_update_2arg_fn)orig_scout_eol_raw)(arr, iter);
@@ -2168,10 +2164,6 @@ static inline uint64_t scout_mgr_wake(int job_kind, void *mgr_ptr, uint64_t star
 }
 
 static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
-    if (__builtin_expect(cfg_pgsp_auto > 0 && cfg_pgsp_ext > 0 &&
-                         __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
-        pgsp_record_enm_common(enm_ptr, __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE));
-    }
     int entered = 0;
     if (!__atomic_load_n((const uint8_t *)enm_ptr + fa_enm.flag_off, __ATOMIC_ACQUIRE)) {
         int prev_in = __atomic_fetch_add(&scout_enm_inflight, 1, __ATOMIC_ACQ_REL);
@@ -2201,10 +2193,6 @@ static void hook_enm_scout_2x(void *enm_ptr, uint32_t worker_idx) {
 }
 
 static void hook_enm_scout_11(void *enm_ptr, uint32_t map_tick) {
-    if (__builtin_expect(cfg_pgsp_auto > 0 && cfg_pgsp_ext > 0 &&
-                         __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
-        pgsp_record_enm_common(enm_ptr, __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE));
-    }
     uint64_t t0 = __builtin_ia32_rdtsc();
     uint64_t my_ep = scout_mgr_wake(SCOUT_JOB_ENM, enm_ptr, t0);
     ((scout_mgr_update_fn)orig_scout_enm_raw)(enm_ptr, map_tick);
@@ -2216,10 +2204,6 @@ static void hook_enm_scout_11(void *enm_ptr, uint32_t map_tick) {
 }
 
 static void hook_ffm_scout(void *ffm_ptr, uint32_t worker_idx) {
-    if (__builtin_expect(cfg_pgsp_auto > 0 && cfg_pgsp_ext > 0 &&
-                         __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
-        pgsp_record_ffm_common(ffm_ptr, __atomic_load_n(&pgsp_tick, __ATOMIC_ACQUIRE));
-    }
     if (__builtin_expect(!__atomic_load_n(&scout_started, __ATOMIC_ACQUIRE), 0)) {
         scout_ensure_started();
     }

@@ -33,7 +33,7 @@ In large Factorio saves, steady-state simulation ticks spend very little time in
 
 ### Optional Accelerators
 For maximum UPS on top of the core allocator, see:
-- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching; opt-in `FA_PGSP_AUTO=1`, `FA_PGSP_CHUNK=1`, `FA_PGSP_EXT=1`, `FA_PGSP_HOT_SLICE=1`).
+- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching; opt-in `FA_PGSP_CHUNK=1`, `FA_PGSP_EXT=1`, `FA_PGSP_HOT_SLICE=1`).
 - **[PREFETCHING.md](PREFETCHING.md)** — Auto-discovered `FA_SCOUT` helper thread with online A/B auto-tuning (`FA_SCOUT_AUTO=1`, default on), `FA_CB_OPT` batched AMAC pipeline with direct `_ZThn` thunk bypass, and opt-in `FA_TL_OPT`, `FA_SCOUT_MGR`, and dual-scout `FA_SCOUT_THREADS=2`.
 
 The experimental offline workflow derives candidate layouts and compiled Scout hints from one manual PGSP recording. Use the same save, game build, mods and allocator settings when recording and replaying. The workflow has synthetic test coverage. UPS and Factorio checksum comparisons are pending. [Offline PGSP workflow](PGSP.md#experimental-offline-workflow)

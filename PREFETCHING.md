@@ -24,7 +24,7 @@ At startup (only when `FA_SCOUT`, `FA_CB_OPT`, or `FA_PGSP_RECORD` is enabled on
   - `ElectricNetworkManager::update` — decodes Mode 1 `ElectricSourceGroup*` vector + `ESG::members` vector (`stride=0x30`) on `2.1+`, and Mode 2 `_Rb_tree` plus `ElectricNetwork::categories` (`cat_begin`/`cat_end`/`cat_stride`/`src_begin`/`src_end`) on `1.1` / `2.0`.
   - `FluidFlowManager::update` — handles both the shrink-wrapped `2.1+` fast-return guard (`pre=1`) and direct `2.0` prologue (`pre=0`), decoding `flag`, `begin`/`end`, and `2.1+` `seg_ptr_off`.
   - `HeatBufferManager::update` — decodes group vectors and buffer strides on both `1.1` and `2.0`/`2.1+`.
-  - `Chunk::Chunk(Surface&, ChunkPosition const&)` & `Map::loadData` — discovered for `FA_PGSP_CHUNK=1` and opt-in `FA_PGSP_AUTO=1` (verified `>= 14`-byte clean prologues across `1.1.110`, `2.0.77`, and `2.1.28`).
+  - `Chunk::Chunk(Surface&, ChunkPosition const&)` & `Map::loadData` — discovered for `FA_PGSP_CHUNK=1` and `FA_PGSP_RECORD` respectively (verified `>= 14`-byte clean prologues across `1.1.110`, `2.0.77`, and `2.1.28`).
 
 Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was decoded:
 ```text

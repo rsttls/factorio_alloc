@@ -464,8 +464,7 @@ static inline void fa_pin_on_tick(void) {
     }
 }
 
-// One Scenario::updateStep trampoline serves both clients. Auto-PGSP can
-// start and stop recording on successive map loads after installation.
+// One Scenario::updateStep trampoline serves pinning and manual recording.
 static int pgsp_step_clock;
 static void pgsp_advance_clock(void);
 static void pgsp_record_eol_common(void *arr);
@@ -480,19 +479,19 @@ static uint64_t hook_pin_tick(void *this_ptr) {
 
 static void hook_pin_eol_3arg(void *arr, int flag, void *iter) {
     fa_pin_on_tick();
-    if (cfg_pgsp_auto > 0) pgsp_record_eol_common(arr);
+    if (pgsp_rec_active) pgsp_record_eol_common(arr);
     ((fa_pin_eol_3arg_fn)orig_pin_eol_raw)(arr, flag, iter);
 }
 
 static void hook_pin_eol_2arg(void *arr, void *iter) {
     fa_pin_on_tick();
-    if (cfg_pgsp_auto > 0) pgsp_record_eol_common(arr);
+    if (pgsp_rec_active) pgsp_record_eol_common(arr);
     ((fa_pin_eol_2arg_fn)orig_pin_eol_raw)(arr, iter);
 }
 
 static void install_pin_hook(void) {
     int pin = fa_pin_is_enabled();
-    int step = cfg_target_proc && (pgsp_rec_active || auto_pgsp_hook_active) &&
+    int step = cfg_target_proc && pgsp_rec_active &&
                !fa_tlm.is_v11 && env_flag("FA_PGSP_STEP", 0) == 1;
     if (!pin && !step) return;
     if (fa_tick.valid &&

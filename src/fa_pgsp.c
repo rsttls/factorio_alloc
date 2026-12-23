@@ -829,7 +829,6 @@ static void pgsp_advance_clock(void) {
     if (!pgsp_clock_enabled()) return;
     uint32_t t = __atomic_add_fetch(&pgsp_tick, 1U, __ATOMIC_RELEASE);
     pgsp_maybe_snapshot(t);
-    pgsp_maybe_finish_auto_record(t);
 }
 
 static void pgsp_record_eol_common(void *arr) {
@@ -1191,7 +1190,6 @@ static void hook_tlm_record_11(void *tlm_ptr, uint32_t map_tick, void *tp) {
         pgsp_record_tlm_groups(gb, ge, t);
     }
     ((pgsp_tlm_11_fn)orig_tlm_raw)(tlm_ptr, map_tick, tp);
-    pgsp_maybe_finish_auto_record(t);
 }
 
 static void pgsp_record_enm_common(void *enm_ptr, uint32_t t) {
@@ -1491,7 +1489,7 @@ static void install_pgsp_hooks(void) {
     if (!pgsp_rec_active || !cfg_target_proc) return;
 
     int ok_eol = 0, ok_cbm = 0, ok_tlm = 0, ok_enm = 0, ok_ffm = 0, ok_hbm = 0, ok_chk = 0;
-    if (!auto_pgsp_hook_active && !orig_pgsp_map_load) {
+    if (!orig_pgsp_map_load) {
         if (fa_map_load.valid && install_trampoline_auto(fa_map_load.addr, fa_map_load.func_len,
                                                         (void *)&hook_pgsp_map_load, &orig_pgsp_map_load)) {
             pgsp_waiting_for_map = 1;
@@ -1500,12 +1498,11 @@ static void install_pgsp_hooks(void) {
             fa_write_stderr(msg, sizeof(msg) - 1);
         }
     }
-    // Pinning may already own the fallback EOL trampoline on an Auto-PGSP miss.
-    if (fa_eol.valid && !orig_eol_raw && !scout_detour_active && !orig_pin_eol_raw) {
+    if (fa_eol.valid && !orig_eol_raw && !orig_pin_eol_raw) {
         void *eol_hook = fa_eol.has_flag ? (void *)&hook_eol_update_3arg : (void *)&hook_eol_update_2arg;
         ok_eol = install_trampoline_auto(fa_eol.addr, fa_eol.func_len, eol_hook, &orig_eol_raw);
         pgsp_eol_hook_active = ok_eol ? 1 : 0;
-    } else if (orig_eol_raw || scout_detour_active || orig_pin_eol_raw) {
+    } else if (orig_eol_raw || orig_pin_eol_raw) {
         ok_eol = 1;
     }
     if (fa_cbm.valid && !orig_cbm_update && !cb_detour_active) {
@@ -1514,7 +1511,7 @@ static void install_pgsp_hooks(void) {
     } else if (orig_cbm_update || cb_detour_active) {
         ok_cbm = 1;
     }
-    if (fa_tlm.valid && !orig_tlm_raw && !tl_detour_active) {
+    if (fa_tlm.valid && !orig_tlm_raw) {
         if (fa_tlm.is_v11) {
             ok_tlm = install_trampoline_auto(fa_tlm.addr, fa_tlm.func_len,
                                              (void *)&hook_tlm_record_11, &orig_tlm_raw);
@@ -1527,11 +1524,11 @@ static void install_pgsp_hooks(void) {
     }
     if (ok_tlm && fa_tlm.is_v11) pgsp_clock = PGSP_CLOCK_TLM;
     if (cfg_pgsp_ext > 0) {
-        if (fa_enm.valid && !orig_enm_raw && !scout_enm_detour_active) {
+        if (fa_enm.valid && !orig_enm_raw) {
             void *eh = fa_enm.is_v11 ? (void *)&hook_enm_record_11 : (void *)&hook_enm_record_2x;
             ok_enm = install_trampoline_auto(fa_enm.addr, fa_enm.func_len, eh, &orig_enm_raw);
         }
-        if (fa_ffm.valid && !orig_ffm_raw && !scout_ffm_detour_active) {
+        if (fa_ffm.valid && !orig_ffm_raw) {
             size_t flen = fa_ffm.func_len - (fa_ffm.hook_addr - fa_ffm.addr);
             ok_ffm = install_trampoline_auto(fa_ffm.hook_addr, flen,
                                              (void *)&hook_ffm_record, &orig_ffm_raw);
@@ -2023,16 +2020,6 @@ static void pgsp_write_profile(void) {
     futex_unlock(&pgsp_rec_lock);
 }
 
-static void pgsp_maybe_finish_auto_record(uint32_t t) {
-    if (cfg_pgsp_auto <= 0 || !__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE)) return;
-    if (t <= (uint32_t)cfg_pgsp_end) return;
-    int expected = 0;
-    if (__atomic_compare_exchange_n(&auto_pgsp_done_write, &expected, 1, 0,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        pgsp_write_profile();
-    }
-}
-
 // Caller holds pgsp_rec_lock
 static void pgsp_reset_record_state_locked(void) {
     uint8_t trace_limit = pgsp_trace.limit;
@@ -2042,7 +2029,6 @@ static void pgsp_reset_record_state_locked(void) {
                      __ATOMIC_RELEASE);
     __atomic_store_n(&pgsp_tick, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&pgsp_snapped, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&auto_pgsp_done_write, 0, __ATOMIC_RELEASE);
     pgsp_w0_len = 0U;
     pgsp_w0_sid = 0U;
     pgsp_w0_tick = 0U;
@@ -2083,7 +2069,6 @@ static void pgsp_reset_record_state_locked(void) {
         }
         // Manual replay starts at process startup. Keep slab ordinals unique
         // across loads, discarding only the previous map's samples.
-        if (auto_pgsp_hook_active) pgsp_rec_ord[a] = 0U;
         pgsp_rec_snap_ord[a] = 0U;
         pgsp_rank_next[a] = 0U;
         pgsp_max_hits[a] = 0U;
@@ -2092,27 +2077,6 @@ static void pgsp_reset_record_state_locked(void) {
         pgsp_arena_is_chunk[a] = 0U;
     }
     pgsp_flush_retired_sord();
-}
-
-static void pgsp_teardown_replay_all(void) {
-    uint16_t na = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
-    for (uint16_t a = 0; a < na; a++) {
-        if (!__atomic_load_n(&arena_pgsp_active[a], __ATOMIC_ACQUIRE)) continue;
-        futex_lock(&arenas[a].lock);
-        if (__atomic_load_n(&arena_pgsp_active[a], __ATOMIC_ACQUIRE) && arena_pgsp[a]) {
-            pgsp_replay_finish(&arenas[a], a);
-        }
-        futex_unlock(&arenas[a].lock);
-    }
-    if (pgsp_file_base && pgsp_file_size > 0U) {
-        munmap((void *)pgsp_file_base, pgsp_file_size);
-    }
-    pgsp_file_base = NULL;
-    pgsp_file_size = 0U;
-    pgsp_entries = NULL;
-    pgsp_num_entries = 0U;
-    __atomic_store_n(&pgsp_replay_matched, 0U, __ATOMIC_RELAXED);
-    __atomic_store_n(&pgsp_replay_done, 0U, __ATOMIC_RELAXED);
 }
 
 static const PgspArenaEntry *pgsp_find_entry(uint64_t sym_start, uint32_t slot_size) {
@@ -2369,9 +2333,4 @@ static void pgsp_setup_replay_sized(uint16_t aid, uint64_t sym_start, uint32_t r
     arena_pgsp[aid]    = rs;
     __atomic_store_n(&arena_pgsp_active[aid], 1U, __ATOMIC_RELEASE);
     __atomic_fetch_add(&pgsp_replay_matched, 1U, __ATOMIC_RELAXED);
-}
-
-static void pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start) {
-    // Auto-PGSP can attach to already published arenas. Never resize them.
-    pgsp_setup_replay_sized(aid, sym_start, 0U);
 }

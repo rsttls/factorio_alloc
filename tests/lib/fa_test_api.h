@@ -162,8 +162,6 @@ FA_TEST_HOOK int    fa_test_pgsp_chunk_morton(void);
 FA_TEST_HOOK int    fa_test_pgsp_priority_and_zones(void);
 FA_TEST_HOOK void   fa_test_pgsp_zones(uint32_t *out_z1, uint32_t *out_z2);
 FA_TEST_HOOK int    fa_test_pgsp_enm11_cat_and_hbm(void);
-FA_TEST_HOOK int    fa_test_auto_pgsp(void);
-FA_TEST_HOOK int    fa_test_auto_pgsp_e2e(void);
 FA_TEST_HOOK int    fa_test_scout_walk_eol_full(void);
 FA_TEST_HOOK int    fa_test_scout_pacing_and_ema(void);
 FA_TEST_HOOK int    fa_test_scout_threads_and_dispatch(int thr, int cycles, int *out_s2_started);

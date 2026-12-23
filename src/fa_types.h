@@ -432,13 +432,8 @@ typedef struct {
 
 static char            cfg_pgsp_record_buf[4096];
 static char            cfg_pgsp_replay_buf[4096];
-static char            cfg_pgsp_auto_dir_buf[2048];
 static const char     *cfg_pgsp_record    = NULL;
 static const char     *cfg_pgsp_replay    = NULL;
-static const char     *cfg_pgsp_auto_dir  = NULL;
-static int             cfg_pgsp_auto      = 0;     // 1=opt-in Map::loadData auto record/replay
-static int             auto_pgsp_hook_active = 0;
-static int             auto_pgsp_done_write  = 0;
 static int             cfg_pgsp_start     = 50;
 static int             cfg_pgsp_end       = 1050;
 static int             cfg_pgsp_stride    = 10;
@@ -821,15 +816,11 @@ static void    pool_free_pages(uint32_t start_page, uint32_t npages);
 static inline void arena_heap_push(Arena *a, uint32_t pidx);
 static inline void arena_heap_remove(Arena *a, uint32_t pidx);
 static void    pgsp_plan_release(uint32_t head);
-static void    pgsp_setup_replay_arena(uint16_t aid, uint64_t sym_start);
 static void    pgsp_record_cbm_common(void *cbm_ptr);
 static void    pgsp_reset_record_state_locked(void);
 static void    pgsp_replay_finish(Arena *a, uint16_t aid);
-static void    pgsp_teardown_replay_all(void);
-static void    pgsp_maybe_finish_auto_record(uint32_t t);
 static void    pgsp_write_profile(void);
 static void    install_pgsp_hooks(void);
-static void    install_auto_pgsp_hook(void);
 static void    install_cbm_detour(void);
 static void    install_tl_detour(void);
 static void    install_scout_hook(void);

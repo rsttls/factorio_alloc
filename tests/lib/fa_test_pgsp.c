@@ -217,7 +217,7 @@ int fa_test_pgsp_setup_bad_entries(void) {
     for (int i = 0; i < CASES; i++) {
         arena_pgsp_active[aid] = 0;
         arena_pgsp[aid] = NULL;
-        pgsp_setup_replay_arena(aid, bad[i].sym_start);
+        pgsp_setup_replay_sized(aid, bad[i].sym_start, 0U);
         if (arena_pgsp_active[aid] != 0 || arena_pgsp[aid] != NULL) errs++;
     }
 
@@ -367,7 +367,7 @@ int fa_test_pgsp_replay_full(const char *path) {
                     errs++;
                 } else {
                     uint32_t done_before = __atomic_load_n(&pgsp_replay_done, __ATOMIC_RELAXED);
-                    pgsp_setup_replay_arena(r_w0, 0x910000ULL);
+                    pgsp_setup_replay_sized(r_w0, 0x910000ULL, 0U);
                     if (!arena_pgsp[r_w0] || arena_pgsp_active[r_w0] != 1U) {
                         errs++;
                     } else {
@@ -444,7 +444,7 @@ int fa_test_pgsp_replay_full(const char *path) {
                         cfg_pgsp_cold_tier = 1;
                         pgsp_cold_start_page = split;
 
-                        pgsp_setup_replay_arena(r_cold, 0x940000ULL);
+                        pgsp_setup_replay_sized(r_cold, 0x940000ULL, 0U);
                         if (!arena_pgsp[r_cold] || arena_pgsp[r_cold]->nslabs < 2U) {
                             errs++;
                         } else {
@@ -1060,11 +1060,9 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
 
             // 5. pgsp_write_profile on a chunk arena writes bijection and updated hot/ranked counts
             const char *saved_rec_p = cfg_pgsp_record;
-            int saved_auto = cfg_pgsp_auto;
             char ch_path[128];
             snprintf(ch_path, sizeof(ch_path), "/tmp/fa_pgsp_chunk_%d.bin", (int)getpid());
             cfg_pgsp_record = ch_path;
-            cfg_pgsp_auto = 0;
             pgsp_arena_is_chunk[a_chk] = 1U;
             pgsp_has_w0[a_chk] = 1U;
             for (uint32_t i = 0; i < 64U; i++) pgsp_record_slot(a_chk, i, 1U, 0U);
@@ -1130,7 +1128,6 @@ FA_TEST_HOOK int fa_test_pgsp_chunk_morton(void) {
             pgsp_rec_snap_ord[a_chk] = saved_snap_ord;
             pgsp_chunk_last_poll_sid = saved_lps;
             cfg_pgsp_record = saved_rec_p;
-            cfg_pgsp_auto = saved_auto;
             dispatch_free(obj2);
         } else {
             errs++;
@@ -1193,7 +1190,6 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
     // 1b. pgsp_write_profile with overridden ranks (rank_next > snap) + w0/w1 hot/warm/unranked order
     {
         const char *saved_rec_p = cfg_pgsp_record;
-        int saved_auto = cfg_pgsp_auto;
         char pr_path[128];
         snprintf(pr_path, sizeof(pr_path), "/tmp/fa_pgsp_prio_%d.bin", (int)getpid());
         pgsp_test_cleanup_arena_rec(a, 80U);
@@ -1220,7 +1216,6 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
         if (pgsp_rank_next[a] != 140U) errs++;
         int saved_rec = pgsp_rec_active;
         cfg_pgsp_record = pr_path;
-        cfg_pgsp_auto = 0;
         pgsp_rec_active = 1;
         pgsp_write_profile();
         pgsp_rec_active = saved_rec;
@@ -1262,7 +1257,6 @@ FA_TEST_HOOK int fa_test_pgsp_priority_and_zones(void) {
         unlink(pr_path);
         pgsp_test_cleanup_arena_rec(a, snap1b);
         cfg_pgsp_record = saved_rec_p;
-        cfg_pgsp_auto = saved_auto;
     }
 
     cfg_pgsp_hops = saved_hops;
@@ -1398,383 +1392,6 @@ void fa_test_pgsp_zones(uint32_t *out_z1, uint32_t *out_z2) {
     ensure_init();
     if (out_z1) *out_z1 = pgsp_zone1_start_page;
     if (out_z2) *out_z2 = pgsp_zone2_start_page;
-}
-
-__attribute__((visibility("default")))
-int fa_test_auto_pgsp(void) {
-    int errs = 0;
-
-    // 1. Opt-in safety: default FA_PGSP_AUTO=0 never activates Map::loadData hook
-    if (cfg_pgsp_auto != 0 || auto_pgsp_hook_active != 0) errs++;
-
-    // 2. Sanitize stem edge cases
-    char buf[128];
-    auto_pgsp_sanitize_stem("/home/user/saves/My Base!.ZIP", buf, sizeof(buf));
-    if (strcmp(buf, "My_Base") != 0) errs++;
-    auto_pgsp_sanitize_stem("...hidden_save.zip", buf, sizeof(buf));
-    if (strcmp(buf, "hidden_save") != 0) errs++;
-    auto_pgsp_sanitize_stem("", buf, sizeof(buf));
-    if (strcmp(buf, "default") != 0) errs++;
-    auto_pgsp_sanitize_stem("/tmp/!!!.zip", buf, sizeof(buf));
-    if (strcmp(buf, "default") != 0) errs++;
-
-    // 3. Build path formatting
-    char pbuf[512];
-    auto_pgsp_build_path("/tmp/fa_test_dir", "/saves/ammo.zip", "abcdef0123456789", pbuf, sizeof(pbuf));
-    if (strcmp(pbuf, "/tmp/fa_test_dir/ammo_abcdef01.pgsp") != 0) errs++;
-    auto_pgsp_build_path("/tmp/fa_test_dir", "map.zip", "", pbuf, sizeof(pbuf));
-    if (strcmp(pbuf, "/tmp/fa_test_dir/map_nobuild0.pgsp") != 0) errs++;
-
-    // 4. Nested directory creation
-    char base_dir[256], nested_dir[320];
-    snprintf(base_dir, sizeof(base_dir), "/tmp/fa_auto_unit_%d", (int)getpid());
-    snprintf(nested_dir, sizeof(nested_dir), "%s/sub/dir", base_dir);
-    if (auto_pgsp_ensure_dir(nested_dir) != 0) errs++;
-
-    // 5. Miss -> empty auto profile guard (no 0-entry file created)
-    char saved_bid[65];
-    memcpy(saved_bid, exe_build_id, sizeof(saved_bid));
-    int saved_auto = cfg_pgsp_auto;
-    int saved_end = cfg_pgsp_end;
-    int saved_rec = pgsp_rec_active;
-    const char *saved_rec_path = cfg_pgsp_record;
-
-    snprintf(exe_build_id, sizeof(exe_build_id), "%s", "0123456789abcdef0123456789abcdef");
-    cfg_pgsp_auto = 1;
-    cfg_pgsp_end = 10;
-    auto_pgsp_done_write = 0;
-
-    char empty_path[512];
-    auto_pgsp_build_path(nested_dir, "empty.zip", exe_build_id, empty_path, sizeof(empty_path));
-    unlink(empty_path);
-    snprintf(cfg_pgsp_record_buf, sizeof(cfg_pgsp_record_buf), "%s", empty_path);
-    cfg_pgsp_record = cfg_pgsp_record_buf;
-    pgsp_rec_active = 1;
-    pgsp_maybe_finish_auto_record(11U);
-    if (access(empty_path, F_OK) == 0) errs++;
-    if (pgsp_rec_active != 0) errs++;
-
-    // 6. Miss -> record -> finish write -> load replay hit -> teardown & reset
-    char prof_path[512];
-    auto_pgsp_build_path(nested_dir, "ammo.zip", exe_build_id, prof_path, sizeof(prof_path));
-    unlink(prof_path);
-    if (auto_pgsp_load_replay_file(prof_path) != 0) errs++;
-
-    uint16_t a = next_arena;
-    if (a < MAX_ARENAS) {
-        init_arena(a, 0, 64, 0x20000ULL, 0);
-        arena_sym_start[a] = 0x20000ULL;
-        __atomic_store_n(&next_arena, (uint16_t)(a + 1U), __ATOMIC_RELEASE);
-        pgsp_rec_snap_ord[a] = 80U;
-        pgsp_has_w0[a] = 1U;
-        for (uint32_t i = 0; i < 80U; i++) {
-            pgsp_record_slot(a, i, 1U, 0U);
-        }
-        snprintf(cfg_pgsp_record_buf, sizeof(cfg_pgsp_record_buf), "%s", prof_path);
-        cfg_pgsp_record = cfg_pgsp_record_buf;
-        auto_pgsp_done_write = 0;
-        pgsp_rec_active = 1;
-        pgsp_maybe_finish_auto_record(11U);
-
-        if (access(prof_path, R_OK) != 0) errs++;
-        if (auto_pgsp_load_replay_file(prof_path) != 1) errs++;
-        if (pgsp_num_entries != 1U) errs++;
-
-        pgsp_teardown_replay_all();
-        if (pgsp_entries != NULL || pgsp_num_entries != 0U) errs++;
-
-        futex_lock(&pgsp_rec_lock);
-        pgsp_reset_record_state_locked();
-        futex_unlock(&pgsp_rec_lock);
-        if (pgsp_rec_map_cap[a] != 0U || pgsp_rank_map[a] != NULL) errs++;
-
-        arena_sym_start[a] = 0;
-    }
-
-    // Restore globals and clean up temp dir
-    cfg_pgsp_auto = saved_auto;
-    cfg_pgsp_end = saved_end;
-    pgsp_rec_active = saved_rec;
-    cfg_pgsp_record = saved_rec_path;
-    auto_pgsp_done_write = 0;
-    memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
-
-    unlink(prof_path);
-    unlink(empty_path);
-    rmdir(nested_dir);
-    char sub_dir[300];
-    snprintf(sub_dir, sizeof(sub_dir), "%s/sub", base_dir);
-    rmdir(sub_dir);
-    rmdir(base_dir);
-
-    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
-}
-
-static int   g_ap_mock_calls;
-static void *g_ap_mock_a1, *g_ap_mock_a2, *g_ap_mock_a4;
-static const void *g_ap_mock_a3;
-
-static void mock_map_load_data(void *map_ptr, void *deser, const void *gms, void *observer) {
-    g_ap_mock_a1 = map_ptr;
-    g_ap_mock_a2 = deser;
-    g_ap_mock_a3 = gms;
-    g_ap_mock_a4 = observer;
-    g_ap_mock_calls++;
-}
-
-__attribute__((visibility("default")))
-int fa_test_auto_pgsp_e2e(void) {
-    ensure_init();
-    int errs = 0;
-
-    // 1. Extra auto_pgsp_sanitize_stem() edge cases
-    char sbuf[128];
-    auto_pgsp_sanitize_stem("save_name.TMP", sbuf, sizeof(sbuf));
-    if (strcmp(sbuf, "save_name") != 0) errs++;
-    char long_in[160];
-    memset(long_in, 'a', 140);
-    memcpy(long_in + 140, ".zip", 4);
-    long_in[144] = '\0';
-    auto_pgsp_sanitize_stem(long_in, sbuf, sizeof(sbuf));
-    if (strlen(sbuf) != 96U) errs++;
-    auto_pgsp_sanitize_stem("abc___...zip", sbuf, sizeof(sbuf));
-    if (strcmp(sbuf, "abc") != 0) errs++;
-    auto_pgsp_sanitize_stem("x.zip", NULL, 0);
-    auto_pgsp_sanitize_stem("x.zip", sbuf, 0);
-
-    // A long directory prefix must not displace the save name. Ignore
-    // incomplete arguments even when the last bytes happen to be ".zip".
-    char args[1400];
-    const char prefix[] = "factorio\0--benchmark";
-    const char suffix[] = "/My Base.ZIP";
-    memcpy(args, prefix, sizeof(prefix));
-    memset(args + sizeof(prefix), 'a', sizeof(args) - sizeof(prefix) - sizeof(suffix));
-    memcpy(args + sizeof(args) - sizeof(suffix), suffix, sizeof(suffix));
-    if (auto_pgsp_cmdline_stem(args, sizeof(args) - 1, sbuf, sizeof(sbuf))) errs++;
-    if (!auto_pgsp_cmdline_stem(args, sizeof(args), sbuf, sizeof(sbuf)) ||
-        strcmp(sbuf, "My_Base") != 0) errs++;
-
-    // 2. auto_pgsp_resolve_dir() custom vs default
-    const char *saved_auto_dir = cfg_pgsp_auto_dir;
-    char dbuf[512];
-    cfg_pgsp_auto_dir = "/custom/fa_pgsp_dir";
-    auto_pgsp_resolve_dir(dbuf, sizeof(dbuf));
-    if (strcmp(dbuf, "/custom/fa_pgsp_dir") != 0) errs++;
-    cfg_pgsp_auto_dir = NULL;
-    auto_pgsp_resolve_dir(dbuf, sizeof(dbuf));
-    if (dbuf[0] != '/' || strstr(dbuf, "factorio_alloc") == NULL) errs++;
-    cfg_pgsp_auto_dir = saved_auto_dir;
-
-    // 3. auto_pgsp_detect_save_stem() prefers real save over /mods/ zip
-    char st_base[128], st_mods[160], st_saves[160], st_mod_zip[220], st_save_zip[220];
-    snprintf(st_base, sizeof(st_base), "/tmp/fa_autostem_%d", (int)getpid());
-    snprintf(st_mods, sizeof(st_mods), "%s/mods", st_base);
-    snprintf(st_saves, sizeof(st_saves), "%s/saves", st_base);
-    snprintf(st_mod_zip, sizeof(st_mod_zip), "%s/space_mod.zip", st_mods);
-    snprintf(st_save_zip, sizeof(st_save_zip), "%s/My_Mega_Base.zip", st_saves);
-    if (auto_pgsp_ensure_dir(st_mods) == 0 && auto_pgsp_ensure_dir(st_saves) == 0) {
-        int mfd = open(st_mod_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
-        int sfd = open(st_save_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
-        if (mfd >= 0 && sfd >= 0) {
-            auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
-            if (strcmp(sbuf, "My_Mega_Base") != 0) errs++;
-            close(sfd);
-            auto_pgsp_detect_save_stem(sbuf, sizeof(sbuf));
-            if (strcmp(sbuf, "space_mod") != 0) errs++;
-            close(mfd);
-        } else {
-            if (mfd >= 0) close(mfd);
-            if (sfd >= 0) close(sfd);
-            errs++;
-        }
-        unlink(st_save_zip);
-        unlink(st_mod_zip);
-        rmdir(st_saves);
-        rmdir(st_mods);
-        rmdir(st_base);
-    } else {
-        errs++;
-    }
-
-    // 4. auto_pgsp_load_replay_file() rejects malformed files
-    char bad_path[192];
-    snprintf(bad_path, sizeof(bad_path), "/tmp/fa_auto_bad_%d.pgsp", (int)getpid());
-    char saved_bid[65];
-    memcpy(saved_bid, exe_build_id, sizeof(saved_bid));
-    memcpy(exe_build_id, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-           sizeof(exe_build_id));
-
-    struct {
-        PgspFileHeader hdr;
-        PgspArenaEntry ent;
-    } bad_f;
-    memset(&bad_f, 0, sizeof(bad_f));
-    bad_f.hdr.magic = PGSP_MAGIC;
-    bad_f.hdr.version = PGSP_VERSION;
-    bad_f.hdr.num_entries = 1U;
-    memcpy(bad_f.hdr.build_id, exe_build_id, sizeof(bad_f.hdr.build_id));
-
-    for (int tc = 0; tc < 6; tc++) {
-        size_t wsz = sizeof(bad_f);
-        PgspFileHeader saved_h = bad_f.hdr;
-        if (tc == 0) bad_f.hdr.magic = 0x12345678U;
-        else if (tc == 1) bad_f.hdr.version = PGSP_VERSION + 1U;
-        else if (tc == 2) bad_f.hdr.num_entries = 0U;
-        else if (tc == 3) wsz = sizeof(PgspFileHeader) - 4U;
-        else if (tc == 4) snprintf(bad_f.hdr.build_id, sizeof(bad_f.hdr.build_id), "%s", "deadbeef");
-        else if (tc == 5) bad_f.hdr.build_id[sizeof(bad_f.hdr.build_id) - 1U] = '0';
-        int bfd = open(bad_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (bfd >= 0) {
-            ssize_t wr = write(bfd, &bad_f, wsz);
-            close(bfd);
-            if (wr != (ssize_t)wsz) errs++;
-        } else {
-            errs++;
-        }
-        if (auto_pgsp_load_replay_file(bad_path) != 0 || pgsp_entries != NULL) errs++;
-        bad_f.hdr = saved_h;
-    }
-    unlink(bad_path);
-
-    // 5. Full hook_map_load_data() 2-load E2E cycle + attach + active-replay teardown
-    void *saved_orig_ml = orig_map_load_raw;
-    int saved_auto = cfg_pgsp_auto;
-    int saved_end = cfg_pgsp_end;
-    int saved_rec = pgsp_rec_active;
-    const char *saved_rec_p = cfg_pgsp_record;
-    const char *saved_rep_p = cfg_pgsp_replay;
-    int saved_done = auto_pgsp_done_write;
-    int saved_hook_act = auto_pgsp_hook_active;
-    saved_auto_dir = cfg_pgsp_auto_dir;
-
-    char e2e_dir[160], e2e_zip[220];
-    snprintf(e2e_dir, sizeof(e2e_dir), "/tmp/fa_autoe2e_%d", (int)getpid());
-    snprintf(e2e_zip, sizeof(e2e_zip), "%s/e2e_save.zip", e2e_dir);
-    if (auto_pgsp_ensure_dir(e2e_dir) != 0) {
-        memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
-        return -1;
-    }
-    int zfd = open(e2e_zip, O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (zfd < 0) {
-        rmdir(e2e_dir);
-        memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
-        return -1;
-    }
-
-    // 6. install_auto_pgsp_hook() precedence when manual record path is set
-    cfg_pgsp_auto = 1;
-    cfg_pgsp_record = "/tmp/manual_rec.bin";
-    cfg_pgsp_replay = NULL;
-    auto_pgsp_hook_active = 0;
-    install_auto_pgsp_hook();
-    if (auto_pgsp_hook_active != 0) errs++;
-
-    cfg_pgsp_record = NULL;
-    cfg_pgsp_replay = NULL;
-    cfg_pgsp_auto_dir = e2e_dir;
-    cfg_pgsp_end = 10;
-    auto_pgsp_done_write = 0;
-    orig_map_load_raw = (void *)&mock_map_load_data;
-    g_ap_mock_calls = 0;
-
-    void *s1 = (void *)(uintptr_t)0x1111;
-    void *s2 = (void *)(uintptr_t)0x2222;
-    const void *s3 = (const void *)(uintptr_t)0x3333;
-    void *s4 = (void *)(uintptr_t)0x4444;
-
-    // 1st load: miss -> recording starts
-    hook_map_load_data(s1, s2, s3, s4);
-    if (g_ap_mock_calls != 1 || g_ap_mock_a1 != s1 || g_ap_mock_a2 != s2 ||
-        g_ap_mock_a3 != s3 || g_ap_mock_a4 != s4) errs++;
-    if (__atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE) != 1 ||
-        cfg_pgsp_replay != NULL || cfg_pgsp_record == NULL) errs++;
-
-    char rec_path[512];
-    snprintf(rec_path, sizeof(rec_path), "%s", cfg_pgsp_record ? cfg_pgsp_record : "");
-
-    // Create two arenas: a_empty (live_pages == 0) and a_busy (live_pages > 0)
-    uint16_t a_empty = pgsp_test_make_arena(64, 0x310000ULL);
-    uint16_t a_busy  = pgsp_test_make_arena(64, 0x320000ULL);
-    void *busy_obj = arena_alloc(a_busy, 64, 0);
-    if (!busy_obj) errs++;
-    pgsp_rec_snap_ord[a_empty] = 80U;
-    pgsp_rec_snap_ord[a_busy]  = 80U;
-    pgsp_has_w0[a_empty] = 1U;
-    pgsp_has_w0[a_busy]  = 1U;
-    for (uint32_t i = 0; i < 80U; i++) {
-        pgsp_record_slot(a_empty, i, 1U, 0U);
-        pgsp_record_slot(a_busy,  i, 1U, 0U);
-    }
-    // Without CBM or 1.1 TLM, a repeated surface advances the fallback clock.
-    // Finish only after every surface on the last sampled tick had its turn.
-    int saved_tick_hook = pgsp_clock, saved_start = cfg_pgsp_start;
-    FaEolInfo saved_eol = fa_eol;
-    pgsp_clock = 0;
-    cfg_pgsp_start = cfg_pgsp_end;
-    pgsp_tick = (uint32_t)cfg_pgsp_end - 1U;
-    pgsp_snapped = 1; // Synthetic ordinal snapshot above.
-    fa_eol.list_count = 1;
-    struct EmptyList { void *node; uint32_t count; };
-    struct EmptyList first = { &first, 0 }, second = { &second, 0 };
-    fa_eol.entry_stride = sizeof(first);
-    fa_eol.count_off = offsetof(struct EmptyList, count);
-    pgsp_record_eol_common(&first);
-    pgsp_record_eol_common(&second);
-    if (pgsp_tick != 10U || !pgsp_rec_active || auto_pgsp_done_write) errs++;
-    pgsp_record_eol_common(&first);
-    if (pgsp_tick != 11U || pgsp_rec_active || !auto_pgsp_done_write) errs++;
-    fa_eol = saved_eol;
-    cfg_pgsp_start = saved_start;
-    pgsp_clock = saved_tick_hook;
-
-    // 2nd load: hit -> loads 2 entries, attaches a_empty, skips a_busy
-    hook_map_load_data(s1, s2, s3, s4);
-    if (g_ap_mock_calls != 2) errs++;
-    if (!cfg_pgsp_replay || cfg_pgsp_record != NULL || pgsp_num_entries != 2U) errs++;
-    if (!__atomic_load_n(&arena_pgsp_active[a_empty], __ATOMIC_ACQUIRE)) errs++;
-    if (__atomic_load_n(&arena_pgsp_active[a_busy], __ATOMIC_ACQUIRE)) errs++;
-
-    // Allocate 16 objects from active replay arena, free 8, teardown while 8 remain live
-    void *live[16];
-    for (int i = 0; i < 16; i++) {
-        live[i] = arena_alloc(a_empty, 64, 0);
-        if (!live[i]) errs++;
-    }
-    for (int i = 0; i < 8; i++) {
-        if (live[i]) dispatch_free(live[i]);
-    }
-    pgsp_teardown_replay_all();
-    if (__atomic_load_n(&arena_pgsp_active[a_empty], __ATOMIC_ACQUIRE) != 0 ||
-        pgsp_entries != NULL) errs++;
-    for (int i = 8; i < 16; i++) {
-        if (live[i]) dispatch_free(live[i]);
-    }
-    if (busy_obj) dispatch_free(busy_obj);
-
-    futex_lock(&pgsp_rec_lock);
-    pgsp_reset_record_state_locked();
-    futex_unlock(&pgsp_rec_lock);
-    arena_sym_start[a_empty] = 0;
-    arena_sym_start[a_busy]  = 0;
-
-    close(zfd);
-    if (rec_path[0]) unlink(rec_path);
-    unlink(e2e_zip);
-    rmdir(e2e_dir);
-
-    // Restore globals
-    orig_map_load_raw = saved_orig_ml;
-    cfg_pgsp_auto = saved_auto;
-    cfg_pgsp_auto_dir = saved_auto_dir;
-    cfg_pgsp_end = saved_end;
-    pgsp_rec_active = saved_rec;
-    cfg_pgsp_record = saved_rec_p;
-    cfg_pgsp_replay = saved_rep_p;
-    auto_pgsp_done_write = saved_done;
-    auto_pgsp_hook_active = saved_hook_act;
-    memcpy(exe_build_id, saved_bid, sizeof(exe_build_id));
-
-    return (errs == 0 && fa_test_check_heap() == 0) ? 0 : -1;
 }
 
 __attribute__((visibility("default")))
@@ -2013,10 +1630,9 @@ int fa_test_pgsp_clock(void) {
     if (hook_pin_tick(&count) != 2 || pgsp_tick != 5) errs++;
     pgsp_rec_active = 0;
     if (hook_pin_tick(&count) != 3 || pgsp_tick != 5) errs++;
-    // Simulate an Auto-PGSP miss with the pin fallback already installed.
+    // Pinning can own the EOL fallback if the PGSP trampoline failed.
     void *eol = orig_pin_eol_raw;
-    int auto_mode = cfg_pgsp_auto, called = 0;
-    cfg_pgsp_auto = 1;
+    int called = 0;
     pgsp_step_clock = 0;
     pgsp_rec_active = 1;
     pgsp_record_cbm_common(NULL);
@@ -2032,7 +1648,6 @@ int fa_test_pgsp_clock(void) {
     hook_pin_eol_3arg(&count, 4, &called);
     if (called != 13 || pgsp_tick != 7) errs++;
     orig_pin_eol_raw = eol;
-    cfg_pgsp_auto = auto_mode;
     pgsp_last_cbm_tick = 0;
     orig_pin_tick_raw = orig;
     cfg_pgsp_start = start;
@@ -2060,6 +1675,7 @@ static void pgsp_test_finish(void *out, size_t start) {
 // Exercise the real environment loader, recorder, mint, handoff and release.
 int fa_test_pgsp_pipeline(int mode) {
     ensure_init();
+    if (mode == 3) return !pgsp_waiting_for_map; // exit before any load
     if (mode == 2) return !pgsp_entries || pgsp_plan.header || cfg_scout;
     enum { N = 256, SIZE = 16384 };
     struct List { void *node; uint32_t count; } list = {NULL, N};
@@ -2070,7 +1686,7 @@ int fa_test_pgsp_pipeline(int mode) {
     if (aid >= MAX_ARENAS) return 2;
     if (mode) {
         if (!pgsp_plan.header || pgsp_plan.header->hints != N || !cfg_scout) return 3;
-        pgsp_setup_replay_arena(aid, arena_sym_start[aid]);
+        pgsp_setup_replay_sized(aid, arena_sym_start[aid], 0U);
         if (!arena_pgsp_active[aid] || arena_pgsp[aid]->nslabs < 2) return 4;
     }
     void *obj[N];

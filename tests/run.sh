@@ -159,7 +159,6 @@ MATRIX=(
     "FA_SURF_SHARD=1"
     "FA_TIER=2"
     "FA_HUGE_TEXT=2"
-    "FA_PGSP_AUTO=1"
     "FA_UNWRAP=0"
     "FA_STATS=1"
     "FA_PIN_THREADS=1"

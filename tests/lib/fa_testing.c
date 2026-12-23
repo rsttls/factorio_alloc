@@ -639,7 +639,7 @@ int fa_test_pgsp_e2e(const char *path) {
     arena_pgsp_active[aid] = 0;
     arena_pgsp[aid] = NULL;
 
-    pgsp_setup_replay_arena(aid, 0x123456);
+    pgsp_setup_replay_sized(aid, 0x123456, 0U);
     int rejected = (arena_pgsp[aid] == NULL && arena_pgsp_active[aid] == 0);
 
     // 1b. Valid profile: verify replay activates, places slots deterministically, and completes
@@ -663,7 +663,7 @@ int fa_test_pgsp_e2e(const char *path) {
                     pgsp_num_entries = 1;
                     arena_pgsp_active[aid] = 0;
                     arena_pgsp[aid] = NULL;
-                    pgsp_setup_replay_arena(aid, 0x123456);
+                    pgsp_setup_replay_sized(aid, 0x123456, 0U);
                     if (arena_pgsp[aid] && arena_pgsp_active[aid] == 1) {
                         void *p0 = arena_alloc(aid, 64, 0);
                         void *p1 = arena_alloc(aid, 64, 0);

@@ -49,6 +49,5 @@
 #include "src/fa_pgsp_trace.c"
 #include "src/fa_pgsp_plan.c"
 #include "src/fa_pgsp.c"
-#include "src/fa_auto_pgsp.c"
 #include "src/fa_scout.c"
 #include "src/fa_alloc.c"

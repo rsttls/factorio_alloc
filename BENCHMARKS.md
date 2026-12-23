@@ -222,7 +222,7 @@ All 6 saves were benchmarked on **two distinct CPU architectures** with `libfact
 - **`FA_SCOUT_AUTO=1` solved the i7-12700KF `1.1` regression** by turning Scout `off` where PGSP+CB already saturated DRAM/L3 (`fse`: `-2.83%` → **`+4.40%`**; `fse_latest`: `-1.34%` → **`+5.47%`**; `ammo`: `+4.97%` → **`+8.15%`**; `abucnasty`: `+6.94%` → **`+8.39%`**), while keeping Scout active at `L3/8`–`L3/32` where it genuinely helps (`clux`, `prom`, and all 6 saves on Ryzen 5 5500).
 - **`FA_PGSP_HOT_SLICE=0` and `FA_SURF_SHARD=0` remain opt-in defaults:** `hs1` (gap-free 2-zone packing) was mixed across `3×2000` (`-0.06%` to `-0.98%` on 4/6 saves on both CPUs), and `FA_SURF_SHARD=1` was mixed in `2×1500` prototyping (`+0.09%` to `+0.56%` on Ryzen 5 5500, `-0.03%` to `-0.77%` on 4/6 saves on i7-12700KF).
 
-### Wave 2 Auto-PGSP Live E2E (`FA_PGSP_AUTO=1`)
+### Wave 2 Auto-PGSP Live E2E (historical, feature removed)
 - **Factorio `2.1.28` (`ammo`):** Miss → recorded 101 arenas (`46 MiB`, `mrx8024-8M-ammo_no_mods_8e96f86f.pgsp`) → Hit replayed `101/101` arenas. Verified coexistence with `FA_SCOUT=1 FA_CB_OPT=1` (identical checksum `173358409`).
 - **Factorio `1.1.110 SE` (`fse`):** Confirmed `enm:m2(v11),...,cat=0xc8/0xd0(s=0x40,v=0x10/0x18)` and `mapload:on`. Miss → recorded 93 arenas (`25 MiB`, `fse_00b0d000.pgsp`) → Hit replayed `93/93` arenas.
 - **Factorio `2.0.77` (`test20.zip`):** `Map::loadData` hook installed cleanly alongside all decoders (`mapload:on`).

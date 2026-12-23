@@ -21,7 +21,7 @@ When `FA_PGSP_RECORD` is set, `factorio_alloc` resolves target hooks at startup 
 Every profile embeds the executable's `NT_GNU_BUILD_ID` (or a synthesized `nobid-<entry>-<size>` fingerprint when absent, as on Factorio 1.1). `FA_PGSP_REPLAY` strictly rejects mismatched profiles so a profile from one Factorio binary is never applied to another.
 
 ### 2. Two-Pass Primary-Then-Children Recording
-On 2.x the first observed control-behavior or entity-list callback selects the clock for that recording. The entity-list fallback counts a new tick when a surface repeats. If control behavior stops running, the next repeated surface takes over the clock for the rest of that recording. Auto-PGSP can share this callback with thread pinning. For a clock independent of optional managers or surface order, set `FA_PGSP_STEP=1` during recording. This shares the pinning trampoline for `Scenario::updateStep`, including on Auto-PGSP misses. If discovery or prologue validation fails, PGSP retains the normal clock. Check `clock=` and `ticks_seen=` with `FA_STATS=1`.
+On 2.x the first observed control-behavior or entity-list callback selects the clock for that recording. The entity-list fallback counts a new tick when a surface repeats. If control behavior stops running, the next repeated surface takes over the clock for the rest of that recording. PGSP can share this callback with thread pinning. For a clock independent of optional managers or surface order, set `FA_PGSP_STEP=1` during recording. This shares the pinning trampoline for `Scenario::updateStep`. If discovery or prologue validation fails, PGSP retains the normal clock. Check `clock=` and `ticks_seen=` with `FA_STATS=1`.
 
 Fixed sampling can miss objects that wake periodically. For example, ticks 50, 60 and 70 all end in zero. With `FA_PGSP_ROTATE=1`, the default window samples ticks 50, 63, 76, 89, 92, …, 1050. Both schedules take 101 samples. Rotation advances by three positions per interval, or by one for strides divisible by three, so it visits every phase. If the last interval is short, the sample is capped at `FA_PGSP_END`. Record a new profile to try this option. Replay needs no additional flag.
 
@@ -114,28 +114,14 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_SCAN_MAX` | `4096` | Maximum slot size (bytes) scanned by BFS during `FA_PGSP_RECORD` (`64`–`65528`). |
 | `FA_PGSP_EXT` | `0` | Opt-in Wave-0 recording for `ElectricNetworkManager::update` (incl. `2.1+` `ESG::members`) and `FluidFlowManager::update`. Recommended on saves that fit in `1 GiB` HugeTLB pages (e.g., `+0.55%–+0.68%` on Factorio `1.1.110 SE`); left `0` by default because saves spilling past `6 GiB` HugeTLB (`2.1.28` megabases) lost `-0.88%` to `-1.31%` when extra electric/fluid arenas displaced hotter EOL/CBM slabs. |
 | `FA_PGSP_COLD_TIER` | `0` | Place unranked/cold PGSP slabs in a separate region behind hot pages (`0`=off, `1`=on; note: caused `-0.27%` regression on 2.1.28 when spilling past 1 GiB HugeTLB). |
-| `FA_PGSP_CHUNK` | `0` | Universal 2D spatial Morton Chunk packing (`Chunk::Chunk(Surface&, ChunkPosition const&)`, hot/1-ring warm/cold tiers sorted per surface by Morton Z-order). Defaults to `1` when `FA_PGSP_AUTO=1` is enabled and `FA_PGSP_CHUNK` is unset. |
+| `FA_PGSP_CHUNK` | `0` | Universal 2D spatial Morton Chunk packing (`Chunk::Chunk(Surface&, ChunkPosition const&)`, hot/1-ring warm/cold tiers sorted per surface by Morton Z-order). |
 | `FA_PGSP_HOT_SLICE` | `0` | Opt-in hot-first HugeTLB zone packing on replay (`1`=gap-free 2-zone packing `[0..zone1)` hot + contiguous `[zone1..)` rest; `2`=legacy 3-zone). Kept `0` default after `3×2000` dual-server testing showed mixed results (`-0.08%` to `-0.98%` on several saves). |
-| `FA_PGSP_AUTO` | `0` | Opt-in modular Auto-PGSP layer (`src/fa_auto_pgsp.c`). Hooks `Map::loadData` (never patched when `0`), detects the save stem via `/proc/self/fd` (fallback `/proc/self/cmdline`), replays `<dir>/<stem>_<bid8>.pgsp` on hit or records mid-run (`ticks FA_PGSP_START..FA_PGSP_END`) and writes atomically on miss. Coexists with `FA_SCOUT=1` and `FA_CB_OPT=1`. |
-| `FA_PGSP_AUTO_DIR` | *(auto)* | Storage directory override for `FA_PGSP_AUTO=1` (defaults to `$HOME/.local/factorio_alloc`, falling back to `/tmp/factorio_alloc` if creation fails). |
 
 ### Tight packing experiment
 
-Manual replay considers classes of at least 256 B with at least 16 MiB profiled and 1 MiB ranked. The first request that promotes the arena sets the stride. A power-of-two result gets one extra quantum, so a 512 B request can use 528 B or 544 B. The allocator keeps the original class when rounding would save no space or when an explicitly over-aligned request promotes the arena. Auto-PGSP and recording keep their existing layouts.
+Manual replay considers classes of at least 256 B with at least 16 MiB profiled and 1 MiB ranked. The first request that promotes the arena sets the stride. A power-of-two result gets one extra quantum, so a 512 B request can use 528 B or 544 B. The allocator keeps the original class when rounding would save no space or when an explicitly over-aligned request promotes the arena. Recording keeps the original layout.
 
 Larger or incompatible aligned requests use the original nursery and consume their own replay ordinal. With `FA_STATS=1`, compare matched and completed counts and check each `[FA PGSP TIGHT]` line for the stride, actual placements, and skipped ordinals. Missing lines mean no arena qualified. Start with `FA_SCOUT=0 FA_PGSP_HOT_SLICE=0` so Scout pacing and reserved zone sizes do not affect the comparison.
-
-### Auto-PGSP Mode (`FA_PGSP_AUTO=1`, Opt-In)
-For players who want zero-CLI automatic per-save profiling without manually running Pass 1 / Pass 2:
-```bash
-FA_PGSP_AUTO=1 FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_SCOUT=1 \
-LD_PRELOAD=/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 2000
-```
-- Because `FA_PGSP_AUTO=1` patches `Map::loadData`, it is **strictly opt-in (`0` by default)** so players who prefer zero binary patching can keep using manual `FA_PGSP_RECORD` / `FA_PGSP_REPLAY`.
-- On the first load of a save (cache miss), `FA_PGSP_AUTO=1` enables recording with `FA_PGSP_EXT=1` and `FA_PGSP_CHUNK=1` (unless explicitly overridden), writes `~/.local/factorio_alloc/<save>_<bid8>.pgsp` atomically once `tick > FA_PGSP_END` (or on clean exit), and skips emitting empty `0`-entry files.
-- On subsequent loads (cache hit), it validates `PGSP_MAGIC`, `PGSP_VERSION`, and `exe_build_id`, then replays directly.
-- When `Map::loadData` is invoked again for another map in the same process, prior replay/recording state is cleanly torn down and unmapped (`pgsp_teardown_replay_all`, `pgsp_reset_record_state_locked`).
 
 ---
 
@@ -178,7 +164,7 @@ The tool looks for two arenas with similar ordinal counts (within 64) and differ
 
 ### Optional traversal trace
 
-Set `FA_PGSP_TRACE=3` with a manual `FA_PGSP_RECORD=original.pgsp` and `FA_PGSP_HOPS=0`. Values 1 through 8 select the number of initial sampled ticks to capture. The allocator also writes `original.pgsp.trace` beside the ordinary profile. Auto-PGSP and BFS do not generate traces. The log reserves up to 256 MiB, commits on demand, and discards the incomplete sample if it hits the cap. Check `trace events=` and `capped=` under `FA_STATS=1`. Each trace is paired with the exact training file using CRC-32. Use a fresh output name per recording.
+Set `FA_PGSP_TRACE=3` with a manual `FA_PGSP_RECORD=original.pgsp` and `FA_PGSP_HOPS=0`. Values 1 through 8 select the number of initial sampled ticks to capture. The allocator also writes `original.pgsp.trace` beside the ordinary profile. BFS does not generate traces. The log reserves up to 256 MiB, commits on demand, and discards the incomplete sample if it hits the cap. Check `trace events=` and `capped=` under `FA_STATS=1`. Each trace is paired with the exact training file using CRC-32. Use a fresh output name per recording.
 
 PGT1 stores visits before duplicate suppression, grouped by sample, surface and entity list or manager. Each visit contains the entry index, allocation ordinal, traversal wave, final minimum wave and position within an entity list. Children carry their parent's position. Surface markers hold list counts. The log omits addresses, filtered arenas and Morton-ordered chunks. The events describe traversal order. Hardware cache misses are not sampled. The trace also feeds [compiled Scout hints](PREFETCHING.md#compiled-pgsp-hints).
 

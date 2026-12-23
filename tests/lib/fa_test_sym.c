@@ -266,6 +266,11 @@ int fa_test_surf_shard(void) {
     hook_eol_scout_3arg(dummy_arr, 0, NULL);
     if (g_ss_obs_calls != 1 || g_ss_obs_shard != 0U || tls_surf_shard != 0U) errs++;
 
+    orig_scout_eol_raw = (void *)&ss_mock_eol_2arg;
+    g_ss_obs_shard = 99U; g_ss_obs_calls = 0;
+    hook_eol_scout_2arg(dummy_arr, NULL);
+    if (g_ss_obs_calls != 1 || g_ss_obs_shard != 0U || tls_surf_shard != 0U) errs++;
+
     // Restore globals
     exe_x_count = saved_xcnt;
     exe_x_start[0] = saved_xs0;

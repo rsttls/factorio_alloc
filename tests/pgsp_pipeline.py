@@ -31,6 +31,9 @@ def main():
                 FA_PGSP_CHILDREN="0", FA_PGSP_TRACE="3", FA_PGSP_STRIDE="1")
         data = path.read_bytes()
         log = Path(str(path) + ".trace").read_bytes()
+        fixture(3, FA_PGSP_RECORD=str(path))
+        if path.read_bytes() != data:
+            raise AssertionError("exiting before a load replaced the existing profile")
         if solve(data, log) != (data, []):
             raise AssertionError("solver displaced primary walk")
         valid = compile_plan(data, log, mode="all")

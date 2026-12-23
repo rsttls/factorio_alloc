@@ -2,6 +2,10 @@
 
 Changes since public release `22b329b`.
 
+## Manual PGSP recording
+
+- Removed Auto-PGSP. Set `FA_PGSP_RECORD` or `FA_PGSP_REPLAY` explicitly. Neither option selects a save or creates a profile directory.
+
 ## Experimental PGSP layouts and Scout hints
 
 - Cross-arena projection infers traversal order for unranked allocations from a related arena and preserves the hot and warm slot assignments. The offline solver uses a traversal trace to find an order that improves its training and validation scores while keeping the primary entity walk score at least as high. Both tools produce ordinary v2 replay files and can be combined. [Offline PGSP workflow](PGSP.md#experimental-offline-workflow)
@@ -44,10 +48,9 @@ Changes since public release `22b329b`.
 - **Wave-0 PGSP protection (`pgsp_has_w0`):** Always emits primary Wave-0 arenas (e.g. `TransportLine` at 1.9%–3.7% active on 297–517 MiB maps) while filtering sparse dead Wave-1+ child arenas. Multi-sample `CircuitNetwork` child-offset auto-discovery captures `loadFlatMap` signal arrays automatically.
 - **Portable build & hot-tier scaling:** Added `make portable` (`-march=x86-64-v3`), removed the `8 GiB` `hot_gb` clamp so large-HugeTLB servers use their full 1 GiB pool for hot allocations, and added `tests/cases/universal.c` covering the x86 decoder, symbol parsers, 2.0/2.1 decoders, and synthetic object-graph auto-calibrator.
 
-### Wave 1 & Wave 2: Dual-Server Universal Optimizations & Opt-In Auto-PGSP
-- **Modular opt-in Auto-PGSP (`src/fa_auto_pgsp.c`, `FA_PGSP_AUTO=0` default, `FA_PGSP_AUTO_DIR`):** Hooks `Map::loadData` only when explicitly requested (zero binary patching when `0`). Detects save stem via `/proc/self/fd` (`SYS_getdents64` + `readlinkat`, fallback `/proc/self/cmdline`), stores profiles at `$HOME/.local/factorio_alloc/<stem>_<bid8>.pgsp` (fallback `/tmp/factorio_alloc`), skips empty `0`-entry files, cleanly tears down/resets state across map reloads (`pgsp_rec_map_cap` + `pgsp_replay_finish`), and coexists with `FA_SCOUT=1` and `FA_CB_OPT=1`.
+### Wave 1 & Wave 2: Dual-Server Universal Optimizations
 - **Online hardware-agnostic Scout auto-tuner (`FA_SCOUT_AUTO=1` default, `src/fa_scout.c`):** Main-thread `rdtsc` A/B tuner across `{off, L3/32, L3/16, L3/8}` with per-surface lag backoff. Fixed the Intel i7-12700KF Factorio `1.1` regression (`fse`: `-2.83%` → **`+4.40%`**, `fse_latest`: `-1.34%` → **`+5.47%`**) and boosted `2.1.28` `ammo` (`+4.97%` → **`+8.15%`**) and `abucnasty` (`+6.94%` → **`+8.39%`**).
-- **2D spatial Morton Chunk packing (`FA_PGSP_CHUNK=0` default, `1` under `FA_PGSP_AUTO=1`):** Discovers `Chunk::Chunk(Surface&, ChunkPosition const&)`, polls active node links, and packs hot / 1-ring warm / cold chunks per surface in Morton Z-order.
+- **2D spatial Morton Chunk packing (`FA_PGSP_CHUNK=0` default):** Discovers `Chunk::Chunk(Surface&, ChunkPosition const&)`, polls active node links, and packs hot / 1-ring warm / cold chunks per surface in Morton Z-order.
 - **Universal 1.1 ENM category & HBM decoders + `%rdx` clobber fix (`src/fa_factorio.c`, `src/fa_pgsp.c`):** Added `fa_decode_en_cat_code()` and `fa_decode_hbm_code()`, fixed a `%rdx` register clobber candidate bug, and stopped marking Wave-4 ENM/FFM/HBM arenas as `pgsp_has_w0` so sparse passive arenas obey the sparsity gate (`fse` dropped from bloated arenas to `93` arenas / `25 MiB`).
 - **Compact `page_live_bm` & range-only `fa_safe_prefetch` (`src/fa_types.h`, `src/fa_pool.c`):** 256× smaller committed-live bitmap for safe-mem checks and zero-metadata-load bounds checks for non-faulting `PREFETCH*`.
 - **Critical-path priority ranking, gap-free 2-zone `FA_PGSP_HOT_SLICE=1` (opt-in `0`), and multi-surface re-calibration (`src/fa_pgsp.c`):** Prevents later waves from overriding wave-0 rank order, eliminates the virtual gap when `FA_PGSP_HOT_SLICE=1`, and merges child offsets when a 4× larger list (`>= 64` entities) is seen.
