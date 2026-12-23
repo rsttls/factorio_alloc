@@ -116,7 +116,7 @@ Replaces `ControlBehaviorManager::update` on Factorio `2.0` and `2.1+` with a ba
 
 - **Atomic batching (`FA_CB_BATCH=64`):** Cuts cross-core `lock xadd` contention by 8× vs Factorio's default batch size of `8`.
 - Each worker copies the decoded layout once per update. Consecutive behaviors with the same vtable reuse the previous lookup. A 128-entry thread-local cache stores the pointer adjustment and direct jump target in 32-byte entries. Unresolved thunk targets fall back to virtual dispatch.
-- With the default distances, Stage 0 prefetches the behavior pointer 16 items ahead. Stage 1 prefetches its body 10 items ahead using `prefetchnta` in mode 2 or `prefetcht0` in mode 1. It targets the decoded red and green wire fields, issuing one hint when they share a cache line. Stage 2 prefetches the networks four items ahead. A disconnected wire uses the behavior address as a safe fallback.
+- With the default distances, Stage 0 prefetches the behavior pointer 16 items ahead. Stage 1 prefetches its body 10 items ahead. The worker selects the body hint once per batch, using `prefetchnta` in mode 2 or `prefetcht0` in mode 1. It targets the decoded red and green wire fields, issuing one hint when they share a cache line. Stage 2 prefetches the networks four items ahead. A disconnected wire uses the behavior address as a safe fallback.
 - Each worker reserves a fixed 128-slot dispatch ring. For `D2 < 32`, the index wraps within the first 32 slots. A batch with at most `D1` items uses virtual dispatch. Mode 3 always uses that path.
 - During [manual PGSP recording](PGSP.md#clock-and-sampling), worker zero samples the control vector once before taking batches.
 

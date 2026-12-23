@@ -30,6 +30,7 @@ done
 The [test build](tests/README.md#builds) needs static libstdc++ and GCC's UBSan runtime. Check `tests/build/logs/` for quick-suite failures.
 
 - `thread_churn` must return to the original thread count after all detached workers exit.
+- Inspect `objdump -d --disassemble=fa_cbm_update libfactorio_alloc.so`. Check for a fixed stack frame and separate body prefetch paths with the mode check outside the per-item loops.
 - `detours_cb_tl` must visit each item once across both wire layouts, disconnected wires, short tails and distances 31, 32 and 127.
 - `pgsp_pipeline.py` must discard an exhausted menu window, preserve allocation ordinals, produce identical profiles and traces for CB modes 0–3 and preserve an existing profile on exit before a load.
 - `sym_tier_layout` must keep surface sharding off during recording.

@@ -110,8 +110,9 @@ static inline void cb_prefetch_body(const void *p, int nta) {
     else     __builtin_prefetch(p, 0, 3);
 }
 
-static inline void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
-                             CbVtEntry *last, const FaCbmInfo *layout, int nta) {
+static inline __attribute__((always_inline))
+void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
+               CbVtEntry *last, const FaCbmInfo *layout, int nta) {
     uintptr_t vt = *(const uintptr_t *)p;
     if (__builtin_expect(vt != last->vt, 0)) *last = cb_lookup_vt(vt, layout);
     uint8_t *b = p + last->delta;
@@ -157,6 +158,47 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
     else cb_dispatch(items[k], vt_idx, tick, out);
 }
 
+// Specialize all three phases for one body prefetch hint per batch.
+// Keep the last vtable across batches, but only pending work needs ring slots.
+static inline __attribute__((always_inline))
+void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
+                       CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
+                       void *mt_out, int is_nta) {
+    // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
+    // than d2 slots, including for custom distances up to batch-1 (127).
+    const size_t mask = d2 < 32 ? 31 : 127;
+    CbPending ring[128];
+    uint8_t flags[128];
+
+    for (size_t j = 0; j < d1 - d2; j++) {
+        __builtin_prefetch(items[j], 0, 3);
+    }
+    for (size_t j = 0; j < d2 - d3; j++) {
+        __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
+        cb_stage1(items[j], j & mask, ring, flags, last, layout, is_nta);
+    }
+    for (size_t j = 0; j < d3; j++) {
+        __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
+        size_t idx = j + (d2 - d3);
+        cb_stage1(items[idx], idx & mask, ring, flags, last, layout, is_nta);
+        cb_stage2(j & mask, ring, flags, layout);
+    }
+
+    size_t steady_end = len - d1;
+    for (size_t k = 0; k < steady_end; k++) {
+        __builtin_prefetch(items[k + d1], 0, 3);
+        cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, is_nta);
+        cb_stage2((k + d3) & mask, ring, flags, layout);
+        cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
+    }
+    for (size_t k = steady_end; k < len; k++) {
+        if (k + d2 < len)
+            cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, is_nta);
+        if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, layout);
+        cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
+    }
+}
+
 static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     if (__builtin_expect(worker_idx == 0U &&
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
@@ -175,16 +217,10 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
-    const int is_nta = (mode == 2);
     const size_t d1 = (size_t)cfg_cb_d1;
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
 
-    // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
-    // than d2 slots, including for custom distances up to batch-1 (127).
-    const size_t mask = d2 < 32 ? 31 : 127;
-    CbPending ring[128];
-    uint8_t flags[128];
     CbVtEntry last = {0};
 
     for (;;) {
@@ -199,34 +235,10 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
         if (mode == 3 || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
+        } else if (mode == 2) {
+            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, 1);
         } else {
-            for (size_t j = 0; j < d1 - d2; j++) {
-                __builtin_prefetch(items[j], 0, 3);
-            }
-            for (size_t j = 0; j < d2 - d3; j++) {
-                __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
-                cb_stage1(items[j], j & mask, ring, flags, &last, &layout, is_nta);
-            }
-            for (size_t j = 0; j < d3; j++) {
-                __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
-                size_t idx = j + (d2 - d3);
-                cb_stage1(items[idx], idx & mask, ring, flags, &last, &layout, is_nta);
-                cb_stage2(j & mask, ring, flags, &layout);
-            }
-
-            size_t steady_end = len - d1;
-            for (size_t k = 0; k < steady_end; k++) {
-                __builtin_prefetch(items[k + d1], 0, 3);
-                cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, &last, &layout, is_nta);
-                cb_stage2((k + d3) & mask, ring, flags, &layout);
-                cb_run_pending(ring[k & mask], items, k, layout.vt_idx, map_tick, mt_out);
-            }
-            for (size_t k = steady_end; k < len; k++) {
-                if (k + d2 < len)
-                    cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, &last, &layout, is_nta);
-                if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, &layout);
-                cb_run_pending(ring[k & mask], items, k, layout.vt_idx, map_tick, mt_out);
-            }
+            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, 0);
         }
         finish_fn(mt_out, start);
     }
