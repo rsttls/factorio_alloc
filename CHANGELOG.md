@@ -11,6 +11,9 @@ The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_T
 - `241e65a` tapered group claims, restricted cross-group hints to owned groups, skipped context and iterator writes for empty groups and shared the CPU-gated write hint with CB.
 - `49572cd` bounded calibration retries at 16, excluded same-arena neighbors and ranked child fields by score. PGSP and Scout retain their original ordering.
 - `18a2828` added rolling lookahead in modes 1 and 2, staged up to two child hints and replaced the variable body loop with fixed bursts. A callback can change a later link without moving the live iterator, so deeper windows validate saved links before reuse.
+- `110312f` reserves TL writes for modes 1 and 3. Mode 2 keeps NTA body reads even if `FA_TL_PREFETCHW=1`. `6b0248f` clamps D1 to 2–4 and D2 to 1–D1. Equal distances use the slot just populated by the body stage.
+- `f896829` adds a T0 hint when the list node lies beyond the body burst, including on unaligned allocations. `903cddd` follows verified links during seeding and steady traversal without consulting the allocator bitmap. Child fields on another page still require a live-page check.
+- `ed41248` and `a8a9118` accumulate line and resync counts per group in modes 3 and 4. With diagnostics off, both modes select workers without per-line counter updates.
 
 All 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. Factorio checksums and timing results for the new workers are pending.
 
