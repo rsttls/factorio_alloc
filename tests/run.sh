@@ -90,6 +90,11 @@ suite_quick() {
     run "non-target random_threads seed 3"    600 libfa_test.so -- $B/random_threads 3 6 8 20000
 
     echo "== release build without test hooks"
+    run "CB startup disabled"                 300 libfa_release.so $T FA_CB_OPT=0 -- $B/cb_startup 0
+    for mode in 1 2 3; do
+        run "CB startup mode $mode"          300 libfa_release.so $T FA_CB_OPT=$mode -- $B/cb_startup 1
+    done
+    run "CB startup non-target"               300 libfa_release.so FA_CB_OPT=2 -- $B/cb_startup 0
     run "release api"                         300 libfa_release.so $T -- $B/api
     run "release invalid_free"                300 libfa_release.so $T -- $B/invalid_free
     run "release stack_realign"               300 libfa_release.so $T -- $B/stack_realign
@@ -143,6 +148,7 @@ MATRIX=(
     "FA_COLOR_KB=0 FA_EVEN_COLOR=0"
     "FA_COLOR_KB=60 FA_EVEN_COLOR=0"
     "FA_SLACK_COLOR=0"
+    "FA_HUGE_TEXT=1"
     "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"
     "FA_STATS=1"
