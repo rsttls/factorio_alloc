@@ -42,7 +42,7 @@ def main():
             options = {} if writes is None else dict(FA_CB_PREFETCHW=str(writes))
             stats = fixture(0, FA_CB_OPT=str(mode), **options,
                             FA_PGSP_RECORD=str(candidate), **recording)
-            if "cbw=0(state=0x0)" not in stats:
+            if "cbw=0(state=0x0) cbearly=0" not in stats:
                 raise AssertionError(f"unexpected CB settings for {candidate.name}")
             if candidate.read_bytes() != data or Path(str(candidate) + ".trace").read_bytes() != log:
                 raise AssertionError(f"{candidate.name} changed the profile or control visits")

@@ -4,13 +4,14 @@ Changes since public release `22b329b`.
 
 ## Experimental control behavior prefetching
 
+- Mode 2 now predicts the next behavior's wire fields in Stage 0 using the last confirmed layout. Set `FA_CB_EARLY=0` to disable these range-checked hints. The default batch and distances remain `64` and `16/10/4`. Patch 3 performance and in-game checksums are pending.
 - Mode 2 uses full NTA body reads and defaults to a [CPU- and layout-gated state write hint](PREFETCHING.md#mode-2-prefetch-hints). Set `FA_CB_PREFETCHW=0` to disable it. The compact profiles, T1 options and worker output hint have been removed. The Patch 2 sweep at `cafc044` matched each host's reference checksums across four saves. State-only writes averaged +0.27% UPS on the i7-12700KF and −0.16% on the Ryzen 5 5500 over two repetitions per save.
 
 ## Recording and control behavior fixes
 
 - Removed Auto-PGSP. Set `FA_PGSP_RECORD` or `FA_PGSP_REPLAY` explicitly. Neither option selects a save or creates a profile directory.
 - Manual PGSP restarts sampling on each map load, keeps allocation ordinals aligned with replay and leaves existing profiles intact when no arenas qualify. The optimized control update now supports manual recording.
-- The CB pipeline uses decoded network field offsets, avoids prefetching null pointers, reuses consecutive vtable lookups and stores pending updates in a ring. In-game checksum and performance checks remain pending.
+- The CB pipeline uses decoded network field offsets, avoids prefetching null pointers, reuses consecutive vtable lookups and stores pending updates in a ring.
 - The thread churn test captures the process thread count before creating workers so a recently joined thread cannot inflate the baseline.
 
 ## Experimental PGSP layouts and Scout hints

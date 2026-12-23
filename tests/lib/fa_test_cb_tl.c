@@ -205,7 +205,36 @@ int fa_test_cb_write_gate(void) {
     return cb_can_write_state(&layout, 1) ? 0 : -5;
 }
 
-int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d3,
+int fa_test_cb_early_targets(void) {
+    // Limit the snapshot to just the two wire fields. Moving the item one
+    // byte either way should exclude exactly one target.
+    const FaCbmInfo layouts[] = {
+        {.goocb_delta = -0x200, .goocb_red_off = 0xb8, .goocb_grn_off = 0x140},
+        {.goocb_delta = -0x210, .goocb_red_off = 0xc8, .goocb_grn_off = 0x150},
+        {.goocb_delta = -0x220, .goocb_red_off = 0x90, .goocb_grn_off = 0x98},
+    };
+    uint8_t bytes[0x230];
+    for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++) {
+        const FaCbmInfo *layout = &layouts[i];
+        const uint8_t *p = bytes - layout->goocb_delta;
+        const uint8_t *red = bytes + layout->goocb_red_off;
+        const uint8_t *grn = bytes + layout->goocb_grn_off;
+        size_t span = (size_t)(grn - red) + sizeof(void *);
+        CbLookahead early = cb_lookahead(layout, (uintptr_t)red, span);
+        if (cb_early_target(p, early.red_delta, &early) != red ||
+            cb_early_target(p, early.grn_delta, &early) != grn) return -1;
+        if (cb_early_target(p - 1, early.red_delta, &early) ||
+            cb_early_target(p - 1, early.grn_delta, &early) != grn - 1) return -2;
+        if (cb_early_target(p + 1, early.red_delta, &early) != red + 1 ||
+            cb_early_target(p + 1, early.grn_delta, &early)) return -3;
+        if (cb_early_target((void *)1, early.red_delta, &early)) return -4;
+        early = cb_lookahead(layout, (uintptr_t)red, sizeof(void *) - 1);
+        if (cb_early_target(p, early.red_delta, &early)) return -5;
+    }
+    return 0;
+}
+
+int fa_test_cb_detour_run(int mode, int writes, int early, int batch, int d1, int d2, int d3,
                           int n_items, int n_workers,
                           int *out_visits, int *out_finishes, int *out_errors) {
     ensure_init();
@@ -299,7 +328,7 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
 
     FaCbmInfo saved_cbm = fa_cbm;
     int s_opt = cfg_cb_opt, s_batch = cfg_cb_batch;
-    int s_writes = cfg_cb_prefetchw;
+    int s_writes = cfg_cb_prefetchw, s_early = cfg_cb_early;
     int s_d1 = cfg_cb_d1, s_d2 = cfg_cb_d2, s_d3 = cfg_cb_d3;
 
     memset(&fa_cbm, 0, sizeof(fa_cbm));
@@ -318,6 +347,7 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     fa_cbm.goocb_valid   = 1;
     fa_cbm.valid         = 1;
 
+    cfg_cb_early = early;
     cfg_cb_prefetchw = writes;
     cfg_cb_opt   = mode;
     cfg_cb_batch = batch;
@@ -335,8 +365,10 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     g_cb_errs      = 0;
 
     cb_worker_fn update = cb_select_update();
-    if ((update == fa_cbm_update_full_nta_write) != (mode == 2 && writes && cb_has_prefetchw()))
-        g_cb_errs++;
+    int has_write = update == fa_cbm_update_full_nta_write || update == fa_cbm_update_full_nta_early_write;
+    int has_early = update == fa_cbm_update_full_nta_early || update == fa_cbm_update_full_nta_early_write;
+    if (has_write != (mode == 2 && writes && cb_has_prefetchw()) ||
+        has_early != (mode == 2 && early && d1 > d2 && batch > d1)) g_cb_errs++;
     if (n_workers == 1) {
         memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
         update(&cbm, 0);
@@ -362,6 +394,7 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     if (out_errors)   *out_errors   = g_cb_errs;
 
     fa_cbm       = saved_cbm;
+    cfg_cb_early = s_early;
     cfg_cb_prefetchw = s_writes;
     cfg_cb_opt   = s_opt;
     cfg_cb_batch = s_batch;

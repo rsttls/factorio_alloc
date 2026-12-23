@@ -554,6 +554,7 @@ static int            cfg_tier         = 0;  // 0=off, 1=load-tmp only, 2=+passi
 static int            cfg_huge_text    = 0;  // 0=off, 1=.text only, 2=.text+.rodata+.data.rel.ro
 static size_t         huge_text_bytes  = 0;
 static int            cfg_cb_opt       = 0;  // 0=off, 1=AMAC prefetcht0, 2=AMAC prefetchnta+t0, 3=batch only
+static int            cfg_cb_early     = 1; // mode 2 speculative wire field hints
 static int            cfg_cb_prefetchw = 1; // mode 2 state hint, subject to CPU and layout checks
 static int            cfg_cb_batch     = 64; // 8..128
 static int            cfg_cb_d1        = 16;
