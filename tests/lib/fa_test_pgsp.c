@@ -1660,10 +1660,24 @@ int fa_test_pgsp_clock(void) {
     return errs;
 }
 
+typedef struct {
+    void **begin, **end;
+    uint64_t tick;
+    unsigned *out;
+    size_t next;
+} PgspTestManager;
+
 static void pgsp_test_control(void *obj, uint64_t tick, void *out) {
     (void)obj;
     (void)tick;
     ++*(unsigned *)out;
+}
+
+static void pgsp_test_original_update(void *ptr, uint32_t worker) {
+    PgspTestManager *m = ptr;
+    if (worker == 0) {
+        for (void **p = m->begin; p != m->end; p++) pgsp_test_control(*p, m->tick, m->out);
+    }
 }
 
 static void pgsp_test_finish(void *out, size_t start) {
@@ -1733,16 +1747,13 @@ int fa_test_pgsp_pipeline(int mode) {
             *(uintptr_t **)controls[i] = vt;
         }
         unsigned visits[2] = {0};
-        struct Manager {
-            void **begin, **end;
-            uint64_t tick;
-            unsigned *out;
-            size_t next;
-        } manager = {controls, controls + N, 0, visits, 0};
+        PgspTestManager manager = {controls, controls + N, 0, visits, 0};
+        orig_cbm_update = pgsp_test_original_update;
+        pgsp_mgr_update_fn update = cfg_cb_opt ? fa_cbm_update : hook_cbm_record;
         fa_cbm = (FaCbmInfo){
-            .begin_off = offsetof(struct Manager, begin), .end_off = offsetof(struct Manager, end),
-            .tick_off = offsetof(struct Manager, tick), .mt_out_off = offsetof(struct Manager, out),
-            .atomic_off = offsetof(struct Manager, next), .mt_stride = sizeof(unsigned),
+            .begin_off = offsetof(PgspTestManager, begin), .end_off = offsetof(PgspTestManager, end),
+            .tick_off = offsetof(PgspTestManager, tick), .mt_out_off = offsetof(PgspTestManager, out),
+            .atomic_off = offsetof(PgspTestManager, next), .mt_stride = sizeof(unsigned),
             .finish_addr = (uintptr_t)pgsp_test_finish
         };
         for (unsigned i = 0; i < 3; i++) {
@@ -1750,8 +1761,8 @@ int fa_test_pgsp_pipeline(int mode) {
             uint32_t first = pgsp_trace.count;
             manager.next = 0;
             manager.tick++;
-            fa_cbm_update(&manager, 0);
-            fa_cbm_update(&manager, 1);
+            update(&manager, 0);
+            update(&manager, 1);
             if (pgsp_trace.count != first + N || visits[0] != (i + 1) * N || visits[1]) return 15;
             for (unsigned j = 0; j < N; j++) {
                 PgspVisit v = pgsp_trace.events[first + j];
