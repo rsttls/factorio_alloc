@@ -1,4 +1,4 @@
-# Patch 2 verification handoff
+# Patch 3 verification handoff
 
 Run from the repository root on Linux x86-64. **Do not run benchmarks.** Report the commit, compiler, pass counts, and the first failing assertion with its log.
 
@@ -28,25 +28,25 @@ done
 
 The [test build](tests/README.md#builds) needs static libstdc++ and GCC's UBSan runtime. Check `tests/build/logs/` for quick-suite failures.
 
-- List workers with `nm -S libfactorio_alloc.so | grep fa_cbm_update_`. Inspect both builds with `objdump -d --disassemble=fa_cbm_update_compact_t1_4_write` and the library path. Expect a fixed stack frame, no profile switch, one optional output hint before batch claims, and T1 body reads plus a state write hint. Compare with `fa_cbm_update_compact_t1_write` to isolate the extra `+0x180` target.
-- `decoder_patch` must reject partial or out-of-range state stores without losing valid wire fields. `detours_cb_tl` must visit every item once and finish each batch and worker across all five profiles and write masks. Check for state-line overlap at every base alignment.
-- `pgsp_pipeline.py` checks effective options, trace and profile equality across CB modes, and sampling after a menu map.
+- Inspect `fa_cbm_update_full_nta_early_write` and `fa_cbm_update_full_nta` with `objdump -d --disassemble=<name> <library>` on native and portable builds. Expect fixed frames and no runtime hint selection. The early worker checks the predicted wire addresses. The write worker replaces the final `+0x1c0` read with `prefetchw`.
+- `detours_cb_tl` covers CPU and layout fallbacks, predicted wire bounds, ring wraparound, mixed classes and exactly-once visits across both batch sizes and all three windows. `pgsp_pipeline.py` compares traces and profiles across CB modes after a menu map.
 
 ## Comparison plan for separate authorization
 
-**Leave this section pending until the user authorizes benchmarks.** Use the same build and save for each comparison. Plan three repetitions of 2,000 ticks per configuration on the remote hosts. Test `abucnasty` and `ammo` with `FA_STATS=1 FA_CB_OPT=2 FA_CB_BATCH=64`. Keep Scout, TL and PGSP off. Include the default allocator with CB off as a checksum reference.
+**Leave this section pending until the user authorizes benchmarks.** Use the same Patch 3 build for all arms. On the i7-12700KF and Ryzen 5 5500, start with `abucnasty` and `ammo`. Plan three repetitions of 2,000 ticks per configuration. Set `FA_STATS=1 FA_CB_OPT=2` and keep Scout, TL and PGSP off. Get a separate checksum reference with `FA_CB_OPT=0` for each host and save.
 
-**Interleave the baseline in every run.** For each host, save and repetition, use `B → candidate 1 → B → candidate 2 → B → … → B`. Set B to `FA_CB_PROFILE=0 FA_CB_PREFETCHW=0 FA_CB_D1=16 FA_CB_D2=10 FA_CB_D3=4`. Rotate candidate order between repetitions. Compare each candidate to the mean of its neighboring baselines. Keep the two earlier reports for context only.
+**Interleave the old full NTA baseline B** as `B → candidate 1 → B → candidate 2 → B → … → B` in every repetition. Rotate candidate order. Explicitly set both switches because both now default to 1.
 
-| Host | `FA_CB_PROFILE` | `FA_CB_PREFETCHW` | `FA_CB_D1` / `FA_CB_D2` / `FA_CB_D3` |
-| --- | --- | --- | --- |
-| i7-12700KF | 0, 1, 2, 3, 4 | 0 | 16/10/4, 10/6/3 and 8/5/2, skipping B as a candidate |
-| i7-12700KF | 0 | 1 | 16/10/4 |
-| Ryzen 5 5500 | 0 | 1, 2, 3 | 16/10/4 |
+| Arm | `FA_CB_EARLY` | `FA_CB_PREFETCHW` | `FA_CB_BATCH` | `FA_CB_D1` / `FA_CB_D2` / `FA_CB_D3` |
+| --- | --- | --- | --- | --- |
+| B | 0 | 0 | 64 | 16/10/4 |
+| State write only | 0 | 1 | 64 | 16/10/4 |
+| Early wires only | 1 | 0 | 64 | 16/10/4 |
+| Both hints, six combinations | 1 | 1 | 64 and 128 | 16/10/4, 16/10/6 and 20/12/6 at each batch size |
 
-Compare three-target T1 (2) to four-target T1 (4) at each shorter window. For a follow-up on combined hints, pair the best compact profile with write masks 0 and 1 at the same distances.
+Capture `[FA DISCOVER]` and the final `[FA]` line for each run. Verify the batch, distances, `on=1`, [effective hints](PREFETCHING.md#mode-2-prefetch-hints) `cbearly` and `cbw`, and the decoded state offset. Label fallbacks separately. Stop on any checksum mismatch.
 
-Capture the final `[FA]` flags line and `[FA DISCOVER]`. Check `on=1`, distances, [profile](PREFETCHING.md#experimental-cb-profiles) and effective `cbw`. Exclude fallbacks from the intended comparison. Report each repetition's UPS, ms/tick, `controlBehaviorUpdate`, `entityUpdate` and checksums. Stop on any checksum mismatch. Keep the existing results files intact.
+Report each repetition's UPS, ms/tick, `controlBehaviorUpdate`, `entityUpdate` and checksum. Calculate deltas against the mean of the two neighboring B runs. At 64 and 16/10/4 compare both hints to state alone to isolate Stage 0. Compare batches at fixed distances. If a different batch or window wins, repeat it with early hints disabled to isolate their contribution. Save a new results file and leave previous reports intact.
 
 ## Interactive checks with Factorio available
 
