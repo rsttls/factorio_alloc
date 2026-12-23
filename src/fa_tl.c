@@ -429,10 +429,10 @@ static void fa_tlm_update_one_write(void *tlm, uint32_t worker) {
 
 static tl_worker_fn tl_select_update(void) {
     if (cfg_tl_opt == 4) return cfg_stats ? fa_tlm_update_batch_stats : fa_tlm_update_batch;
+    if (cfg_tl_opt == 2) return fa_tlm_update_nta;
     if (cfg_tl_prefetchw && fa_has_prefetchw())
         return cfg_tl_opt == 3 ? fa_tlm_update_one_write : fa_tlm_update_write;
     if (cfg_tl_opt == 3) return fa_tlm_update_one_ahead;
-    if (cfg_tl_opt == 2) return fa_tlm_update_nta;
     return fa_tlm_update_t0;
 }
 
