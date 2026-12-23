@@ -810,6 +810,30 @@ static int fa_decode_cbm_code(const uint8_t *code, size_t len, uintptr_t base_ad
     return 0;
 }
 
+// After evaluating the circuit condition, computeOnOffState restores this
+// into rdi, stores AL and clears the adjacent byte. Use this pair only as
+// an optional write-prefetch hint. Wire discovery is independent of it.
+static uint32_t fa_decode_goocb_state(const uint8_t *code, size_t len,
+                                      uint32_t after_wires, uint32_t subobject) {
+    for (size_t pos = 0; pos < len; ) {
+        X86Insn restore, store, clear;
+        if (!x86_decode_insn(code + pos, len - pos, &restore)) break;
+        pos += restore.len;
+        if (restore.op_class != 1 || restore.op != 0x89 || !(restore.rex & 8U) ||
+            restore.mod != 3 || restore.rm != 7) continue;
+        if (!x86_decode_insn(code + pos, len - pos, &store) ||
+            store.op_class != 1 || store.op != 0x88 || store.reg != 0 ||
+            store.mem_base != restore.reg || store.disp < (int32_t)after_wires ||
+            (uint32_t)store.disp + 2U > subobject) continue;
+        size_t next = pos + store.len;
+        if (x86_decode_insn(code + next, len - next, &clear) &&
+            clear.op_class == 1 && clear.op == 0xc6 && clear.reg == 0 &&
+            clear.mem_base == store.mem_base && clear.disp == store.disp + 1 &&
+            clear.has_imm && clear.imm == 0) return (uint32_t)store.disp;
+    }
+    return 0;
+}
+
 static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, FaCbmInfo *out) {
     if (!code || len < 64U || !out || delta >= 0 || delta == INT32_MIN) return 0;
     size_t scan = (len < 512U) ? len : 512U;
@@ -852,6 +876,8 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
         out->goocb_delta   = delta;
         out->goocb_red_off = found[0];
         out->goocb_grn_off = found[1];
+        out->goocb_state_off = fa_decode_goocb_state(code + pos, scan - pos, found[1] + 8U,
+                                                      (uint32_t)-delta);
         out->goocb_valid   = 1;
         return 1;
     }

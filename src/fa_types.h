@@ -59,6 +59,7 @@ typedef struct {
     int32_t   goocb_delta;
     uint32_t  goocb_red_off;
     uint32_t  goocb_grn_off;
+    uint32_t  goocb_state_off; // optional prefetch target only, zero if unknown
     int       valid;
     int       goocb_valid;
 } FaCbmInfo;

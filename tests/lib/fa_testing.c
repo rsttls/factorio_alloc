@@ -335,12 +335,13 @@ int fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_add
     return 1;
 }
 
-int fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_rg2) {
+int fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_fields3) {
     FaCbmInfo info;
     memset(&info, 0, sizeof(info));
     if (!fa_decode_goocb_code(code, len, delta, &info)) return 0;
-    out_rg2[0] = info.goocb_red_off;
-    out_rg2[1] = info.goocb_grn_off;
+    out_fields3[0] = info.goocb_red_off;
+    out_fields3[1] = info.goocb_grn_off;
+    out_fields3[2] = info.goocb_state_off;
     return 1;
 }
 

@@ -40,7 +40,7 @@ FA_TEST_HOOK size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len)
 FA_TEST_HOOK int    fa_test_parse_eol_sym(const char *mangled, uint32_t *out_count, int *out_has_flag);
 FA_TEST_HOOK int    fa_test_decode_cbm(const uint8_t *code, size_t len, uint32_t *out_fields7);
 FA_TEST_HOOK int    fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7);
-FA_TEST_HOOK int    fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_rg2);
+FA_TEST_HOOK int    fa_test_decode_goocb(const uint8_t *code, size_t len, int32_t delta, uint32_t *out_fields3);
 FA_TEST_HOOK int    fa_test_decode_tlm2x_full(const uint8_t *code, size_t len, uintptr_t base_addr,
                                               uintptr_t tl_upd_addr, uintptr_t finish_addr,
                                               uint32_t *out_fields12, int32_t *out_node_delta,

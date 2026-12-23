@@ -342,13 +342,30 @@ static void test_factorio_decoders(void) {
         0x48, 0x8b, 0x87, 0xa8, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x05, 0x80, 0x78, 0x10, 0x00
     };
     memcpy(goocb, gb, sizeof(gb));
-    uint32_t rg[2] = {0};
+    uint32_t rg[3] = {0};
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), 0, rg) == 0, "goocb delta 0 rejected");
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), 64, rg) == 0, "goocb delta > 0 rejected");
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), INT32_MIN, rg) == 0, "goocb INT32_MIN rejected");
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -128, rg) == 0, "goocb found[1]+8 > -delta rejected");
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -512, rg) == 1 && rg[0] == 0x90 && rg[1] == 0xa8,
           "goocb valid delta -512");
+    CHECK(rg[2] == 0, "missing state stores leave the write hint off");
+
+    // 2.1 restore of this, store of AL and clear of the next byte.
+    const uint8_t state[] = {
+        0x4c, 0x89, 0xff, 0x41, 0x88, 0x87, 0xd8, 0x01, 0, 0,
+        0x41, 0xc6, 0x87, 0xd9, 0x01, 0, 0, 0
+    };
+    memcpy(goocb + 48, state, sizeof(state));
+    CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -512, rg) && rg[2] == 0x1d8,
+          "state hint follows the decoded store");
+    CHECK(fa_test_decode_goocb(goocb, 65, -512, rg) && !rg[2],
+          "truncated clear preserves wire discovery");
+    CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -473, rg) && !rg[2],
+          "both state bytes must precede the subobject");
+    goocb[48 + 12] = 0x86;
+    CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -512, rg) && !rg[2],
+          "mismatched store bases rejected");
 
     // fa_decode_tlm_2x_code with 0x81 imm32 node_delta and wrong call targets
     uint8_t tlm2[160];
