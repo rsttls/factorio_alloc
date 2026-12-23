@@ -675,9 +675,6 @@ static inline void page_live_bm_clear_range(uint32_t p, uint32_t npages) {
 static inline int fa_safe_prefetch(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
     if (!p || need_bytes == 0ULL) return 0;
     uintptr_t off = (uintptr_t)p - pbase;
-    // CB Stage 0 already excludes partial fields from its range. Avoid a
-    // redundant end check there without adding a branch for variable sizes.
-    if (__builtin_constant_p(need_bytes) && need_bytes == 1U) return off < hw_bytes;
     return off < hw_bytes && need_bytes <= hw_bytes - off;
 }
 

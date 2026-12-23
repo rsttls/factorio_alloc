@@ -132,36 +132,51 @@ typedef struct {
 } CbPending;
 
 typedef struct {
-    uintptr_t pool, red_delta, grn_delta;
+    uintptr_t pool, red_delta, wire_span;
     size_t valid_starts;
 } CbLookahead;
 
 static inline CbLookahead cb_lookahead(const FaCbmInfo *layout, uintptr_t pool, size_t bytes) {
-    uintptr_t delta = (uintptr_t)layout->goocb_delta;
+    // The decoder guarantees red precedes green. Count the red addresses
+    // that leave room through the last byte of the green pointer.
+    uintptr_t span = layout->goocb_grn_off - layout->goocb_red_off;
+    size_t need = span + sizeof(void *);
     return (CbLookahead){
         .pool = pool,
-        // Trim once so a one-byte range check covers the entire pointer field.
-        .valid_starts = bytes < sizeof(void *) ? 0 : bytes - sizeof(void *) + 1,
-        .red_delta = delta + layout->goocb_red_off,
-        .grn_delta = delta + layout->goocb_grn_off,
+        .red_delta = (uintptr_t)(intptr_t)layout->goocb_delta + layout->goocb_red_off,
+        .wire_span = span,
+        .valid_starts = bytes < need ? 0 : bytes - need + 1,
     };
 }
 
-// The previous vtable only predicts the layout. Use unsigned address
-// arithmetic since the next item may belong to a smaller, unrelated class.
-static inline const void *cb_early_target(const void *p, uintptr_t delta, const CbLookahead *early) {
-    const void *field = (const void *)((uintptr_t)p + delta);
-    return fa_safe_prefetch(field, 1, early->pool, early->valid_starts) ? field : NULL;
+typedef struct {
+    const void *red, *grn;
+} CbWireHints;
+
+// The predicted layout can be wrong. Use unsigned address arithmetic
+// and redirect both hints to the behavior itself if either field falls outside.
+static inline __attribute__((always_inline))
+CbWireHints cb_early_targets(const void *p, const CbLookahead *early) {
+    uintptr_t red = (uintptr_t)p + early->red_delta;
+    uintptr_t grn = red + early->wire_span;
+    // GCC can turn two ternaries back into a branch in the warm-up loop.
+    // Share one unsigned comparison across both conditional moves.
+    __asm__("cmp %[limit], %[off]\n\t"
+            "cmovae %[item], %[red]\n\t"
+            "cmovae %[item], %[grn]"
+            : [red] "+&r"(red), [grn] "+r"(grn)
+            : [off] "r"(red - early->pool), [limit] "rm"(early->valid_starts), [item] "r"(p)
+            : "cc");
+    return (CbWireHints){ (const void *)red, (const void *)grn };
 }
 
 static inline __attribute__((always_inline))
 void cb_stage0(const void *p, const CbVtEntry *last, const CbLookahead *early) {
     __builtin_prefetch(p, 0, 3);
     if (early && __builtin_expect(last->is_goocb, 1)) {
-        const void *red = cb_early_target(p, early->red_delta, early);
-        const void *grn = cb_early_target(p, early->grn_delta, early);
-        if (red) __builtin_prefetch(red, 0, 0);
-        if (grn) __builtin_prefetch(grn, 0, 0);
+        CbWireHints hints = cb_early_targets(p, early);
+        __builtin_prefetch(hints.red, 0, 0);
+        __builtin_prefetch(hints.grn, 0, 0);
     }
 }
 

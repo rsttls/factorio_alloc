@@ -206,8 +206,8 @@ int fa_test_cb_write_gate(void) {
 }
 
 int fa_test_cb_early_targets(void) {
-    // Limit the snapshot to just the two wire fields. Moving the item one
-    // byte either way should exclude exactly one target.
+    // One invalid field must redirect both hints, including when a single
+    // byte is missing at either end of the snapshot.
     const FaCbmInfo layouts[] = {
         {.goocb_delta = -0x200, .goocb_red_off = 0xb8, .goocb_grn_off = 0x140},
         {.goocb_delta = -0x210, .goocb_red_off = 0xc8, .goocb_grn_off = 0x150},
@@ -219,17 +219,21 @@ int fa_test_cb_early_targets(void) {
         const uint8_t *p = bytes - layout->goocb_delta;
         const uint8_t *red = bytes + layout->goocb_red_off;
         const uint8_t *grn = bytes + layout->goocb_grn_off;
-        size_t span = (size_t)(grn - red) + sizeof(void *);
-        CbLookahead early = cb_lookahead(layout, (uintptr_t)red, span);
-        if (cb_early_target(p, early.red_delta, &early) != red ||
-            cb_early_target(p, early.grn_delta, &early) != grn) return -1;
-        if (cb_early_target(p - 1, early.red_delta, &early) ||
-            cb_early_target(p - 1, early.grn_delta, &early) != grn - 1) return -2;
-        if (cb_early_target(p + 1, early.red_delta, &early) != red + 1 ||
-            cb_early_target(p + 1, early.grn_delta, &early)) return -3;
-        if (cb_early_target((void *)1, early.red_delta, &early)) return -4;
-        early = cb_lookahead(layout, (uintptr_t)red, sizeof(void *) - 1);
-        if (cb_early_target(p, early.red_delta, &early)) return -5;
+        size_t need = (size_t)(grn - red) + sizeof(void *);
+        for (size_t len = 0; len <= need + 8; len++) {
+            CbLookahead early = cb_lookahead(layout, (uintptr_t)red, len);
+            for (int shift = -1; shift <= 9; shift++) {
+                const uint8_t *item = p + shift;
+                CbWireHints hints = cb_early_targets(item, &early);
+                int fits = red + shift >= red && grn + shift + sizeof(void *) <= red + len;
+                if (hints.red != (fits ? red + shift : item)) return -1;
+                if (hints.grn != (fits ? grn + shift : item)) return -2;
+            }
+        }
+        CbLookahead early = cb_lookahead(layout, (uintptr_t)red, need);
+        const void *low = (const void *)1; // negative adjustment wraps
+        CbWireHints hints = cb_early_targets(low, &early);
+        if (hints.red != low || hints.grn != low) return -3;
     }
     return 0;
 }
