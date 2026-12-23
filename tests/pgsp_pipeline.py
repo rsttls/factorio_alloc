@@ -20,7 +20,11 @@ def fixture(mode, **settings):
     env.update(LD_PRELOAD=os.environ.get("FA_TEST_LIB_PATH", str(ROOT / "build/libfa_test.so")),
                FA_FORCE_INIT="1",
                FA_STATS="1", FA_POOL_GB="-1", **settings)
-    subprocess.run([ROOT / "build/pgsp", "--pipeline", str(mode)], env=env, check=True)
+    proc = subprocess.run([ROOT / "build/pgsp", "--pipeline", str(mode)], env=env,
+                          stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(proc.stderr)
+    proc.check_returncode()
+    return proc.stderr
 
 
 def main():
@@ -32,11 +36,28 @@ def main():
         fixture(0, FA_CB_OPT="0", FA_PGSP_RECORD=str(path), **recording)
         data = path.read_bytes()
         log = Path(str(path) + ".trace").read_bytes()
-        for mode in ("1", "2", "3"):
-            candidate = Path(tmp) / f"cb{mode}.pgsp"
-            fixture(0, FA_CB_OPT=mode, FA_PGSP_RECORD=str(candidate), **recording)
+        # No GOOCB symbol in this fixture. A requested state hint must drop
+        # out, and output-only hints also need CPU support.
+        cases = [  # mode, profile, write mask, effective profile, allowed effective masks
+            (1, 0, 0, 0, (0,)),
+            (2, 0, 0, 0, (0,)),
+            (3, 2, 3, 0, (0,)),
+            (2, 1, 0, 1, (0,)),
+            (2, 2, 3, 2, (0,)),
+            (2, 3, 0, 3, (0,)),
+            (2, 4, 4, 0, (0,)),
+            (2, 0, 1, 0, (0,)),
+            (2, 0, 3, 0, (0, 2)),
+        ]
+        for mode, profile, writes, expected, masks in cases:
+            candidate = Path(tmp) / f"cb{mode}-{profile}-{writes}.pgsp"
+            stats = fixture(0, FA_CB_OPT=str(mode), FA_CB_PROFILE=str(profile),
+                            FA_CB_PREFETCHW=str(writes),
+                            FA_PGSP_RECORD=str(candidate), **recording)
+            if not any(f"cbprof={expected} cbw={mask}(" in stats for mask in masks):
+                raise AssertionError(f"unexpected CB settings for {candidate.name}")
             if candidate.read_bytes() != data or Path(str(candidate) + ".trace").read_bytes() != log:
-                raise AssertionError(f"FA_CB_OPT={mode} changed the profile or control visits")
+                raise AssertionError(f"{candidate.name} changed the profile or control visits")
         fixture(3, FA_PGSP_RECORD=str(path))
         if path.read_bytes() != data:
             raise AssertionError("exiting before a load replaced the existing profile")
