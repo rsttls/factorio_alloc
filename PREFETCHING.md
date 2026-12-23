@@ -5,7 +5,7 @@
 - **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` with optional `ElectricNetworkManager` / `FluidFlowManager` (`FA_SCOUT_MGR`) and dual-scout split pipeline (`FA_SCOUT_THREADS=2`).
 - **`FA_PIN_THREADS`** — automatic tick-thread and prefetcher CPU pinning (`src/fa_thread_pin.c`): pins the active tick thread (`Scenario::updateStep` / `EntityOrderList::update`, seamlessly following Main Menu → `GameUpdate` transitions) to `FA_MAIN_CPU` (or auto-selected highest-ranked primary core on the largest L3 domain), keeps all other game threads off that CPU via a `pthread_create` hook and `/proc/self/task` migration, and places `FA_SCOUT` thread(s) on `FA_SCOUT_CPU` (or the last allowed CPU(s) sharing that L3).
 - **`FA_CB_OPT`** — batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` (kept alongside `FA_SCOUT`).
-- **`FA_TL_OPT`** — universal `TransportLineManager::update` batched 2-ahead AMAC child-prefetch detour (Factorio `2.0` / `2.1+`, eliminating the old synchronous `n3` stall).
+- **`FA_TL_OPT`** — [transport line workers](#transport-line-workers) for Factorio 2.0 and 2.1+, with group batching, rolling lookahead and a zero-prefetch baseline.
 
 Both default to `0` (off) and silently remain inactive (`on=0`) on stripped binaries, non-Factorio processes, or unsupported functions. See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for slot-placement profiles, and [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
 
@@ -188,16 +188,29 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 
 ### Transport line workers
 
-On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the TL detour off. Set `FA_STATS=1` and check the final `[FA]` line for the mode, batch and installation status, for example `tl=1(b=1,on=1)`. The discovery field `det=1` alone only confirms a compatible layout.
+On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the detour off. The experimental modes differ from the [older mode 1 measurements](BENCHMARKS.md#mode-1-before-tl-worker-specialization).
 
-| Variable | Default | Description |
-| :--- | :---: | :--- |
-| `FA_TL_OPT` | `0` | `0` disables the detour. Modes `1` (T0) and `2` (NTA) prefetch bodies two lines ahead and calibrated children one line ahead with T0. Mode `3` prefetches just the next body with T0. |
-| `FA_TL_BATCH` | `1` | Claim 1 to 16 groups per atomic increment. A group can contain multiple transport lines. |
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `FA_TL_OPT` | `0` | `0` leaves the native update in place. `1` uses rolling T0 body hints, `2` uses rolling NTA body hints, `3` uses one-ahead T0 hints, and `4` batches groups without prefetching or calibration. |
+| `FA_TL_BATCH` | `1` | Maximum groups per atomic claim, clamped to 1–16. |
+| `FA_TL_PREFETCHW` | `0` | Set to `1` to replace the first two body hints, including group heads, and active child hints with `PREFETCHW` on CPUs with PRFCHW. Modes 1 and 2 share the same write worker. Unsupported CPUs keep the selected read policy. |
+| `FA_TL_D1` | `2` | Rolling body lookahead in transport lines, 2–4. |
+| `FA_TL_D2` | `D1 / 2` | Child lookahead, at least 1 and less than D1. Invalid settings use half D1 rounded down. |
+| `FA_TL_LINES` | `2` | Rolling body burst, 2–4 cache lines. The optional third and fourth hints use NTA at `+0x80` and `+0xc0` when the sampled body covers those offsets. |
+| `FA_TL_CHILDREN` | `0` | In rolling modes, hint the first cache line of up to 0, 1 or 2 ranked children using T0 or the selected write policy. |
 
-Modes 1 and 2 prefetch the second transport line at group entry, then look two links ahead. On an unchanged list this covers each subsequent body once, including the last. One worker samples a nonempty group. If the sample is too short, a later group can retry. Workers use five cache lines per body until they see a uniform plan with child offsets. They then reuse the plan with two to eight cache lines per body. Child pointer loads require live pages and the hints stay within the pool snapshot. Mode 3 always uses five cache lines and skips calibration.
+**Group claims.** Workers estimate the remaining group count before claiming a batch. Up to 64 remaining groups cap the claim at four. Up to 16 cap it at one. Only the atomic increment assigns ownership. Within a claim, modes 1–3 prefetch the header two groups ahead and the first two cache lines of the next group’s head when that group is nonempty. A claim of one cannot prefetch another group. Empty groups still call `finish` once and leave their iterator and context slots untouched.
 
-The game can change a group during a callback. Every mode saves the successor to the live iterator before the call and takes the next line from that iterator afterward. Lookahead only supplies hints. See the [earlier measurements and comparison plan](BENCHMARKS.md#transport-line-prefetching).
+**Line traversal.** Modes 1 and 2 seed an eight-slot ring and advance one new link per iteration while the list is stable. A speculative pointer load requires alignment, pool bounds and a live 64 KiB page. The game can unlink a later node without moving the immediate successor. At D1 of 3 or 4 the worker therefore checks one or two cached links before using the far cursor. Every mode publishes the successor before the callback and reloads the live iterator afterward. Only that iterator controls dispatch. Mode 3 uses a fixed two-line burst for the next body and skips the ring and child calibration.
+
+**Calibration.** Modes 1 and 2 sample up to 16 nonempty groups when diagnostics, extra body lines or child hints are requested. Same-arena neighbors are excluded. Child hints require a uniform sample, a node offset matching the decoded adjustment and at least one candidate. A worker copies the top offsets in score order. A field crossing onto another page needs a live-page check. One unsigned comparison and a conditional move redirect an out-of-pool target to the transport line. Candidate scores measure pointer frequency and diversity. An offset alone cannot identify a hot CompactDeque buffer.
+
+**Exit diagnostics.** Set `FA_STATS=1`. The final `[FA]` line shows the requested mode, batch cap and installation status, for example `tl=1(b=8,on=1)`. The discovery field `det=1` only confirms a compatible layout. An installed detour also prints one `[FA TL]` line.
+
+- `groups`, `empty_groups` and `lines` are process totals. `avg_len` divides line visits by all groups, including empty ones. `resyncs` counts iterator changes and detected window mismatches.
+- `attempts`, `body_bytes`, `node_off`, `decoded_off`, `n_ch` and `ch` describe calibration and the ranked offsets. Compare the sampled `node_off` with `decoded_off` (the negated node adjustment). Unpublished samples report zero size and child count.
+- `used_ch`, `write`, `d1`, `d2` and `body_lines` describe the final effective hint settings. A zero child distance indicates no child hints. The body width excludes the two-line cross-group head hint.
 
 ### `FA_CB_OPT` (`ControlBehaviorManager` Pipeline)
 | Variable | Default | Description |

@@ -35,7 +35,13 @@ All 16 runs exited successfully. Each first-repetition discovery log showed `tlm
 
 ### Next comparison
 
-Start with `abucnasty` for the largest TL share and `prom` for the highest absolute TL time on both CPUs. Interleave `FA_TL_OPT=0` with [modes 1, 2 and 3](PREFETCHING.md#transport-line-workers) at batches 1 and 4. Include the old mode 1 at batch 1 from `a03eb29` in the same session to separate the effect of this patch from enabling TL. Keep CB, Scout and PGSP off for this first comparison. Compare each candidate to its neighboring controls on the same host and save. Record final `tl=` settings, checksums, UPS, TL time and `entityUpdate`. No post-change timings are available yet.
+The [new workers](PREFETCHING.md#transport-line-workers) have synthetic coverage only. The earlier whole-process counters cannot isolate a particular cache miss, ownership upgrade or child access. Check game checksums on each host and save before interpreting timings, especially for empty groups and live iterator changes.
+
+1. **Establish the baseline.** On both CPUs and all four saves, compare native mode 0 with mode 4 at batch 1 and 8. Mode 4 includes the detour, indirect calls and group scheduling, with zero software prefetches. Capture the final `[FA]` and `[FA TL]` lines. Get calibration data with mode 1, children off and `FA_STATS=1`. Mode 4 intentionally skips calibration.
+2. **Separate group and line effects.** Compare mode 3 at batches 1 and 8 against mode 4 at the same batch. Compare rolling T0, NTA and supported write hints at a fixed batch with two body cache lines and no children. Start with `abucnasty` for the largest TL share and `prom` for the highest absolute TL time. Include `4ecdc3b` mode 1 batch 1 as the previous implementation.
+3. **Choose further tests from diagnostics.** For longer groups, compare body distances 2, 3 and 4, then widths 2, 3 and 4 at fixed distance. Check the effective width. Test one or two child offsets only after inspecting the candidates, initially at D1/D2 of 4/2. Confirm any gain on `clux` and `ammo`.
+
+Interleave native controls around each candidate within each repetition and rotate order. Keep CB, Scout and PGSP off. Use the same stats setting across arms and repeat promising configurations with diagnostics off. Report UPS, ms/tick, `transportLinesUpdate`, `entityUpdate`, cycles, L1 loads and checksum. Normalize against the mean of the neighboring controls on that host and save. No post-change timings are available yet.
 
 ---
 

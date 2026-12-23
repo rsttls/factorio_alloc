@@ -4,10 +4,15 @@ Changes since public release `22b329b`.
 
 ## Transport line prefetching
 
-- `d1c6186` selects one of three workers when the detour is installed. Modes 1 and 2 reuse the published calibration settings across groups. Mode 3 skips child calibration and pool limit reads. Defaults remain `FA_TL_OPT=0` and `FA_TL_BATCH=1`.
-- `7898ae0` removes the repeated body hints for the final transport line in modes 1 and 2. All workers save the next iterator before calling the game and reload it afterward so removals and insertions still take effect.
-- All 44 quick tests and 19 Python tests passed. Targeted detour, decoder and PGSP checks passed under GCC, Clang and UBSan.
-- The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates both commits. Its single configuration gives phase timings only. Performance and game checksums for the new workers are pending.
+The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_TL_OPT=0` and `FA_TL_BATCH=1` by default. Write hints and child hints are separate opt-ins. The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates these changes. The [next comparison](BENCHMARKS.md#next-comparison) starts with native and batch-only controls.
+
+- `d1c6186` and `7898ae0` specialized the workers, bypassed calibration in mode 3 and removed duplicate tail hints.
+- `a496660` added mode 4 for batching without hints, plus a single `[FA TL]` exit summary under `FA_STATS=1`.
+- `241e65a` tapered group claims, restricted cross-group hints to owned groups, skipped context and iterator writes for empty groups and shared the CPU-gated write hint with CB.
+- `49572cd` bounded calibration retries at 16, excluded same-arena neighbors and ranked child fields by score. PGSP and Scout retain their original ordering.
+- `18a2828` added rolling lookahead in modes 1 and 2, staged up to two child hints and replaced the variable body loop with fixed bursts. A callback can change a later link without moving the live iterator, so deeper windows validate saved links before reuse.
+
+All 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. Factorio checksums and timing results for the new workers are pending.
 
 ## Control behavior prefetching (2026-12-23)
 
