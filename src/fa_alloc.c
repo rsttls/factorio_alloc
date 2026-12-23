@@ -534,6 +534,12 @@ static void on_load(void) {
     if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
         fa_factorio_discover();
     }
+    // Resolve the write experiment once, after discovery and before workers.
+    if (cfg_target_proc && cfg_cb_opt == 2 && cfg_cb_profile == CB_FULL_NTA) {
+        int requested = env_flag("FA_CB_PREFETCHW", 0);
+        if (requested)
+            cfg_cb_prefetchw = cb_write_mask(requested, cb_has_prefetchw(), fa_cbm.goocb_state_off);
+    }
     // When installed, worker zero in the replacement owns CBM recording.
     // Otherwise install_pgsp_hooks can still wrap the original update.
     install_cbm_detour();
@@ -609,7 +615,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbprof=%d tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbprof=%d cbw=%d(state=0x%x) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -625,6 +631,7 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count, cfg_sym_cat, cfg_surf_shard, cfg_tier,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active, cfg_cb_profile,
+        cfg_cb_prefetchw, fa_cbm.goocb_state_off,
         cfg_tl_opt, cfg_tl_batch, tl_detour_active,
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_scout_threads,
         cfg_pin_threads, fa_pin_is_enabled(), fa_pin_main_cpu(),

@@ -4,6 +4,25 @@
 // Works across Factorio 2.0.x, 2.1.x, and future versions with matching shape.
 // ============================================================================
 
+#include <cpuid.h>
+
+static int cb_has_prefetchw(void) {
+    unsigned a, b, c, d;
+    return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
+}
+
+static int cb_write_mask(int requested, int supported, uint32_t state_off) {
+    if (!supported || requested < 0 || requested > (CB_WRITE_STATE | CB_WRITE_OUTPUT))
+        return 0;
+    return state_off ? requested : requested & CB_WRITE_OUTPUT;
+}
+
+static inline void cb_prefetch_write(const void *p) {
+    // The portable build can lower __builtin_prefetch(p, 1, 3) to a read.
+    // Only the CPUID-gated paths may issue this instruction.
+    __asm__ volatile ("prefetchw (%0)" : : "r"(p));
+}
+
 typedef void (*cb_update_fn)(void *, uint64_t, void *);
 typedef void (*cb_finish_fn)(void *, size_t);
 
@@ -131,7 +150,8 @@ void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
         if (profile == CB_COMPACT_NTA || profile == CB_COMPACT_T1) return;
         cb_prefetch_body(b + 0x100, profile);
         cb_prefetch_body(b + 0x180, profile);
-        cb_prefetch_body(b + 0x1c0, profile);
+        if (profile == CB_FULL_NTA_WRITE) cb_prefetch_write(b + layout->goocb_state_off);
+        else cb_prefetch_body(b + 0x1c0, profile);
     } else if (last->delta < 0) {
         if (last->delta < -0x80) cb_prefetch_body(b + 0x80, profile);
         if (last->delta < -0x100) cb_prefetch_body(b + 0x100, profile);
@@ -221,7 +241,9 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
-    const CbProfile profile = mode == 2 ? cfg_cb_profile : CB_FULL_T0;
+    const int writes = cfg_cb_prefetchw;
+    const CbProfile profile = mode != 2 ? CB_FULL_T0 :
+                              (writes & CB_WRITE_STATE) ? CB_FULL_NTA_WRITE : cfg_cb_profile;
     const size_t d1 = (size_t)cfg_cb_d1;
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
@@ -241,10 +263,14 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
         if (mode == 3 || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
+            if (writes & CB_WRITE_OUTPUT) cb_prefetch_write(mt_out);
             // Pass constants even across opaque update calls in the steady loop.
             switch (profile) {
             case CB_FULL_NTA:
                 cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_NTA);
+                break;
+            case CB_FULL_NTA_WRITE:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_NTA_WRITE);
                 break;
             case CB_COMPACT_NTA:
                 cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_COMPACT_NTA);
