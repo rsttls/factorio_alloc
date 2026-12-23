@@ -2,6 +2,10 @@
 
 Changes since public release `22b329b`.
 
+## Experimental control behavior prefetching
+
+- Mode 2 now supports [compact bursts, T1 body hints and CPU-gated write hints](PREFETCHING.md#experimental-cb-profiles). The default hints and distances are unchanged. `FA_STATS=1` reports the selected profile and effective write mask. Patch 2 performance and in-game checksums remain unverified.
+
 ## Recording and control behavior fixes
 
 - Removed Auto-PGSP. Set `FA_PGSP_RECORD` or `FA_PGSP_REPLAY` explicitly. Neither option selects a save or creates a profile directory.
