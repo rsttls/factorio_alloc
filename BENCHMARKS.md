@@ -69,7 +69,7 @@ State-only writes improved UPS in both repetitions on Intel `abucnasty`, `ammo` 
 
 ### Patch 3 validation status
 
-The cleanup at `76bd1b0` removed the compact, T1 and output variants. Mode 2 now selects the state-write worker at installation when the CPU and decoded layout allow it. Patch 3 added range-checked Stage 0 wire hints in `8e3dd3c` and simplified the bounds check in `096d5ee`.
+The cleanup at `76bd1b0` removed the compact, T1 and output variants. Mode 2 now selects the state-write worker at installation when the CPU and decoded layout allow it. Patch 3 added range-checked Stage 0 wire hints in `8e3dd3c` and simplified the bounds check in `096d5ee`. At `53f8880`, one comparison now checks the entire wire pair. Stage 1 retains its wire hints to cover behavior type changes. The planned comparison tracks cycles and L1 data loads to help assess the cost of repeating those hints.
 
 **Patch 3 timing and Factorio checksums are pending.** The [comparison plan](run_this.md#comparison-plan-for-separate-authorization) restores the old full NTA control with `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. It isolates each hint at those settings and tests both together at `16/10/4`, `16/10/6` and `20/12/6` with batches of 64 and 128.
 

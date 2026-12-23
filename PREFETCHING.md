@@ -124,15 +124,15 @@ On Factorio `1.1` (which has no `ControlBehaviorManager::update`), `FA_CB_OPT` a
 
 ### Mode 2 prefetch hints
 
-**Early wire hints** are enabled by default in mode 2. Stage 0 always prefetches the behavior itself with `prefetcht0`. When the last behavior classified in Stage 1 was a `GenericOnOffControlBehavior`, Stage 0 predicts the same layout for the item at `D1`. It issues `prefetchnta` for each predicted red or green pointer field that fits inside the worker's pool snapshot. A prediction never authorizes a load or dispatch. Stage 1 checks the item's actual vtable and Stage 2 reads the network pointers only for confirmed matches.
+**Early wire hints** are enabled by default in mode 2. Stage 0 always prefetches the behavior itself with `prefetcht0`. When the last behavior classified in Stage 1 was a `GenericOnOffControlBehavior`, Stage 0 predicts the same layout for the item at `D1`. One unsigned comparison checks the span from the red field through the last byte of the green pointer. If both fit in the worker's pool snapshot, Stage 0 issues two `prefetchnta` hints at those fields. Otherwise two conditional moves redirect both hints to the behavior itself. A prediction never authorizes a load or dispatch. Stage 1 checks the item's actual vtable and Stage 2 reads the network pointers only for confirmed matches.
 
-Set `FA_CB_EARLY=0` to disable these extra hints. The installer skips them when wire discovery fails, `D1 <= D2` or `FA_CB_BATCH <= D1`. At the default distances the speculative hints lead Stage 1 by six items. The first batch starts without a prediction and later batches reuse the most recent classification.
+Set `FA_CB_EARLY=0` to disable these extra hints. The installer skips them when wire discovery fails, `D1 <= D2` or `FA_CB_BATCH <= D1`. At the default distances the speculative hints lead Stage 1 by six items. Stage 1 keeps its own wire hints so a change of behavior type cannot leave the first matching item uncovered. The first batch starts without a prediction and later batches reuse the most recent classification.
 
 **State write hints** are independent of early wire hints. For `GenericOnOffControlBehavior`, Stage 1 targets the base, red and green wire fields, `+0x100`, `+0x180` and `+0x1c0`. Mode 2 defaults to replacing the final read hint with `prefetchw` at the decoded state byte. Set `FA_CB_PREFETCHW=0` to keep all six read targets.
 
 The installer requires CPU support for PRFCHW and a decoded state offset in `0x1c0..0x1ff` at least 64 bytes after each wire field. Otherwise it keeps the read at `+0x1c0`. The two offsets can occupy different physical cache lines on an unaligned base. The write worker always targets the actual state byte. Neither worker tests the write setting inside the loop.
 
-With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbw=1(state=0x1d8)` indicates an installed write worker and its decoded offset. A disabled or unavailable write hint reports `cbw=0`. The `cbearly` field indicates whether the installed worker supports early wire hints. Individual hints still depend on the previous classification and each field’s address.
+With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbw=1(state=0x1d8)` indicates an installed write worker and its decoded offset. A disabled or unavailable write hint reports `cbw=0`. The `cbearly` field indicates whether the installed worker supports early wire hints. The predicted targets depend on the previous classification and the bounds of the pair.
 
 ---
 

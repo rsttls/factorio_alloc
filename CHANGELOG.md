@@ -8,9 +8,9 @@ Changes since public release `22b329b`.
 
 - **Patch 1 and hotfix** (`5efb519`, `3f17bd9`). The pipeline uses decoded red and green wire offsets, handles disconnected wires and reuses the last vtable lookup. A fixed 128-slot dispatch ring wraps within 32 slots for `D2 < 32`. Separate T0 and NTA loops remove per-item hint selection.
 - **Patch 2 and cleanup** (`cafc044`, `76bd1b0`). The [interleaved comparison](BENCHMARKS.md#patch-2-interleaved-comparison) found lower average UPS with compact and T1 variants on both CPUs. We removed `FA_CB_PROFILE` and the worker output hint. `FA_CB_PREFETCHW` now accepts `1` for state writes and `0` to disable them. The old masks `2` and `3` disable writes. Installation checks CPU support and the decoded layout once. Eligible workers replace the final `+0x1c0` read hint with `prefetchw` at the state byte, with no mask lookup or extra branch in the loop.
-- **Patch 3** (`8e3dd3c`, `096d5ee`). When the last confirmed behavior was a `GenericOnOffControlBehavior`, Stage 0 predicts the wire field addresses of the item at `D1`. Each hint must fit within the worker's pool snapshot. Only the subsequent vtable check permits network pointer loads. `FA_CB_EARLY=0` disables the prediction independently of state writes.
+- **Patch 3** (`8e3dd3c`, `096d5ee`). When the last confirmed behavior was a `GenericOnOffControlBehavior`, Stage 0 predicts the wire field addresses of the item at `D1`. As of `53f8880`, one range comparison covers both pointer fields. If either falls outside the worker's pool snapshot, two conditional moves redirect both hints to the behavior itself. Only the subsequent vtable check permits network pointer loads. `FA_CB_EARLY=0` disables the prediction independently of state writes.
 
-At `096d5ee`, all 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. [Patch 3 timing and in-game checksums](BENCHMARKS.md#patch-3-validation-status) remain pending.
+At `53f8880`, all 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. [Patch 3 timing and in-game checksums](BENCHMARKS.md#patch-3-validation-status) remain pending.
 
 ## Manual recording and test fixes
 

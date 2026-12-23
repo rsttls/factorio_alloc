@@ -6,7 +6,7 @@ Run from the repository root on Linux x86-64. **Do not run benchmarks.** Report 
 
 ```bash
 set -e
-gcc -Werror=vla -fsyntax-only factorio_alloc.c
+gcc -Wall -Wextra -Werror -Wvla -fsyntax-only factorio_alloc.c
 make -j2 all portable
 # This Fedora workspace has local test dependencies. Elsewhere use the system toolchain.
 deps="$PWD/tests/build/test-deps/usr"
@@ -28,8 +28,8 @@ done
 
 The [test build](tests/README.md#builds) needs static libstdc++ and GCC's UBSan runtime. Check `tests/build/logs/` for quick-suite failures.
 
-- Inspect `fa_cbm_update_full_nta_early_write` and `fa_cbm_update_full_nta` with `objdump -d --disassemble=<name> <library>` on native and portable builds. Expect fixed frames and no runtime hint selection. The early worker checks the predicted wire addresses. The write worker replaces the final `+0x1c0` read with `prefetchw`.
-- `detours_cb_tl` covers CPU and layout fallbacks, predicted wire bounds, ring wraparound, mixed classes and exactly-once visits across both batch sizes and all three windows. `pgsp_pipeline.py` compares traces and profiles across CB modes after a menu map.
+- Inspect `fa_cbm_update_full_nta_early_write` and `fa_cbm_update_full_nta_early` with `objdump -d --disassemble=<name> <library>` on native and portable builds. Expect fixed frames and no runtime hint selection. At each Stage 0 site, including warm-up, expect one `cmp` and two `cmovae` instructions for the wire pair. The previous-type guard still branches. The write worker replaces the final `+0x1c0` read with `prefetchw`.
+- `detours_cb_tl` covers CPU and layout gating, paired fallback when either predicted field falls outside the pool, ring wraparound, mixed classes and exactly-once visits across both batch sizes and all three windows. `pgsp_pipeline.py` compares traces and profiles across CB modes after a menu map.
 
 ## Comparison plan for separate authorization
 
@@ -46,7 +46,9 @@ The [test build](tests/README.md#builds) needs static libstdc++ and GCC's UBSan 
 
 Capture `[FA DISCOVER]` and the final `[FA]` line for each run. Verify the batch, distances, `on=1`, [effective hints](PREFETCHING.md#mode-2-prefetch-hints) `cbearly` and `cbw`, and the decoded state offset. Label fallbacks separately. Stop on any checksum mismatch.
 
-Report each repetition's UPS, ms/tick, `controlBehaviorUpdate`, `entityUpdate` and checksum. Calculate deltas against the mean of the two neighboring B runs. At 64 and 16/10/4 compare both hints to state alone to isolate Stage 0. Compare batches at fixed distances. If a different batch or window wins, repeat it with early hints disabled to isolate their contribution. Save a new results file and leave previous reports intact.
+Report each repetition's UPS, ms/tick, `controlBehaviorUpdate`, `entityUpdate` and checksum. Calculate deltas against the mean of the two neighboring B runs. Compare batches at fixed distances. If a different batch or window wins, repeat it with early hints disabled to isolate their contribution. Save a new results file and leave previous reports intact.
+
+Capture `cycles` and `L1-dcache-loads` (`Cycles` and `L1Loads`) with `perf stat` for each repetition, including B. At batch 64 and `16/10/4`, compare early wires alone with B and both hints with state writes alone. Stage 1 still prefetches the fields six items after Stage 0 to cover type changes. If early hints leave UPS flat or slower, flag the repeated wire hints for follow-up. These counters alone cannot identify duplicate prefetches.
 
 ## Interactive checks with Factorio available
 
