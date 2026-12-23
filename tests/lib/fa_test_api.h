@@ -139,7 +139,7 @@ FA_TEST_HOOK int    fa_test_bm_retire_safety(void);
 FA_TEST_HOOK int    fa_test_page_live_bm_and_prefetch(void);
 FA_TEST_HOOK int    fa_test_cb_vt_collision_stress(void);
 FA_TEST_HOOK int    fa_test_cb_lookup_null_vt(void);
-FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
+FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int profile, int batch, int d1, int d2, int d3,
                                           int n_items, int n_workers,
                                           int *out_visits, int *out_finishes, int *out_errors);
 FA_TEST_HOOK int    fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,

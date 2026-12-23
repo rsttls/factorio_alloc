@@ -184,7 +184,7 @@ static void *cb_run_worker(void *arg) {
     return NULL;
 }
 
-int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
+int fa_test_cb_detour_run(int mode, int profile, int batch, int d1, int d2, int d3,
                           int n_items, int n_workers,
                           int *out_visits, int *out_finishes, int *out_errors) {
     ensure_init();
@@ -277,7 +277,7 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
     cbm.atomic_idx = 0;
 
     FaCbmInfo saved_cbm = fa_cbm;
-    int s_opt = cfg_cb_opt, s_batch = cfg_cb_batch;
+    int s_opt = cfg_cb_opt, s_profile = cfg_cb_profile, s_batch = cfg_cb_batch;
     int s_d1 = cfg_cb_d1, s_d2 = cfg_cb_d2, s_d3 = cfg_cb_d3;
 
     memset(&fa_cbm, 0, sizeof(fa_cbm));
@@ -295,6 +295,7 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
     fa_cbm.goocb_valid   = 1;
     fa_cbm.valid         = 1;
 
+    cfg_cb_profile = profile;
     cfg_cb_opt   = mode;
     cfg_cb_batch = batch;
     cfg_cb_d1    = d1;
@@ -334,6 +335,7 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
     if (out_errors)   *out_errors   = g_cb_errs;
 
     fa_cbm       = saved_cbm;
+    cfg_cb_profile = s_profile;
     cfg_cb_opt   = s_opt;
     cfg_cb_batch = s_batch;
     cfg_cb_d1    = s_d1;

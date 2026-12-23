@@ -20,7 +20,8 @@ _Static_assert(sizeof(CbVtEntry) == 32, "two complete entries per cache line");
 #define CB_VT_CACHE_SIZE 128U
 static __thread CbVtEntry cb_vt_cache[CB_VT_CACHE_SIZE] __attribute__((aligned(64)));
 
-static inline int32_t cb_decode_thunk(const uint8_t *fn, uintptr_t *out_target) {
+// Share the cold thunk decoder across all specialized stage-1 loops.
+static __attribute__((noinline)) int32_t cb_decode_thunk(const uint8_t *fn, uintptr_t *out_target) {
     if (out_target) *out_target = 0;
     if (!fn) return 0;
     int32_t delta = 0;
@@ -105,34 +106,37 @@ typedef struct {
     cb_update_fn fn;
 } CbPending;
 
-static inline void cb_prefetch_body(const void *p, int nta) {
-    if (nta) __builtin_prefetch(p, 0, 0);
-    else     __builtin_prefetch(p, 0, 3);
+static inline __attribute__((always_inline))
+void cb_prefetch_body(const void *p, CbProfile profile) {
+    if (profile == CB_FULL_T0) __builtin_prefetch(p, 0, 3);
+    else if (profile == CB_FULL_T1 || profile == CB_COMPACT_T1) __builtin_prefetch(p, 0, 2);
+    else __builtin_prefetch(p, 0, 0);
 }
 
 static inline __attribute__((always_inline))
 void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
-               CbVtEntry *last, const FaCbmInfo *layout, int nta) {
+               CbVtEntry *last, const FaCbmInfo *layout, CbProfile profile) {
     uintptr_t vt = *(const uintptr_t *)p;
     if (__builtin_expect(vt != last->vt, 0)) *last = cb_lookup_vt(vt, layout);
     uint8_t *b = p + last->delta;
     ring[slot] = (CbPending){ b, last->real_fn };
     flags[slot] = (uint8_t)last->is_goocb;
 
-    cb_prefetch_body(b, nta);
+    cb_prefetch_body(b, profile);
     if (last->is_goocb) {
         const uint8_t *red = b + layout->goocb_red_off;
         const uint8_t *grn = b + layout->goocb_grn_off;
-        cb_prefetch_body(red, nta);
-        if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, nta);
-        cb_prefetch_body(b + 0x100, nta);
-        cb_prefetch_body(b + 0x180, nta);
-        cb_prefetch_body(b + 0x1c0, nta);
+        cb_prefetch_body(red, profile);
+        if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, profile);
+        if (profile == CB_COMPACT_NTA || profile == CB_COMPACT_T1) return;
+        cb_prefetch_body(b + 0x100, profile);
+        cb_prefetch_body(b + 0x180, profile);
+        cb_prefetch_body(b + 0x1c0, profile);
     } else if (last->delta < 0) {
-        if (last->delta < -0x80) cb_prefetch_body(b + 0x80, nta);
-        if (last->delta < -0x100) cb_prefetch_body(b + 0x100, nta);
+        if (last->delta < -0x80) cb_prefetch_body(b + 0x80, profile);
+        if (last->delta < -0x100) cb_prefetch_body(b + 0x100, profile);
     } else {
-        cb_prefetch_body(b + 0x40, nta);
+        cb_prefetch_body(b + 0x40, profile);
     }
 }
 
@@ -158,12 +162,12 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
     else cb_dispatch(items[k], vt_idx, tick, out);
 }
 
-// Specialize all three phases for one body prefetch hint per batch.
+// Specialize all three phases for one body profile per batch.
 // Keep the last vtable across batches, but only pending work needs ring slots.
 static inline __attribute__((always_inline))
 void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
                        CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
-                       void *mt_out, int is_nta) {
+                       void *mt_out, CbProfile profile) {
     // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
     // than d2 slots, including for custom distances up to batch-1 (127).
     const size_t mask = d2 < 32 ? 31 : 127;
@@ -175,25 +179,25 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
     }
     for (size_t j = 0; j < d2 - d3; j++) {
         __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
-        cb_stage1(items[j], j & mask, ring, flags, last, layout, is_nta);
+        cb_stage1(items[j], j & mask, ring, flags, last, layout, profile);
     }
     for (size_t j = 0; j < d3; j++) {
         __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
         size_t idx = j + (d2 - d3);
-        cb_stage1(items[idx], idx & mask, ring, flags, last, layout, is_nta);
+        cb_stage1(items[idx], idx & mask, ring, flags, last, layout, profile);
         cb_stage2(j & mask, ring, flags, layout);
     }
 
     size_t steady_end = len - d1;
     for (size_t k = 0; k < steady_end; k++) {
         __builtin_prefetch(items[k + d1], 0, 3);
-        cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, is_nta);
+        cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile);
         cb_stage2((k + d3) & mask, ring, flags, layout);
         cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
     }
     for (size_t k = steady_end; k < len; k++) {
         if (k + d2 < len)
-            cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, is_nta);
+            cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile);
         if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, layout);
         cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
     }
@@ -217,6 +221,7 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
+    const CbProfile profile = mode == 2 ? cfg_cb_profile : CB_FULL_T0;
     const size_t d1 = (size_t)cfg_cb_d1;
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
@@ -235,10 +240,25 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
 
         if (mode == 3 || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
-        } else if (mode == 2) {
-            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, 1);
         } else {
-            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, 0);
+            // Pass constants even across opaque update calls in the steady loop.
+            switch (profile) {
+            case CB_FULL_NTA:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_NTA);
+                break;
+            case CB_COMPACT_NTA:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_COMPACT_NTA);
+                break;
+            case CB_COMPACT_T1:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_COMPACT_T1);
+                break;
+            case CB_FULL_T1:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_T1);
+                break;
+            case CB_FULL_T0:
+                cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, CB_FULL_T0);
+                break;
+            }
         }
         finish_fn(mt_out, start);
     }
