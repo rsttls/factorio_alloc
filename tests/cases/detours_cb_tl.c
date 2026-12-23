@@ -107,6 +107,7 @@ static void test_cb_detour_runtime(void) {
 
 static void test_tl_detour_runtime(void) {
     int visits = 0, finishes = 0, cal_state = 0, errs = 0;
+    CHECK(fa_test_tl_cursor() == 0, "TL rolling cursor after immediate and deeper mutations");
     const int n_groups = 83;
     const int exp_visits = n_groups * 12;
 

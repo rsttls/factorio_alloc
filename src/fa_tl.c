@@ -48,6 +48,13 @@ static __attribute__((noinline)) void tl_merge_stats(const TlStats *s) {
     __atomic_fetch_add(&tl_totals.resyncs, s->resyncs, __ATOMIC_RELAXED);
 }
 
+static inline unsigned tl_body_lines(const FaListPlan *plan, unsigned requested, intptr_t delta) {
+    if (!plan->uniform || plan->node_off != (uintptr_t)-delta) return 2;
+    if (requested >= 4 && plan->body_bytes > 192) return 4;
+    if (requested >= 3 && plan->body_bytes > 128) return 3;
+    return 2;
+}
+
 static void tl_format_stats(char *buf, size_t cap) {
     unsigned long long groups = __atomic_load_n(&tl_totals.groups, __ATOMIC_RELAXED);
     unsigned long long empty = __atomic_load_n(&tl_totals.empty_groups, __ATOMIC_RELAXED);
@@ -58,6 +65,9 @@ static void tl_format_stats(char *buf, size_t cap) {
     unsigned n = stable ? tl_plan.n_children : 0;
     unsigned used = state == TL_READY ? n : 0;
     if (used > (unsigned)cfg_tl_children) used = (unsigned)cfg_tl_children;
+    unsigned lines_hinted = cfg_tl_opt == 4 ? 0 : 2;
+    if (cfg_tl_opt <= 2 && stable)
+        lines_hinted = tl_body_lines(&tl_plan, cfg_tl_lines, fa_tlm.node_delta);
     char offsets[FA_MAX_CHILDREN * 8 + 1] = {0};
     size_t pos = 0;
     for (unsigned i = 0; i < n; ++i)
@@ -65,11 +75,12 @@ static void tl_format_stats(char *buf, size_t cap) {
                                 i ? "," : "", tl_plan.ch[i].off);
     snprintf(buf, cap, "[FA TL] groups=%llu empty_groups=%llu lines=%llu avg_len=%.3f "
              "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu write=%d "
-             "attempts=%u used_ch=%u\n",
+             "attempts=%u used_ch=%u d1=%d d2=%d body_lines=%u\n",
              groups, empty, lines, groups ? (double)lines / groups : 0.0,
              stable ? tl_plan.body_bytes : 0, stable ? tl_plan.node_off : 0,
              0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs, tl_write_active,
-             __atomic_load_n(&tl_attempts, __ATOMIC_RELAXED), used);
+             __atomic_load_n(&tl_attempts, __ATOMIC_RELAXED), used,
+             cfg_tl_opt <= 2 ? cfg_tl_d1 : cfg_tl_opt == 3, used ? cfg_tl_d2 : 0, lines_hinted);
 }
 
 static void tl_print_stats(void) {
@@ -121,19 +132,11 @@ void tl_prefetch_pair(const uint8_t *base, TlHint hint) {
 }
 
 static inline __attribute__((always_inline))
-void tl_prefetch_lines(const uint8_t *base, uint32_t lines, TlHint hint) {
-    if (hint == TL_WRITE) {
-        tl_prefetch_pair(base, hint);
-        return;
-    }
-    // Keep the calibrated bounds visible to the compiler when it unrolls the loop.
-    if (lines < 2U) lines = 2U;
-    if (lines > 8U) lines = 8U;
-    for (uint32_t i = 0; i < lines; i++) {
-        const uint8_t *line = base + ((size_t)i << 6);
-        if (hint == TL_NTA) __builtin_prefetch(line, 0, 0);
-        else __builtin_prefetch(line, 0, 3);
-    }
+void tl_prefetch_body(const void *node, intptr_t delta, TlHint hint, unsigned lines) {
+    const uint8_t *base = (const uint8_t *)node + delta;
+    tl_prefetch_pair(base, hint);
+    if (lines >= 3) __builtin_prefetch(base + 128, 0, 0);
+    if (lines >= 4) __builtin_prefetch(base + 192, 0, 0);
 }
 
 // The pool snapshot ends at a page boundary. An aligned pointer-sized
@@ -157,15 +160,122 @@ static inline uintptr_t tl_child_target(uintptr_t child, uintptr_t obj,
 }
 
 static inline __attribute__((always_inline))
-void tl_prefetch_child(uintptr_t obj, uint32_t field, uintptr_t pbase, size_t hw_bytes, TlHint hint) {
+void tl_prefetch_child(uintptr_t node, uintptr_t obj, uint32_t field,
+                       uintptr_t pbase, size_t hw_bytes, TlHint hint) {
     uintptr_t addr = obj + field;
-    // The sample describes a majority layout. Check the actual source word
-    // before loading, even when the object itself is known to be live.
-    if (!tl_word_live(addr, pbase, hw_bytes)) return;
-    uintptr_t child = *(const uintptr_t *)addr;
+    // An aligned field on the owned node's page needs no bitmap load.
+    // The sampled layout alone cannot authorize a load from another page.
+    if ((addr - pbase) >= hw_bytes || (addr & (sizeof(void *) - 1U))) return;
+    if (__builtin_expect((addr ^ node) >= PAGE_SIZE, 0) && !tl_word_live(addr, pbase, hw_bytes)) return;
+    uintptr_t child;
+    memcpy(&child, (const void *)addr, sizeof(child));
     const void *target = (const void *)tl_child_target(child, obj, pbase, hw_bytes);
     if (hint == TL_WRITE) fa_prefetch_write(target);
     else __builtin_prefetch(target, 0, 3);
+}
+
+typedef struct {
+    uintptr_t pool;
+    size_t bytes;
+    intptr_t delta;
+    fa_tl_upd_fn update;
+    uint64_t tick;
+    unsigned d1, d2;
+    TlChildren children;
+} TlWalk;
+
+// An update can unlink a *later* node without changing the live iterator.
+// Compare cached links in list order before dereferencing a saved successor.
+// For D1=2 only the actual next pointer is needed. The extra checks at 3/4
+// use addresses already in the ring, without chasing another dependent chain.
+static inline int tl_window_matches(void *const *ring, size_t k, unsigned d,
+                                    void *next, const void *sent) {
+    if (ring[(k + 1) & 7] != next) return 0;
+    if (d == 2) return 1;
+    void *second = ring[(k + 2) & 7];
+    if (*(void *const *)next != second) return 0;
+    return d == 3 || second == sent || *(void *const *)second == ring[(k + 3) & 7];
+}
+
+static inline __attribute__((always_inline))
+void tl_roll(const TlWalk *walk, void *cur, void *sent, void **iter, TlStats *counts,
+             TlHint hint, unsigned lines) {
+    const TlWalk w = *walk;
+    const unsigned d = w.d1;
+    void *ring[8];
+    size_t k = 0, resyncs = 0;
+    int seed = 1;
+    while (cur != sent) {
+        void *next = *(void *const *)cur;
+        *iter = next;
+        if (next != sent) {
+            if (!seed && __builtin_expect(!tl_window_matches(ring, k, d, next, sent), 0)) {
+                ++resyncs;
+                seed = 1;
+            }
+            if (__builtin_expect(seed, 0)) {
+                // Populate through D1-1. Sentinel padding drains short groups.
+                void *p = next;
+                for (unsigned j = 1; j < d; ++j) {
+                    ring[(k + j) & 7] = p;
+                    if (p == sent) continue;
+                    tl_prefetch_body(p, w.delta, hint, lines);
+                    if (j + 1 < d)
+                        p = tl_word_live((uintptr_t)p, w.pool, w.bytes) ? *(void *const *)p : sent;
+                }
+            }
+
+            // Advance just the far end of the window. Never dispatch from it.
+            void *pf = ring[(k + d - 1) & 7];
+            if (pf != sent && tl_word_live((uintptr_t)pf, w.pool, w.bytes)) {
+                pf = *(void *const *)pf;
+                if (pf != sent) tl_prefetch_body(pf, w.delta, hint, lines);
+            } else {
+                pf = sent;
+            }
+            ring[(k + d) & 7] = pf;
+
+            if (w.children.first) {
+                void *node = ring[(k + w.d2) & 7];
+                if (node != sent) {
+                    uintptr_t obj = (uintptr_t)node + w.delta;
+                    tl_prefetch_child((uintptr_t)node, obj, w.children.first, w.pool, w.bytes, hint);
+                    if (w.children.second)
+                        tl_prefetch_child((uintptr_t)node, obj, w.children.second, w.pool, w.bytes, hint);
+                }
+            }
+        }
+        w.update((uint8_t *)cur + w.delta, w.tick, 0U);
+        cur = *iter;
+        seed = cur != next;
+        resyncs += seed;
+        ++k;
+    }
+    counts->lines += k;
+    counts->resyncs += resyncs;
+}
+
+// Keep the optional wider bursts out of the default two-line worker.
+#define TL_WIDE(name, hint, lines) \
+    static __attribute__((noinline)) void tl_ ## name ## _ ## lines( \
+        const TlWalk *w, void *cur, void *sent, void **iter, TlStats *counts) { \
+        tl_roll(w, cur, sent, iter, counts, hint, lines); \
+    }
+TL_WIDE(t0, TL_T0, 3)
+TL_WIDE(t0, TL_T0, 4)
+TL_WIDE(nta, TL_NTA, 3)
+TL_WIDE(nta, TL_NTA, 4)
+TL_WIDE(write, TL_WRITE, 3)
+TL_WIDE(write, TL_WRITE, 4)
+#undef TL_WIDE
+
+typedef void (*tl_wide_fn)(const TlWalk *, void *, void *, void **, TlStats *);
+
+static inline tl_wide_fn tl_select_wide(TlHint hint, unsigned lines) {
+    if (lines == 2) return NULL;
+    if (hint == TL_WRITE) return lines == 3 ? tl_write_3 : tl_write_4;
+    if (hint == TL_NTA) return lines == 3 ? tl_nta_3 : tl_nta_4;
+    return lines == 3 ? tl_t0_3 : tl_t0_4;
 }
 
 static inline __attribute__((always_inline))
@@ -200,16 +310,17 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
     const size_t batch = (size_t)cfg_tl_batch;
 
     int plan_ready = 0;
-    TlChildren children = {0};
+    TlWalk walk = { .delta = ndelta, .tick = map_tick, .update = tl_upd,
+                    .d1 = (unsigned)cfg_tl_d1, .d2 = (unsigned)cfg_tl_d2 };
     const unsigned child_count = (unsigned)cfg_tl_children;
-    uint32_t body_lines = 5U;
-    uintptr_t pbase = 0;
-    size_t hw_bytes = 0;
+    const unsigned requested = (unsigned)cfg_tl_lines;
+    tl_wide_fn wide = NULL;
     if (mode <= 2) {
-        pbase = (uintptr_t)pool_base;
-        hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
+        walk.pool = (uintptr_t)pool_base;
+        walk.bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
         size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
-        if (hw_bytes > psz) hw_bytes = psz;
+        if (walk.bytes > psz) walk.bytes = psz;
+        plan_ready = !stats && !child_count && requested == 2;
     }
 
     for (;;) {
@@ -253,49 +364,28 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
             *iter_ptr = cur;
 
             if (mode <= 2) {
-                // A published plan is immutable. Reuse its settings across all batches.
                 if (!plan_ready) {
                     int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
-                    if (state == TL_PENDING) state = tl_try_calibrate(cur, sent, pbase, hw_bytes);
+                    if (state == TL_PENDING) state = tl_try_calibrate(cur, sent, walk.pool, walk.bytes);
                     plan_ready = state == TL_READY || state == TL_EXHAUSTED;
-                    if (state == TL_READY) {
-                        children = tl_children(&tl_plan, child_count);
-                        body_lines = (tl_plan.body_bytes + 63U) >> 6;
-                    }
+                    if (state == TL_READY) walk.children = tl_children(&tl_plan, child_count);
+                    if (plan_ready)
+                        wide = tl_select_wide(hint, tl_body_lines(&tl_plan, requested, ndelta));
                 }
-
-                // Seed the second line. The two-ahead step covers the rest,
-                // including the tail, without repeating its body at the sentinel.
-                void *second = *(void *const *)cur;
-                if (second != sent)
-                    tl_prefetch_lines((const uint8_t *)second + ndelta, body_lines, hint);
-            }
-
-            while (cur != sent) {
-                void *n1 = *(void *const *)cur;
-                *iter_ptr = n1;
-                if (mode != 4 && n1 != sent) {
-                    if (mode == 3) {
-                        tl_prefetch_pair((const uint8_t *)n1 + ndelta, hint);
-                    } else {
-                        void *n2 = *(void *const *)n1;
-                        if (n2 != sent)
-                            tl_prefetch_lines((const uint8_t *)n2 + ndelta, body_lines, hint);
-                        if (children.first) {
-                            uintptr_t obj = (uintptr_t)n1 + ndelta;
-                            tl_prefetch_child(obj, children.first, pbase, hw_bytes, hint);
-                            if (children.second)
-                                tl_prefetch_child(obj, children.second, pbase, hw_bytes, hint);
-                        }
+                if (wide) wide(&walk, cur, sent, iter_ptr, &counts);
+                else tl_roll(&walk, cur, sent, iter_ptr, &counts, hint, 2);
+            } else {
+                while (cur != sent) {
+                    void *next = *(void *const *)cur;
+                    *iter_ptr = next;
+                    if (mode == 3 && next != sent)
+                        tl_prefetch_pair((const uint8_t *)next + ndelta, hint);
+                    tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
+                    cur = *iter_ptr;
+                    if (stats) {
+                        counts.lines++;
+                        counts.resyncs += cur != next;
                     }
-                }
-                // The update may unlink n1 or insert another line. Only the
-                // live iterator decides which line is visited next.
-                tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
-                cur = *iter_ptr;
-                if (stats) {
-                    counts.lines++;
-                    counts.resyncs += cur != n1;
                 }
             }
 

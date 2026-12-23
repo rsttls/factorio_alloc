@@ -1029,10 +1029,62 @@ static void test_tl_mock_fin(void *mt_out, size_t gid) {
     test_tl_fin_cnt++;
 }
 
+// Remove either the immediate successor or a deeper node already in the
+// ring, then append a new tail. Exercise every staged child distance.
+int fa_test_tl_cursor(void) {
+    ensure_init();
+    TestTlLine *lines[14];
+    for (int i = 0; i < 14; ++i) {
+        lines[i] = calloc(1, 256);
+        lines[i]->id = i + 1;
+        lines[i]->pad0[1] = (uintptr_t)lines[i];
+        lines[i]->pad0[2] = UINTPTR_MAX;
+    }
+    TlWalk w = { .pool = (uintptr_t)pool_base, .bytes = (size_t)pool_high_water << PAGE_SHIFT,
+                 .delta = -(intptr_t)offsetof(TestTlLine, node), .update = test_tl_mock_upd,
+                 .children = {8, 16} };
+    int errors = 0;
+    for (unsigned d = 2; d <= 4; ++d) {
+        w.d1 = d;
+        for (unsigned lag = 1; lag < d; ++lag) {
+            w.d2 = lag;
+            for (unsigned removed = 1; removed <= d; ++removed) {
+                TestTlGroup g = {0};
+                TestTlNode *prev = &g.sent;
+                for (int i = 0; i < 13; ++i) {
+                    lines[i]->mutated = 0;
+                    prev->next = &lines[i]->node;
+                    lines[i]->node.prev = prev;
+                    prev = prev->next;
+                }
+                prev->next = &g.sent;
+                g.sent.prev = prev;
+                test_tl_cur_grp = &g;
+                test_tl_unlink_target = lines[removed];
+                test_tl_extra_line = lines[13];
+                test_tl_visit_cnt = 0;
+                TlStats counts = {0};
+                tl_roll(&w, g.sent.next, &g.sent, &g.iter, &counts, TL_T0, 2);
+                if (counts.lines != 13 || !counts.resyncs || test_tl_visit_cnt != 13 ||
+                    g.iter != &g.sent) errors++;
+                for (unsigned i = 0; i < 13; ++i) {
+                    if (test_tl_visit_order[i] != (int)(i + 1 + (i >= removed))) errors++;
+                }
+            }
+        }
+    }
+    test_tl_cur_grp = NULL;
+    test_tl_extra_line = test_tl_unlink_target = NULL;
+    for (int i = 0; i < 14; ++i) free(lines[i]);
+    return errors;
+}
+
 int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishes) {
     ensure_init();
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
+    int saved_children = cfg_tl_children;
+    cfg_tl_children = 1;
     unsigned saved_attempts = tl_attempts;
     tl_attempts = 0;
     int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch, saved_cal = tl_plan_cal_state;
@@ -1169,6 +1221,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     }
 
     fa_tlm = saved_tlm;
+    cfg_tl_children = saved_children;
     tl_plan = saved_plan;
     tl_attempts = saved_attempts;
     cfg_tl_opt = saved_opt;

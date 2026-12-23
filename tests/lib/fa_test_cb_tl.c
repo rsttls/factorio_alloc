@@ -502,6 +502,10 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     unsigned saved_attempts = tl_attempts;
     tl_attempts = 0;
     int saved_cal = tl_plan_cal_state;
+    int saved_d1 = cfg_tl_d1, saved_d2 = cfg_tl_d2, saved_lines = cfg_tl_lines;
+    cfg_tl_d1 = batch == 1 ? 2 : batch == 4 ? 3 : 4;
+    cfg_tl_d2 = cfg_tl_d1 / 2;
+    cfg_tl_lines = batch == 4 ? 3 : batch == 8 ? 4 : 2;
     int saved_child_count = cfg_tl_children;
     cfg_tl_children = batch == 1 ? 0 : batch == 4 ? 1 : 2;
     int saved_stats = cfg_stats, saved_writes = cfg_tl_prefetchw;
@@ -619,6 +623,9 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     if (tl_claim_size(8, 100, 35) != 8 || tl_claim_size(8, 100, 36) != 4 ||
         tl_claim_size(8, 100, 83) != 4 || tl_claim_size(8, 100, 84) != 1 ||
         tl_claim_size(8, 100, 105) != 1 || tl_claim_size(2, 32, 0) != 2) g_tl_mt_errs++;
+    cfg_tl_d1 = saved_d1;
+    cfg_tl_d2 = saved_d2;
+    cfg_tl_lines = saved_lines;
     cfg_tl_children = saved_child_count;
     cfg_tl_prefetchw = saved_writes;
     cfg_stats = saved_stats;
