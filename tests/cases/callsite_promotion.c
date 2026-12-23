@@ -77,6 +77,15 @@ int main(void) {
             CHECK(dedicated == 100, "only %d of 100 hot sites were promoted", dedicated);
             CHECK(shared == 0, "%d site pairs share an arena", shared);
         }
+        // Aligned requests must not fall back to whole pages once the ids are used up
+        for (size_t align = 128; align <= 32768; align *= 2) {
+            void *p = aligned_alloc(align, align);
+            REQUIRE(p, "aligned_alloc(%zu)", align);
+            CHECK(((uintptr_t)p & (align - 1)) == 0, "aligned_alloc(%zu) returned %p", align, p);
+            CHECK(malloc_usable_size(p) == align, "aligned_alloc(%zu) uses %zu bytes", align, malloc_usable_size(p));
+            CHECK(fa_test_arena_of(p) >= 0, "aligned_alloc(%zu) is not in an arena", align);
+            free(p);
+        }
         if (promote <= 0) {
             CHECK(info.next_arena <= info.num_classes + 9, "promotion disabled but %lu arenas exist",
                   (unsigned long)info.next_arena);

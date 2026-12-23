@@ -37,6 +37,7 @@
 #define MAX_CLASSES       128
 #define MAX_LUT_IDX       2053                         // (32832 + 15) >> 4
 #define MAX_ARENAS        8192
+#define ALIGNED_ARENAS    9                            // 128 B .. 32 KiB power-of-two slots
 #define PC_TABLE_SIZE     131072                       // Power of 2 (covers 30K+ sites at <25% load)
 #define WRAP_CACHE_SIZE   16384
 #define OS_INIT_CAP       16384U
@@ -169,7 +170,7 @@ static Arena          arenas[MAX_ARENAS];
 static uint32_t       num_classes;
 static uint32_t       class_slots[MAX_CLASSES];
 static uint16_t       nursery_arena[MAX_CLASSES];
-static uint16_t       aligned_arena_id[9]; // 128 B .. 32 KiB power-of-two aligned arenas
+static uint16_t       first_aligned_arena; // first of ALIGNED_ARENAS consecutive arenas
 static uint16_t       next_arena;
 static uint8_t        size_lut[MAX_LUT_IDX + 1]; // (size + 15) >> 4 -> class index
 static uint8_t        class_8b = 0xFF;

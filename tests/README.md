@@ -59,7 +59,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `fork_handlers` | `fork()` next to a library whose own fork handlers allocate or take a lock held by allocating threads, `fork()` while `getline` and `fflush` run, `fork()` in a signal handler that interrupts `malloc`, a first `malloc` that comes from `setenv` |
 | `overlay` | a program that replaces `dlsym` and `open` like overlays do, `pthread_atfork` and nothrow `new` must still reach the functions behind the allocator, memory allocated while the allocator starts must work |
 | `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, frees from TLS destructors, detached threads |
-| `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas |
+| `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas, aligned requests must still pack into slabs afterwards |
 | `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled. Disabled and stripped executables are checked for PC-bucket fallback |
 | `next_fit` | slot order in a dedicated arena with `FA_NEXT_FIT` on and off, wrap around inside the current slab, moving to the lowest slab with room, an emptied slab restarting at slot 0 |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |

@@ -164,10 +164,6 @@ static int ensure_init(void) {
         pool_huge_budget = (size_t)cfg_pool_gb << 30;
         pool_huge_failed = (cfg_pool_gb <= 0) ? 1 : 0;
 
-        for (uint32_t i = 0; i < 9; i++) {
-            aligned_arena_id[i] = 0xFFFFU;
-        }
-
         pool_total_pages = (uint32_t)(mapped_sz >> PAGE_SHIFT);
         page_bm_set_range(0, pool_total_pages);
 
@@ -282,7 +278,15 @@ static int ensure_init(void) {
             nursery_arena[c] = (uint16_t)c;
             init_arena((uint16_t)c, (uint8_t)c, class_slots[c], 0, 1);
         }
-        next_arena = (uint16_t)num_classes;
+        // Created up front because promoted call sites can use up every arena id
+        first_aligned_arena = (uint16_t)num_classes;
+        for (uint32_t i = 0; i < ALIGNED_ARENAS; i++) {
+            uint16_t aid = (uint16_t)(first_aligned_arena + i);
+            init_arena(aid, 0xFF, 128U << i, 0, 1);
+            arenas[aid].min_slab_pages = 1U;
+            arenas[aid].no_color = 1U;
+        }
+        next_arena = (uint16_t)(first_aligned_arena + ALIGNED_ARENAS);
 
         // Auto-build invariant-safe 16B lookup table: class_slots[size_lut[q]] >= q * 16
         uint32_t cur_c = (class_8b == 0) ? 1U : 0U;
@@ -592,24 +596,6 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
     return nursery_arena[bclass];
 }
 
-static uint16_t get_or_init_aligned_arena(uint32_t ai) {
-    uint16_t aid = __atomic_load_n(&aligned_arena_id[ai], __ATOMIC_ACQUIRE);
-    if (__builtin_expect(aid != 0xFFFFU, 1)) return aid;
-
-    futex_lock(&pc_lock);
-    aid = aligned_arena_id[ai];
-    if (aid == 0xFFFFU && next_arena < MAX_ARENAS) {
-        aid = next_arena;
-        init_arena(aid, 0xFF, 128U << ai, 0, 1);
-        arenas[aid].min_slab_pages = 1U;
-        arenas[aid].no_color = 1U;
-        __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
-        __atomic_store_n(&aligned_arena_id[ai], aid, __ATOMIC_RELEASE);
-    }
-    futex_unlock(&pc_lock);
-    return aid;
-}
-
 static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t align) {
     if (__builtin_expect(cfg_wtls && !tls_is_main, 0)) {
         WtlsCache *wc = tls_wtls_ptr;
@@ -828,15 +814,8 @@ static inline void *dispatch_aligned_alloc(size_t align, size_t size, uintptr_t 
     }
     if (align > 64ULL && align <= 32768ULL && size <= 32768ULL) {
         size_t req = (size > align) ? size : align;
-        if (req < 128ULL) req = 128ULL;
         uint32_t lg = 64U - (uint32_t)__builtin_clzll(req - 1ULL);
-        uint32_t ai = (lg <= 7U) ? 0U : (lg - 7U);
-        if (ai <= 8U) {
-            uint16_t aid = get_or_init_aligned_arena(ai);
-            if (aid != 0xFFFFU) {
-                return arena_alloc_aligned(aid, size, 0, align);
-            }
-        }
+        return arena_alloc_aligned((uint16_t)(first_aligned_arena + lg - 7U), size, 0, align);
     }
     return large_span_alloc(size, align, 0);
 }
