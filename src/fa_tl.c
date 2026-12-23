@@ -418,7 +418,11 @@ static void fa_tlm_update_nta(void *tlm, uint32_t worker) {
 }
 
 static void fa_tlm_update_one_ahead(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 3, TL_T0, cfg_stats);
+    fa_tlm_update_impl(tlm, worker, 3, TL_T0, 0);
+}
+
+static void fa_tlm_update_one_ahead_stats(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 3, TL_T0, 1);
 }
 
 static void fa_tlm_update_batch(void *tlm, uint32_t worker) {
@@ -434,16 +438,22 @@ static void fa_tlm_update_write(void *tlm, uint32_t worker) {
 }
 
 static void fa_tlm_update_one_write(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 3, TL_WRITE, cfg_stats);
+    fa_tlm_update_impl(tlm, worker, 3, TL_WRITE, 0);
+}
+
+static void fa_tlm_update_one_write_stats(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 3, TL_WRITE, 1);
 }
 
 static tl_worker_fn tl_select_update(void) {
     if (cfg_tl_opt == 4) return cfg_stats ? fa_tlm_update_batch_stats : fa_tlm_update_batch;
     if (cfg_tl_opt == 2) return fa_tlm_update_nta;
-    if (cfg_tl_prefetchw && fa_has_prefetchw())
-        return cfg_tl_opt == 3 ? fa_tlm_update_one_write : fa_tlm_update_write;
-    if (cfg_tl_opt == 3) return fa_tlm_update_one_ahead;
-    return fa_tlm_update_t0;
+    int write = cfg_tl_prefetchw && fa_has_prefetchw();
+    if (cfg_tl_opt == 3) {
+        if (write) return cfg_stats ? fa_tlm_update_one_write_stats : fa_tlm_update_one_write;
+        return cfg_stats ? fa_tlm_update_one_ahead_stats : fa_tlm_update_one_ahead;
+    }
+    return write ? fa_tlm_update_write : fa_tlm_update_t0;
 }
 
 static void install_tl_detour(void) {
@@ -451,7 +461,8 @@ static void install_tl_detour(void) {
     if (!fa_tlm.valid || fa_tlm.is_v11 || !fa_tlm.detour_valid) return;
     tl_worker_fn update = tl_select_update();
     if (install_detour_replace(fa_tlm.addr, fa_tlm.func_len, (void *)update)) {
-        tl_write_active = update == fa_tlm_update_write || update == fa_tlm_update_one_write;
+        tl_write_active = update == fa_tlm_update_write || update == fa_tlm_update_one_write ||
+                          update == fa_tlm_update_one_write_stats;
         tl_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: tlm_update prologue rejected, detour skipped\n";

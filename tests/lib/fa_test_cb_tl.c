@@ -584,10 +584,10 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     // Verify out of range worker_idx returns cleanly without running any group
     tl_worker_fn update = tl_select_update();
     int write = (mode == 1 || mode == 3) && cfg_tl_prefetchw && fa_has_prefetchw();
-    if (update != (write ? (mode == 3 ? fa_tlm_update_one_write : fa_tlm_update_write) :
+    if (update != (write ? (mode == 3 ? fa_tlm_update_one_write_stats : fa_tlm_update_write) :
                    mode == 1 ? fa_tlm_update_t0 :
                    mode == 2 ? fa_tlm_update_nta :
-                   mode == 3 ? fa_tlm_update_one_ahead : fa_tlm_update_batch_stats)) g_tl_mt_errs++;
+                   mode == 3 ? fa_tlm_update_one_ahead_stats : fa_tlm_update_batch_stats)) g_tl_mt_errs++;
     update(&tlm, (uint32_t)n_workers);
     if (g_tl_mt_visits != 0 || g_tl_mt_finishes != 0) g_tl_mt_errs++;
 
