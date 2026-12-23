@@ -1,5 +1,5 @@
 // ============================================================================
-// Global 64 KiB Free-Page Bitmap, Arena Min-Heap, Worker TLS, OS Fallback
+// Pool page bitmaps, slabs, TLS caches, and OS fallback
 // ============================================================================
 
 static inline void page_bm_set_free(uint32_t p) {
@@ -102,109 +102,84 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
     return ok;
 }
 
-// Allocate `npages` contiguous 64 KiB pages at the lowest available physical offset >= min_page
-static int32_t pool_alloc_pages_from(uint32_t min_page, uint32_t npages, int *is_fresh) {
+// Allocate `npages` contiguous 64 KiB pages at the lowest available physical offset
+static int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
     if (npages == 0 || npages > pool_total_pages) return -1;
-    uint32_t limit = pool_total_pages;
-    if (min_page > limit - npages) min_page = 0;
     uint32_t alloc_p = 0;
     int fresh = 0;
 
     futex_lock(&pool_lock);
 
-    for (int attempt = 0; attempt < 2; attempt++) {
-        uint32_t start_p = (attempt == 0) ? min_page : 0U;
-        if (attempt == 1 && min_page == 0) break;
+    if (npages == 1) {
+        uint32_t l1_cnt = (pool_total_pages + 4095U) >> 12;
+        for (uint32_t g = 0; g < l1_cnt; g++) {
+            uint64_t l1 = page_bm_l1[g];
+            if (!l1) continue;
+            uint32_t w = (g << 6) + (uint32_t)__builtin_ctzll(l1);
+            uint32_t b = (uint32_t)__builtin_ctzll(page_bm_l2[w]);
+            uint32_t p = (w << 6) + b;
+            if (p >= pool_total_pages) break;
+            uint32_t prev_hw = pool_high_water;
+            page_bm_clear_free(p);
+            if (p + 1 > pool_high_water) pool_high_water = p + 1;
+            pool_live_pages += 1U;
+            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
+            alloc_p = p;
+            fresh = (p >= prev_hw);
+            futex_unlock(&pool_lock);
+            goto got_pages;
+        }
+        futex_unlock(&pool_lock);
+        return -1;
+    }
 
-        if (npages == 1 && (start_p & 4095U) == 0U) {
-            uint32_t g0 = start_p >> 12;
-            uint32_t l1_cnt = (limit + 4095U) >> 12;
-            for (uint32_t g = g0; g < l1_cnt; g++) {
-                uint64_t l1 = page_bm_l1[g];
-                if (!l1) continue;
-                uint32_t w = (g << 6) + (uint32_t)__builtin_ctzll(l1);
-                uint32_t b = (uint32_t)__builtin_ctzll(page_bm_l2[w]);
-                uint32_t p = (w << 6) + b;
-                if (p >= limit) break;
-                page_bm_clear_free(p);
-                uint32_t eff_cold = cold_start_page ? cold_start_page : pgsp_cold_start_page;
-                if (eff_cold == 0 || p + 1U <= eff_cold) {
-                    uint32_t prev_hw = pool_hot_hw;
-                    if (p + 1U > pool_hot_hw) pool_hot_hw = p + 1U;
-                    if (p + 1U > pool_high_water) pool_high_water = p + 1U;
-                    fresh = (p >= prev_hw);
-                } else {
-                    uint32_t prev_hw = (pool_high_water > eff_cold) ? pool_high_water : eff_cold;
-                    if (p + 1U > pool_high_water) pool_high_water = p + 1U;
-                    fresh = (p >= prev_hw);
-                }
-                pool_live_pages += 1U;
-                if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
-                alloc_p = p;
-                futex_unlock(&pool_lock);
-                goto got_pages;
-            }
+    // Multi-page contiguous scan using L1 summary words and word-at-a-time run checks
+    uint32_t limit = pool_total_pages;
+    uint32_t p = 0;
+    while (p <= limit - npages) {
+        uint32_t g = p >> 12;
+        if (page_bm_l1[g] == 0) {
+            p = (g + 1U) << 12;
             continue;
         }
+        uint32_t w = p >> 6;
+        uint64_t word = page_bm_l2[w] >> (p & 63U);
+        if (word == 0) {
+            p = (w + 1U) << 6;
+            continue;
+        }
+        p += (uint32_t)__builtin_ctzll(word);
+        if (p > limit - npages) break;
 
-        uint32_t p = start_p;
-        while (p <= limit - npages) {
-            uint32_t g = p >> 12;
-            if (page_bm_l1[g] == 0) {
-                p = (g + 1U) << 12;
-                continue;
+        uint32_t rem = npages;
+        uint32_t cur = p;
+        int ok = 1;
+        while (rem > 0) {
+            uint32_t cw = cur >> 6;
+            uint32_t cb = cur & 63U;
+            uint32_t need = 64U - cb;
+            if (need > rem) need = rem;
+            uint64_t shifted = page_bm_l2[cw] >> cb;
+            uint64_t mask = (need == 64U) ? ~0ULL : ((1ULL << need) - 1ULL);
+            if ((shifted & mask) != mask) {
+                uint32_t fail_off = (uint32_t)__builtin_ctzll(~shifted);
+                p = cur + fail_off + 1U;
+                ok = 0;
+                break;
             }
-            uint32_t w = p >> 6;
-            uint64_t word = page_bm_l2[w] >> (p & 63U);
-            if (word == 0) {
-                p = (w + 1U) << 6;
-                continue;
-            }
-            p += (uint32_t)__builtin_ctzll(word);
-            if (p > limit - npages) break;
-
-            uint32_t rem = npages;
-            uint32_t cur = p;
-            int ok = 1;
-            while (rem > 0) {
-                uint32_t cw = cur >> 6;
-                uint32_t cb = cur & 63U;
-                uint32_t need = 64U - cb;
-                if (need > rem) need = rem;
-                uint64_t shifted = page_bm_l2[cw] >> cb;
-                uint64_t mask = (need == 64U) ? ~0ULL : ((1ULL << need) - 1ULL);
-                if ((shifted & mask) != mask) {
-                    uint32_t fail_off = (uint32_t)__builtin_ctzll(~shifted);
-                    p = cur + fail_off + 1U;
-                    ok = 0;
-                    break;
-                }
-                cur += need;
-                rem -= need;
-            }
-            if (ok) {
-                page_bm_clear_range(p, npages);
-                uint32_t eff_cold = cold_start_page ? cold_start_page : pgsp_cold_start_page;
-                if (eff_cold == 0 || p + npages <= eff_cold) {
-                    uint32_t prev_hw = pool_hot_hw;
-                    if (p + npages > pool_hot_hw) pool_hot_hw = p + npages;
-                    if (p + npages > pool_high_water) pool_high_water = p + npages;
-                    fresh = (p >= prev_hw);
-                } else if (p >= eff_cold) {
-                    uint32_t prev_hw = (pool_high_water > eff_cold) ? pool_high_water : eff_cold;
-                    if (p + npages > pool_high_water) pool_high_water = p + npages;
-                    fresh = (p >= prev_hw);
-                } else {
-                    pool_hot_hw = eff_cold;
-                    if (p + npages > pool_high_water) pool_high_water = p + npages;
-                    fresh = 0;
-                }
-                pool_live_pages += npages;
-                if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
-                alloc_p = p;
-                futex_unlock(&pool_lock);
-                goto got_pages;
-            }
+            cur += need;
+            rem -= need;
+        }
+        if (ok) {
+            uint32_t prev_hw = pool_high_water;
+            page_bm_clear_range(p, npages);
+            if (p + npages > pool_high_water) pool_high_water = p + npages;
+            pool_live_pages += npages;
+            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
+            alloc_p = p;
+            fresh = (p >= prev_hw);
+            futex_unlock(&pool_lock);
+            goto got_pages;
         }
     }
 
@@ -236,14 +211,8 @@ got_pages:;
     return (int32_t)alloc_p;
 }
 
-static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
-    return pool_alloc_pages_from(pgsp_zone1_start_page, npages, is_fresh);
-}
-
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {
-    if (npages == 32U) pgsp_plan_release(start_page);
     futex_lock(&pool_lock);
-    page_live_bm_clear_range(start_page, npages);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[start_page + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -260,7 +229,6 @@ static void pool_free_large(uint32_t head) {
         abort();
     }
     uint32_t npages = pm->free_count;
-    page_live_bm_clear_range(head, npages);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -269,6 +237,9 @@ static void pool_free_large(uint32_t head) {
     futex_unlock(&pool_lock);
 }
 
+// ============================================================================
+// Exact Per-Arena Binary Min-Heap of Partially-Free Slabs
+// ============================================================================
 static inline void arena_heap_push(Arena *a, uint32_t pidx) {
     if (a->avail_len >= a->avail_cap) {
         uint32_t old_cap = a->avail_cap;
@@ -306,6 +277,7 @@ static inline void arena_heap_remove(Arena *a, uint32_t pidx) {
     uint32_t last = a->avail_heap[--a->avail_len];
     if (i == a->avail_len) return;
 
+    // Sift up or down as needed
     while (i > 0) {
         uint32_t parent = (i - 1U) >> 1;
         uint32_t pp = a->avail_heap[parent];
@@ -329,18 +301,15 @@ static inline void arena_heap_remove(Arena *a, uint32_t pidx) {
     page_metas[last].heap_pos = i;
 }
 
-// Only before publishing a new arena. All live slabs share this stride.
-static void arena_set_stride(Arena *a, uint32_t slot_size) {
-    a->slot_size      = slot_size;
-    a->magic_mul      = ((1ULL << 40) + slot_size - 1ULL) / slot_size;
-    a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
-}
-
+// ============================================================================
+// Initialization & Size-Class Table Construction
+// ============================================================================
 static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
                        uintptr_t pc, uint8_t is_nursery) {
     Arena *a = &arenas[aid];
     a->lock           = 0;
-    arena_set_stride(a, slot_size);
+    a->slot_size      = slot_size;
+    a->magic_mul      = ((1ULL << 40) + slot_size - 1ULL) / slot_size;
     a->avail_heap     = NULL;
     a->avail_len      = 0;
     a->avail_cap      = 0;
@@ -352,18 +321,11 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->cur_slot       = 0;
     a->caller_pc      = pc;
     a->base_class     = bclass;
+    a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
     a->is_nursery     = is_nursery;
     a->no_color       = 0;
-    arena_cat[aid]        = CAT_NONE;
-    arena_tier[aid]       = TIER_HOT;
-    arena_sym_off[aid]    = 0xFFFFFFFFU;
-    arena_sym_start[aid]  = 0;
-    arena_site_count[aid] = is_nursery ? 0U : 1U;
-    arena_pgsp[aid]       = NULL;
-    arena_pgsp_active[aid] = 0;
 }
 
-// Worker-thread per-arena TLS magazine
 static WtlsCache *wtls_alloc_cache(void) {
     futex_lock(&meta_lock);
     WtlsCache *c = wtls_free_list;
@@ -432,14 +394,13 @@ static WtlsCache *wtls_get_or_init(void) {
     return c;
 }
 
-// OS mmap fallback table & large multi-page span allocator
 static int os_table_ensure_cap(void) {
     if (os_table && (os_used + 1U) * 2U <= os_cap) return 1;
     uint32_t ncap;
     if (!os_table) {
         ncap = OS_INIT_CAP;
     } else if (os_count * 4U < os_cap) {
-        ncap = os_cap;
+        ncap = os_cap; // purge tombstones without doubling
     } else {
         ncap = os_cap << 1;
         if (ncap <= os_cap) return 0;
@@ -523,7 +484,7 @@ static void *os_fallback_alloc(size_t size, size_t align, int zero) {
     os_table[dst].usable   = usable;
     __atomic_store_n(&os_count, os_count + 1U, __ATOMIC_RELEASE);
     futex_unlock(&os_lock);
-    (void)zero;
+    (void)zero; // fresh anonymous mmap is already zero-filled
     return (void *)up;
 }
 
@@ -580,7 +541,7 @@ static size_t os_fallback_usable(void *p) {
     return 0;
 }
 
-static void *large_span_alloc(size_t size, size_t align, int zero, uintptr_t caller) {
+static void *large_span_alloc(size_t size, size_t align, int zero) {
     if (__builtin_expect(size > (1ULL << 46), 0)) {
         errno = ENOMEM;
         return NULL;
@@ -597,15 +558,8 @@ static void *large_span_alloc(size_t size, size_t align, int zero, uintptr_t cal
     }
     uint32_t npages = (uint32_t)npages_sz;
 
-    uint32_t min_page = 0;
-    if (cold_start_page > 0 && cfg_tier > 0 && cfg_sym && sym_count > 0 && caller != 0) {
-        const SymEntry *se = sym_lookup(caller);
-        if (se && sym_tier_classify(sym_name_at(se->name_off)) == TIER_COLD) {
-            min_page = cold_start_page;
-        }
-    }
     int is_fresh = 0;
-    int32_t start = pool_alloc_pages_from(min_page, npages, &is_fresh);
+    int32_t start = pool_alloc_pages(npages, &is_fresh);
     if (__builtin_expect(start < 0, 0)) {
         return os_fallback_alloc(size, align, zero);
     }
@@ -613,6 +567,8 @@ static void *large_span_alloc(size_t size, size_t align, int zero, uintptr_t cal
     size_t span_bytes = (size_t)npages << PAGE_SHIFT;
     size_t slack = span_bytes - aligned_req;
     uint16_t bias = 0;
+    // Color large arrays (e.g. 117.8 KiB FlowStatistics, 77.8 KiB std::vector<FluidBox>)
+    // within free trailing page slack so element[0] spreads across all L1d/L2 sets!
     if (cfg_slack_col && align <= 64ULL && slack >= 64ULL) {
         uint32_t max_lines = (uint32_t)(slack >> 6);
         if (max_lines > 255U) max_lines = 255U;
@@ -629,7 +585,6 @@ static void *large_span_alloc(size_t size, size_t align, int zero, uintptr_t cal
         __atomic_store_n(&page_metas[start + (int32_t)k].kind, KIND_LARGE_TAIL, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pm->kind, KIND_LARGE_HEAD, __ATOMIC_RELEASE);
-    page_live_bm_set_range((uint32_t)start, npages);
 
     void *p = pool_base + ((size_t)(uint32_t)start << PAGE_SHIFT) + bias;
     if (zero && !is_fresh) memset(p, 0, size);

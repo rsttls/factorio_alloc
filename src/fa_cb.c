@@ -1,6 +1,6 @@
 // ============================================================================
 // ControlBehaviorManager::update Batched AMAC Prefetch Detour (FA_CB_OPT)
-// Kept alongside FA_SCOUT. Auto-discovered via .symtab & machine-code decode.
+// Auto-discovered via .symtab & machine-code decode.
 // Works across Factorio 2.0.x, 2.1.x, and future versions with matching shape.
 // ============================================================================
 
@@ -221,10 +221,6 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
 static inline __attribute__((always_inline))
 void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
                         int write_state) {
-    if (__builtin_expect(worker_idx == 0U &&
-                         __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
-        pgsp_record_cbm_common(cbm_ptr);
-    }
     // A worker uses one decoded layout across all indirect update calls.
     const FaCbmInfo layout = fa_cbm;
     uint8_t *cbm = (uint8_t *)cbm_ptr;

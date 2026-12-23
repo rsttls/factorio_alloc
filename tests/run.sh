@@ -68,7 +68,6 @@ suite_quick() {
     run "random_threads seed 1"               600 libfa_test.so $T -- $B/random_threads 1 12 8 40000
     run "random_threads seed 2 16 threads"    600 libfa_test.so $T -- $B/random_threads 2 6 16 20000
     run "fork"                                600 libfa_test.so $T -- $B/fork 300
-    run "fork FA_SCOUT=1 FA_SCOUT_THREADS=2"  600 libfa_test.so $T FA_SCOUT=1 FA_SCOUT_THREADS=2 -- $B/fork 100
     run "thread_churn"                        600 libfa_test.so $T -- $B/thread_churn 20000
     run "callsite_promotion"                  600 libfa_test.so $T -- $B/callsite_promotion
     run "next_fit"                            300 libfa_test.so $T -- $B/next_fit
@@ -81,13 +80,9 @@ suite_quick() {
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
     run "universal"                           300 libfa_test.so $T -- $B/universal
     run "features"                            300 libfa_test.so $T -- $B/features
-    run "sym_tier_layout"                     300 libfa_test.so $T -- $B/sym_tier_layout
+    run "layout"                     300 libfa_test.so $T -- $B/layout
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
-    run "pgsp"                                300 libfa_test.so $T -- $B/pgsp
-    run "pgsp pipeline"                       300 none -- python3 -B pgsp_pipeline.py
-    run "scout"                               300 libfa_test.so $T -- $B/scout
-    run "thread_pin"                          300 libfa_test.so $T -- $B/thread_pin
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
@@ -101,7 +96,6 @@ suite_quick() {
     run "release random_single seed 6"        600 libfa_release.so $T -- $B/random_single 6 200000
     run "release random_threads seed 4"       600 libfa_release.so $T -- $B/random_threads 4 8 8 30000
     run "release cxx_static"                  300 libfa_release.so $T -- $B/cxx_static
-    run "release thread_pin"                  300 libfa_release.so $T -- $B/thread_pin
 }
 
 suite_full() {
@@ -128,12 +122,9 @@ suite_full() {
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
         run "$lib universal"                      300 $lib $T -- $B/universal
         run "$lib features"                       300 $lib $T -- $B/features
-        run "$lib sym_tier_layout"                300 $lib $T -- $B/sym_tier_layout
+        run "$lib layout"                300 $lib $T -- $B/layout
         run "$lib decoder_patch"                  300 $lib $T -- $B/decoder_patch
         run "$lib detours_cb"                     300 $lib $T -- $B/detours_cb
-        run "$lib pgsp"                           300 $lib $T -- $B/pgsp
-        run "$lib scout"                          300 $lib $T -- $B/scout
-        run "$lib thread_pin"                     300 $lib $T -- $B/thread_pin
     done
 }
 
@@ -152,16 +143,9 @@ MATRIX=(
     "FA_COLOR_KB=0 FA_EVEN_COLOR=0"
     "FA_COLOR_KB=60 FA_EVEN_COLOR=0"
     "FA_SLACK_COLOR=0"
-    "FA_SYM=0 FA_PC_SHIFT=0"
-    "FA_SYM=0 FA_PC_SHIFT=16"
-    "FA_SYM=0"
-    "FA_SYM_CAT=1"
-    "FA_SURF_SHARD=1"
-    "FA_TIER=2"
     "FA_HUGE_TEXT=2"
     "FA_UNWRAP=0"
     "FA_STATS=1"
-    "FA_PIN_THREADS=1"
     "FA_NEXT_FIT=0"
     "FA_WTLS=0 FA_PROMOTE=0 FA_GEOM_SLAB=0 FA_COLOR=0 FA_ODD64=0 FA_ALIGN64=0"
 )

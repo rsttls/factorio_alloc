@@ -21,9 +21,6 @@ int main(void) {
     // Multi worker cb_vt_cache collision stress
     CHECK(fa_test_cb_vt_stress() == 0, "cb_vt_cache multi worker stress");
 
-    // Repeated scout start and shutdown lifecycle stress
-    CHECK(fa_test_scout_lifecycle() == 0, "scout lifecycle stress");
-
     // Anonymous 2 MiB remap preserves all bytes and returns 0 or 2 MiB
     void *mem = mmap(NULL, 4UL << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(mem != MAP_FAILED, "mmap 4 MiB");
@@ -41,13 +38,6 @@ int main(void) {
     }
     CHECK(intact, "remap_range_2m preserves full 2 MiB");
     munmap(mem, 4UL << 20);
-
-    // PGSP corrupt profile rejection and replay check
-    char tmpl[] = "/tmp/fa_pgsp_test_XXXXXX";
-    int fd = mkstemp(tmpl);
-    REQUIRE(fd >= 0, "mkstemp");
-    close(fd);
-    CHECK(fa_test_pgsp_e2e(tmpl) == 0, "PGSP E2E check");
 
     heap_check("end");
     return test_finish("features");
