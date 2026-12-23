@@ -63,6 +63,22 @@ static void test_cb_detour_runtime(void) {
               "cb detour mode 1 n=%d visits=%d finishes=%d errs=%d", n, visits, finishes, errs);
     }
 
+    // A write at k+D2 must not overwrite k, including when stage
+    // distances coincide. The second batch ends mid-pipeline.
+    const int distances[][3] = {
+        {0, 0, 0}, {16, 10, 4}, {31, 31, 31}, {32, 32, 0},
+        {64, 31, 7}, {64, 32, 32}, {127, 127, 126}, {128, 128, 128}
+    };
+    for (int mode = 1; mode <= 2; mode++) {
+        for (size_t i = 0; i < sizeof(distances) / sizeof(distances[0]); i++) {
+            const int *d = distances[i];
+            CHECK(fa_test_cb_detour_run(mode, 128, d[0], d[1], d[2], 203, 1,
+                                        &visits, &finishes, &errs) == 0 &&
+                  visits == 203 && finishes == 3 && errs == 0,
+                  "cb ring mode %d distances %d/%d/%d", mode, d[0], d[1], d[2]);
+        }
+    }
+
     // Full 512 item multi worker run across modes 1, 2 (NTA), and 3 (bypass)
     for (int mode = 1; mode <= 3; mode++) {
         CHECK(fa_test_cb_detour_run(mode, 64, 16, 10, 4, 512, 4, &visits, &finishes, &errs) == 0 &&

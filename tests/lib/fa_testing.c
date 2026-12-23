@@ -492,9 +492,7 @@ static void *cb_stress_worker(void *arg) {
     for (int iter = 0; iter < 64; iter++) {
         for (int i = 0; i < 256; i++) {
             int idx = (i + tid) & 255;
-            int32_t d = 0;
-            uint32_t ig = 0;
-            cb_lookup_vt(cb_vt_cache, (uintptr_t)vts[idx], &d, &ig, NULL);
+            int32_t d = cb_lookup_vt((uintptr_t)vts[idx], &fa_cbm).delta;
             int32_t expect = (idx & 1) ? -512 : -32;
             if (d != expect) return (void *)1;
         }

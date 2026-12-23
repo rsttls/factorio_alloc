@@ -12,7 +12,10 @@ typedef struct {
     int32_t      delta;
     uint32_t     is_goocb;
     cb_update_fn real_fn;
+    uint64_t     padding;
 } CbVtEntry;
+
+_Static_assert(sizeof(CbVtEntry) == 32, "two complete entries per cache line");
 
 #define CB_VT_CACHE_SIZE 128U
 static __thread CbVtEntry cb_vt_cache[CB_VT_CACHE_SIZE] __attribute__((aligned(64)));
@@ -77,91 +80,81 @@ static inline int32_t cb_decode_thunk_delta(const uint8_t *fn) {
     return cb_decode_thunk(fn, NULL);
 }
 
-static inline void cb_lookup_vt(CbVtEntry *vt_cache, uintptr_t vt,
-                                int32_t *out_delta, uint32_t *out_goocb,
-                                cb_update_fn *out_fn) {
-    if (__builtin_expect(vt == 0, 0)) {
-        *out_delta = 0;
-        *out_goocb = 0;
-        if (out_fn) *out_fn = NULL;
-        return;
-    }
-    uint32_t slot = (uint32_t)(hash64((uint64_t)vt) & (CB_VT_CACHE_SIZE - 1U));
-    if (__builtin_expect(vt != 0 && vt_cache[slot].vt == vt, 1)) {
-        *out_delta = vt_cache[slot].delta;
-        *out_goocb = vt_cache[slot].is_goocb;
-        if (out_fn) *out_fn = vt_cache[slot].real_fn;
-        return;
-    }
-    const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[fa_cbm.vt_idx];
+static inline size_t cb_vt_slot(uintptr_t vt) {
+    return ((vt >> 5) ^ (vt >> 12)) & (CB_VT_CACHE_SIZE - 1U);
+}
+
+static inline CbVtEntry cb_lookup_vt(uintptr_t vt, const FaCbmInfo *layout) {
+    if (__builtin_expect(vt == 0, 0)) return (CbVtEntry){0};
+    CbVtEntry *entry = &cb_vt_cache[cb_vt_slot(vt)];
+    if (__builtin_expect(entry->vt == vt, 1)) return *entry;
+
+    const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[layout->vt_idx];
     uintptr_t target = 0;
     int32_t delta = cb_decode_thunk(fn, &target);
-    uint32_t is_goocb = (fa_cbm.goocb_valid && delta == fa_cbm.goocb_delta) ? 1U : 0U;
-    cb_update_fn real_fn = (delta == 0) ? (cb_update_fn)fn : (target ? (cb_update_fn)target : NULL);
-    vt_cache[slot].vt       = vt;
-    vt_cache[slot].delta    = delta;
-    vt_cache[slot].is_goocb = is_goocb;
-    vt_cache[slot].real_fn  = real_fn;
-    *out_delta = delta;
-    *out_goocb = is_goocb;
-    if (out_fn) *out_fn = real_fn;
+    *entry = (CbVtEntry){
+        .vt = vt, .delta = delta,
+        .is_goocb = layout->goocb_valid && delta == layout->goocb_delta,
+        .real_fn = delta == 0 ? (cb_update_fn)fn : (cb_update_fn)target
+    };
+    return *entry;
 }
 
-static inline void cb_stage1(CbVtEntry *vt_cache, void *const *begin, size_t start, size_t idx,
-                             uint8_t **bases, uint8_t *flags, cb_update_fn *fns, int is_nta) {
-    uint8_t *p1 = (uint8_t *)begin[start + idx];
-    uintptr_t vt1 = *(const uintptr_t *)p1;
-    int32_t delta = 0;
-    uint32_t is_goocb = 0;
-    cb_update_fn real_fn = NULL;
-    cb_lookup_vt(vt_cache, vt1, &delta, &is_goocb, &real_fn);
-    uint8_t *b = p1 + delta;
-    bases[idx] = b;
-    flags[idx] = (uint8_t)is_goocb;
-    fns[idx]   = real_fn;
-    if (is_nta) {
-        if (is_goocb) {
-            __builtin_prefetch(b + 0x00, 0, 0);
-            __builtin_prefetch(b + 0x80, 0, 0);
-            __builtin_prefetch(b + 0x100, 0, 0);
-            __builtin_prefetch(b + 0x140, 0, 0);
-            __builtin_prefetch(b + 0x180, 0, 0);
-            __builtin_prefetch(b + 0x1c0, 0, 0);
-            if (-delta >= 528) __builtin_prefetch(b + 0x200, 0, 0);
-        } else if (delta < 0) {
-            __builtin_prefetch(b + 0x00, 0, 0);
-            if (b + 0x80 < p1) __builtin_prefetch(b + 0x80, 0, 0);
-            if (b + 0x100 < p1) __builtin_prefetch(b + 0x100, 0, 0);
-        } else {
-            __builtin_prefetch(b + 0x00, 0, 0);
-            __builtin_prefetch(b + 0x40, 0, 0);
-        }
+typedef struct {
+    uint8_t *base;
+    cb_update_fn fn;
+} CbPending;
+
+static inline void cb_prefetch_body(const void *p, int nta) {
+    if (nta) __builtin_prefetch(p, 0, 0);
+    else     __builtin_prefetch(p, 0, 3);
+}
+
+static inline void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
+                             CbVtEntry *last, const FaCbmInfo *layout, int nta) {
+    uintptr_t vt = *(const uintptr_t *)p;
+    if (__builtin_expect(vt != last->vt, 0)) *last = cb_lookup_vt(vt, layout);
+    uint8_t *b = p + last->delta;
+    ring[slot] = (CbPending){ b, last->real_fn };
+    flags[slot] = (uint8_t)last->is_goocb;
+
+    cb_prefetch_body(b, nta);
+    if (last->is_goocb) {
+        const uint8_t *red = b + layout->goocb_red_off;
+        const uint8_t *grn = b + layout->goocb_grn_off;
+        cb_prefetch_body(red, nta);
+        if (((uintptr_t)red >> 6) != ((uintptr_t)grn >> 6)) cb_prefetch_body(grn, nta);
+        cb_prefetch_body(b + 0x100, nta);
+        cb_prefetch_body(b + 0x180, nta);
+        cb_prefetch_body(b + 0x1c0, nta);
+    } else if (last->delta < 0) {
+        if (last->delta < -0x80) cb_prefetch_body(b + 0x80, nta);
+        if (last->delta < -0x100) cb_prefetch_body(b + 0x100, nta);
     } else {
-        if (is_goocb) {
-            __builtin_prefetch(b + 0x00, 0, 3);
-            __builtin_prefetch(b + 0x80, 0, 3);
-            __builtin_prefetch(b + 0x100, 0, 3);
-            __builtin_prefetch(b + 0x140, 0, 3);
-            __builtin_prefetch(b + 0x180, 0, 3);
-            __builtin_prefetch(b + 0x1c0, 0, 3);
-            if (-delta >= 528) __builtin_prefetch(b + 0x200, 0, 3);
-        } else if (delta < 0) {
-            __builtin_prefetch(b + 0x00, 0, 3);
-            if (b + 0x80 < p1) __builtin_prefetch(b + 0x80, 0, 3);
-            if (b + 0x100 < p1) __builtin_prefetch(b + 0x100, 0, 3);
-        } else {
-            __builtin_prefetch(b + 0x00, 0, 3);
-            __builtin_prefetch(b + 0x40, 0, 3);
-        }
+        cb_prefetch_body(b + 0x40, nta);
     }
 }
 
-static inline void cb_stage2(size_t idx, uint8_t *const *bases, const uint8_t *flags) {
-    if (__builtin_expect(flags[idx], 1)) {
-        const uint8_t *b = bases[idx];
-        __builtin_prefetch(*(const void *const *)(b + fa_cbm.goocb_red_off), 0, 3);
-        __builtin_prefetch(*(const void *const *)(b + fa_cbm.goocb_grn_off), 0, 3);
+static inline void cb_stage2(size_t slot, const CbPending *ring, const uint8_t *flags,
+                             const FaCbmInfo *layout) {
+    if (__builtin_expect(flags[slot], 1)) {
+        const uint8_t *b = ring[slot].base;
+        const void *red = *(const void *const *)(b + layout->goocb_red_off);
+        const void *grn = *(const void *const *)(b + layout->goocb_grn_off);
+        __builtin_prefetch(red ? red : b, 0, 3);
+        __builtin_prefetch(grn ? grn : b, 0, 3);
     }
+}
+
+static inline void cb_dispatch(void *p, uint32_t vt_idx, uint64_t tick, void *out) {
+    const uintptr_t *vt = *(const uintptr_t *const *)p;
+    ((cb_update_fn)vt[vt_idx])(p, tick, out);
+}
+
+static inline void cb_run_pending(CbPending pending, void *const *items, size_t k,
+                                  uint32_t vt_idx, uint64_t tick, void *out) {
+    if (__builtin_expect(pending.fn != NULL, 1)) pending.fn(pending.base, tick, out);
+    else cb_dispatch(items[k], vt_idx, tick, out);
 }
 
 static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
@@ -169,15 +162,16 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
         pgsp_record_cbm_common(cbm_ptr);
     }
+    // A worker uses one decoded layout across all indirect update calls.
+    const FaCbmInfo layout = fa_cbm;
     uint8_t *cbm = (uint8_t *)cbm_ptr;
-    void **begin = *(void ***)(cbm + fa_cbm.begin_off);
-    void **end   = *(void ***)(cbm + fa_cbm.end_off);
+    void **begin = *(void ***)(cbm + layout.begin_off);
+    void **end   = *(void ***)(cbm + layout.end_off);
     size_t count = (size_t)(end - begin);
-    uint64_t map_tick = *(uint64_t *)(cbm + fa_cbm.tick_off);
-    uint8_t *mt_out = *(uint8_t **)(cbm + fa_cbm.mt_out_off) + (size_t)worker_idx * (size_t)fa_cbm.mt_stride;
-    size_t *atomic_idx = (size_t *)(cbm + fa_cbm.atomic_off);
-    cb_finish_fn finish_fn = (cb_finish_fn)fa_cbm.finish_addr;
-    const uint32_t vt_idx = fa_cbm.vt_idx;
+    uint64_t map_tick = *(uint64_t *)(cbm + layout.tick_off);
+    uint8_t *mt_out = *(uint8_t **)(cbm + layout.mt_out_off) + (size_t)worker_idx * layout.mt_stride;
+    size_t *atomic_idx = (size_t *)(cbm + layout.atomic_off);
+    cb_finish_fn finish_fn = (cb_finish_fn)layout.finish_addr;
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
@@ -186,10 +180,12 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     const size_t d2 = (size_t)cfg_cb_d2;
     const size_t d3 = (size_t)cfg_cb_d3;
 
-    uint8_t     *bases[128];
-    uint8_t      flags[128];
-    cb_update_fn fns[128];
-    CbVtEntry   *vt_cache = cb_vt_cache;
+    // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
+    // than d2 slots, including for custom distances up to batch-1 (127).
+    const size_t mask = d2 < 32 ? 31 : 127;
+    CbPending ring[mask + 1];
+    uint8_t flags[mask + 1];
+    CbVtEntry last = {0};
 
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
@@ -197,74 +193,39 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
             finish_fn(mt_out, start);
             return;
         }
-        size_t stop = start + batch;
-        if (stop > count) stop = count;
-        size_t len = stop - start;
+        size_t len = count - start;
+        if (len > batch) len = batch;
+        void *const *items = begin + start;
 
         if (mode == 3 || len <= d1) {
-            for (size_t k = 0; k < len; k++) {
-                void *p = begin[start + k];
-                const uintptr_t *vt = *(const uintptr_t *const *)p;
-                ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
-            }
+            for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            size_t p0 = d1 - d2;
-            for (size_t j = 0; j < p0; j++) {
-                __builtin_prefetch(begin[start + j], 0, 3);
+            for (size_t j = 0; j < d1 - d2; j++) {
+                __builtin_prefetch(items[j], 0, 3);
             }
-            size_t p1 = d2 - d3;
-            for (size_t j = 0; j < p1; j++) {
-                __builtin_prefetch(begin[start + j + p0], 0, 3);
-                cb_stage1(vt_cache, begin, start, j, bases, flags, fns, is_nta);
+            for (size_t j = 0; j < d2 - d3; j++) {
+                __builtin_prefetch(items[j + (d1 - d2)], 0, 3);
+                cb_stage1(items[j], j & mask, ring, flags, &last, &layout, is_nta);
             }
             for (size_t j = 0; j < d3; j++) {
-                __builtin_prefetch(begin[start + j + (d1 - d3)], 0, 3);
-                cb_stage1(vt_cache, begin, start, j + p1, bases, flags, fns, is_nta);
-                cb_stage2(j, bases, flags);
+                __builtin_prefetch(items[j + (d1 - d3)], 0, 3);
+                size_t idx = j + (d2 - d3);
+                cb_stage1(items[idx], idx & mask, ring, flags, &last, &layout, is_nta);
+                cb_stage2(j & mask, ring, flags, &layout);
             }
 
             size_t steady_end = len - d1;
-            if (is_nta) {
-                for (size_t k = 0; k < steady_end; k++) {
-                    __builtin_prefetch(begin[start + k + d1], 0, 3);
-                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, 1);
-                    cb_stage2(k + d3, bases, flags);
-                    cb_update_fn rfn = fns[k];
-                    if (__builtin_expect(rfn != NULL, 1)) {
-                        rfn(bases[k], map_tick, mt_out);
-                    } else {
-                        void *p = begin[start + k];
-                        const uintptr_t *vt = *(const uintptr_t *const *)p;
-                        ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
-                    }
-                }
-            } else {
-                for (size_t k = 0; k < steady_end; k++) {
-                    __builtin_prefetch(begin[start + k + d1], 0, 3);
-                    cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, 0);
-                    cb_stage2(k + d3, bases, flags);
-                    cb_update_fn rfn = fns[k];
-                    if (__builtin_expect(rfn != NULL, 1)) {
-                        rfn(bases[k], map_tick, mt_out);
-                    } else {
-                        void *p = begin[start + k];
-                        const uintptr_t *vt = *(const uintptr_t *const *)p;
-                        ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
-                    }
-                }
+            for (size_t k = 0; k < steady_end; k++) {
+                __builtin_prefetch(items[k + d1], 0, 3);
+                cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, &last, &layout, is_nta);
+                cb_stage2((k + d3) & mask, ring, flags, &layout);
+                cb_run_pending(ring[k & mask], items, k, layout.vt_idx, map_tick, mt_out);
             }
-
             for (size_t k = steady_end; k < len; k++) {
-                if (k + d2 < len) cb_stage1(vt_cache, begin, start, k + d2, bases, flags, fns, is_nta);
-                if (k + d3 < len) cb_stage2(k + d3, bases, flags);
-                cb_update_fn rfn = fns[k];
-                if (__builtin_expect(rfn != NULL, 1)) {
-                    rfn(bases[k], map_tick, mt_out);
-                } else {
-                    void *p = begin[start + k];
-                    const uintptr_t *vt = *(const uintptr_t *const *)p;
-                    ((cb_update_fn)vt[vt_idx])(p, map_tick, mt_out);
-                }
+                if (k + d2 < len)
+                    cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, &last, &layout, is_nta);
+                if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, &layout);
+                cb_run_pending(ring[k & mask], items, k, layout.vt_idx, map_tick, mt_out);
             }
         }
         finish_fn(mt_out, start);

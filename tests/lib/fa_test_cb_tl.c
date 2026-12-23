@@ -19,12 +19,9 @@ static void *cb_coll_worker(void *arg) {
     memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
     for (int it = 0; it < ca->iters; it++) {
         for (int i = 0; i < ca->n_targets; i++) {
-            int32_t d = 0;
-            uint32_t g = 0;
-            cb_update_fn rfn = (cb_update_fn)(uintptr_t)0xdead;
-            cb_lookup_vt(cb_vt_cache, (uintptr_t)ca->targets[i].vt, &d, &g, &rfn);
-            if (d != ca->targets[i].delta || g != ca->targets[i].is_goocb ||
-                (uintptr_t)rfn != ca->targets[i].real_fn) {
+            CbVtEntry e = cb_lookup_vt((uintptr_t)ca->targets[i].vt, &fa_cbm);
+            if (e.delta != ca->targets[i].delta || e.is_goocb != ca->targets[i].is_goocb ||
+                (uintptr_t)e.real_fn != ca->targets[i].real_fn) {
                 ca->errs++;
                 return NULL;
             }
@@ -47,7 +44,7 @@ int fa_test_cb_vt_collision_stress(void) {
     static const uint8_t th_goocb[] = { 0x48, 0x81, 0xc7, 0x00, 0xfe, 0xff, 0xff, 0xe9, 0x10, 0x00, 0x00, 0x00 };
     static const uint8_t th_other[] = { 0x48, 0x83, 0xef, 0x40, 0xeb, 0x08 };
 
-    // Allocate vtable array large enough to guarantee a hash64 & 127 collision
+    // Allocate vtable array large enough to guarantee a slot collision
     uintptr_t (*vts)[4] = (uintptr_t (*)[4])calloc(512, sizeof(*vts));
     if (!vts) { fa_cbm = saved_cbm; return -1; }
 
@@ -55,7 +52,7 @@ int fa_test_cb_vt_collision_stress(void) {
     int first_for_slot[128];
     for (int s = 0; s < 128; s++) first_for_slot[s] = -1;
     for (int i = 0; i < 512; i++) {
-        uint32_t slot = (uint32_t)(hash64((uint64_t)(uintptr_t)&vts[i][0]) & 127U);
+        uint32_t slot = cb_vt_slot((uintptr_t)vts[i]);
         if (first_for_slot[slot] >= 0) {
             idx_a = first_for_slot[slot];
             idx_b = i;
@@ -98,12 +95,8 @@ int fa_test_cb_vt_collision_stress(void) {
 
 int fa_test_cb_lookup_null_vt(void) {
     ensure_init();
-    int32_t d = 99;
-    uint32_t g = 99;
-    cb_update_fn rfn = (cb_update_fn)(uintptr_t)0xdead;
-    memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
-    cb_lookup_vt(cb_vt_cache, 0, &d, &g, &rfn);
-    return (d == 0 && g == 0 && rfn == NULL) ? 0 : -1;
+    CbVtEntry e = cb_lookup_vt(0, &fa_cbm);
+    return (e.delta == 0 && !e.is_goocb && !e.real_fn) ? 0 : -1;
 }
 
 // Synthetic CB detour runtime harness
@@ -112,11 +105,7 @@ typedef struct {
     uint64_t magic;
     uint32_t id;
     uint32_t kind;
-    uint8_t  pad0[0x80];
-    void    *red_net;  // offset 0x90
-    uint8_t  pad1[0x10];
-    void    *grn_net;  // offset 0xa8
-    uint8_t  pad2[0x160];
+    uint8_t  body[0x200];
     uintptr_t *sub_vt; // offset 0x210 (528 bytes from base)
 } TestCbObj;
 
@@ -206,9 +195,12 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (tpage == MAP_FAILED) return -2;
 
-    // Thunk 0: add neg 528 to rdi + eb <rel8> -> stub at tpage+32 (exercises direct real_fn bypass)
+    // Exercise both decoded layouts. Mode 1 uses the smaller subobject offset.
+    const size_t sub = mode == 1 ? 0x200 : 0x210;
+    const size_t red = mode == 1 ? 0xb8 : 0xc8;
+    const size_t grn = mode == 1 ? 0x140 : 0x150;
     uint8_t *th0 = tpage;
-    int32_t d0 = -(int32_t)offsetof(TestCbObj, sub_vt);
+    int32_t d0 = -(int32_t)sub;
     th0[0] = 0x48; th0[1] = 0x81; th0[2] = 0xc7;
     memcpy(th0 + 3, &d0, 4);
     th0[7] = 0xeb;
@@ -252,12 +244,16 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
 
     for (int i = 0; i < n_items; i++) {
         objs[i].id = (uint32_t)i;
-        objs[i].red_net = &net_dummy[0];
-        objs[i].grn_net = &net_dummy[8];
-        if ((i % 3) == 0) {
+        // Mix adjacent hits, vtable changes and all four wire combinations.
+        if (i % 5 < 3) {
             objs[i].magic = 0xC0B00001ULL;
-            objs[i].sub_vt = vt_goocb;
-        } else if ((i % 3) == 1) {
+            uint8_t *base = (uint8_t *)&objs[i];
+            *(void **)(base + red) = (i & 1) ? NULL : &net_dummy[0];
+            *(void **)(base + grn) = (i & 2) ? NULL : &net_dummy[8];
+            *(uintptr_t **)(base + sub) = vt_goocb;
+            vec[i] = base + sub;
+            continue;
+        } else if (i % 5 == 3) {
             objs[i].magic = 0xC0B00002ULL;
             objs[i].sub_vt = vt_sub64;
         } else {
@@ -294,8 +290,8 @@ int fa_test_cb_detour_run(int mode, int batch, int d1, int d2, int d3,
     fa_cbm.vt_idx        = 2;
     fa_cbm.finish_addr   = (uintptr_t)&cb_test_finish;
     fa_cbm.goocb_delta   = d0;
-    fa_cbm.goocb_red_off = (uint32_t)offsetof(TestCbObj, red_net);
-    fa_cbm.goocb_grn_off = (uint32_t)offsetof(TestCbObj, grn_net);
+    fa_cbm.goocb_red_off = (uint32_t)red;
+    fa_cbm.goocb_grn_off = (uint32_t)grn;
     fa_cbm.goocb_valid   = 1;
     fa_cbm.valid         = 1;
 

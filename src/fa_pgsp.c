@@ -970,9 +970,7 @@ static void pgsp_record_cbm_common(void *cbm_ptr) {
                         void *obj = *p;
                         if (!ptr_in_pool(obj, pbase, psz)) continue;
                         uintptr_t vt = *(const uintptr_t *)obj;
-                        int32_t delta = 0;
-                        uint32_t is_goocb = 0;
-                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb, NULL);
+                        uint32_t is_goocb = cb_lookup_vt(vt, &fa_cbm).is_goocb;
                         if (!is_goocb) continue;
                         const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
                         if (!ptr_in_pool(cb, pbase, psz)) continue;
@@ -1051,9 +1049,7 @@ static void pgsp_record_cbm_common(void *cbm_ptr) {
                     pgsp_record_ptr(obj, sid, 2U);
                     if (do_ch) {
                         uintptr_t vt = *(const uintptr_t *)obj;
-                        int32_t delta = 0;
-                        uint32_t is_goocb = 0;
-                        cb_lookup_vt(cb_vt_cache, vt, &delta, &is_goocb, NULL);
+                        uint32_t is_goocb = cb_lookup_vt(vt, &fa_cbm).is_goocb;
                         if (is_goocb) {
                             const uint8_t *cb = (const uint8_t *)obj + fa_cbm.goocb_delta;
                             size_t cb_need = (size_t)(fa_cbm.goocb_red_off > fa_cbm.goocb_grn_off ? fa_cbm.goocb_red_off : fa_cbm.goocb_grn_off) + 8ULL;
