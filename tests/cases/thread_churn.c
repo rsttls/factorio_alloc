@@ -67,6 +67,11 @@ static void *detached_worker(void *arg) {
 int main(int argc, char **argv) {
     int threads = argc > 1 ? atoi(argv[1]) : env_int("FA_TEST_CHURN", 20000);
 
+    // A joined worker can still appear in /proc briefly after pthread_join.
+    // Take the baseline before creating any workers.
+    int threads_before = thread_count();
+    REQUIRE(threads_before > 0, "cannot read the thread count from /proc/self/status");
+
     // Warm up, then measure growth over many sequential threads
     for (int i = 0; i < 200; i++) {
         pthread_t t;
@@ -119,8 +124,6 @@ int main(int argc, char **argv) {
     }
 
     int done = 0;
-    int threads_before = thread_count();
-    REQUIRE(threads_before > 0, "cannot read the thread count from /proc/self/status");
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -136,8 +139,14 @@ int main(int argc, char **argv) {
     for (int ms = 0; ms < 20000 && __atomic_load_n(&done, __ATOMIC_ACQUIRE) < 500; ms++) usleep(1000);
     CHECK(__atomic_load_n(&done, __ATOMIC_ACQUIRE) == 500, "detached workers did not finish");
     // A finished worker still flushes its cache in TLS destructors, so wait until the threads are gone
-    for (int ms = 0; ms < 20000 && thread_count() > threads_before; ms++) usleep(1000);
-    CHECK(thread_count() == threads_before, "detached workers did not exit, %d threads left", thread_count());
+    int remaining = thread_count();
+    for (int ms = 0; ms < 20000 && remaining > threads_before; ms++) {
+        usleep(1000);
+        remaining = thread_count();
+    }
+    REQUIRE(remaining > 0, "cannot read the final thread count from /proc/self/status");
+    CHECK(remaining == threads_before, "thread count after detached workers was %d, expected %d",
+          remaining, threads_before);
 
     for (int i = 0; i < HANDOFF; i++) free((void *)handoff[i]);
     heap_check("after churn");
