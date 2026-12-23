@@ -1108,6 +1108,10 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     ensure_init();
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
+    int saved_stats = cfg_stats;
+    TlStats saved_totals = tl_totals;
+    tl_totals = (TlStats){0};
+    cfg_stats = batch == 4;
     int saved_children = cfg_tl_children;
     cfg_tl_children = 1;
     unsigned saved_attempts = tl_attempts;
@@ -1246,6 +1250,12 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     }
 
     fa_tlm = saved_tlm;
+    if (tl_totals.groups != (cfg_stats ? 5U : 0U) ||
+        tl_totals.empty_groups != (cfg_stats ? 1U : 0U) ||
+        tl_totals.lines != (cfg_stats ? 25U : 0U) ||
+        tl_totals.resyncs != (cfg_stats ? 1U : 0U)) ok = 0;
+    cfg_stats = saved_stats;
+    tl_totals = saved_totals;
     cfg_tl_children = saved_children;
     tl_plan = saved_plan;
     tl_attempts = saved_attempts;

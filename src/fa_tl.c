@@ -382,6 +382,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                 if (wide) wide(&walk, cur, sent, iter_ptr, &counts);
                 else tl_roll(&walk, cur, sent, iter_ptr, &counts, hint, 2);
             } else {
+                size_t lines = 0, resyncs = 0;
                 while (cur != sent) {
                     void *next = *(void *const *)cur;
                     *iter_ptr = next;
@@ -389,10 +390,12 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                         tl_prefetch_body(next, ndelta, hint, 2);
                     tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
                     cur = *iter_ptr;
-                    if (stats) {
-                        counts.lines++;
-                        counts.resyncs += cur != next;
-                    }
+                    ++lines;
+                    resyncs += cur != next;
+                }
+                if (stats) {
+                    counts.lines += lines;
+                    counts.resyncs += resyncs;
                 }
             }
 
