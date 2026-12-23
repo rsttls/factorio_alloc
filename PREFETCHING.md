@@ -5,7 +5,6 @@
 - **`FA_SCOUT`** — dedicated self-calibrating L3-pinned helper thread for `EntityOrderList::update` with optional `ElectricNetworkManager` / `FluidFlowManager` (`FA_SCOUT_MGR`) and dual-scout split pipeline (`FA_SCOUT_THREADS=2`).
 - **`FA_PIN_THREADS`** — automatic tick-thread and prefetcher CPU pinning (`src/fa_thread_pin.c`): pins the active tick thread (`Scenario::updateStep` / `EntityOrderList::update`, seamlessly following Main Menu → `GameUpdate` transitions) to `FA_MAIN_CPU` (or auto-selected highest-ranked primary core on the largest L3 domain), keeps all other game threads off that CPU via a `pthread_create` hook and `/proc/self/task` migration, and places `FA_SCOUT` thread(s) on `FA_SCOUT_CPU` (or the last allowed CPU(s) sharing that L3).
 - **`FA_CB_OPT`** — batched 3-stage AMAC prefetch pipeline for `ControlBehaviorManager::update` (kept alongside `FA_SCOUT`).
-- **`FA_TL_OPT`** — [transport line workers](#transport-line-workers) for Factorio 2.0 and 2.1+, with group batching, rolling lookahead and a zero-prefetch baseline.
 
 Both default to `0` (off) and silently remain inactive (`on=0`) on stripped binaries, non-Factorio processes, or unsupported functions. See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for slot-placement profiles, and [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
 
@@ -13,14 +12,14 @@ Both default to `0` (off) and silently remain inactive (`on=0`) on stripped bina
 
 ## Universal Binary Discovery (`src/fa_factorio.c`)
 
-At startup (only when `FA_SCOUT`, `FA_CB_OPT`, or `FA_PGSP_RECORD` is enabled on a Factorio process), `fa_factorio_discover()` resolves symbols from `.symtab` and decodes exact ABI & struct layouts from machine code:
+At startup (only when `FA_SCOUT`, `FA_CB_OPT`, `FA_PIN_THREADS`, or `FA_PGSP_RECORD` is enabled on a Factorio process), `fa_factorio_discover()` resolves symbols from `.symtab` and decodes exact ABI & struct layouts from machine code:
 
 - **Bounds-checked x86-64 instruction decoder:** Handles legacy prefixes, REX, `0f` / `0f 38` / `0f 3a` opcodes, ModRM, SIB (including `%r12` `0x24` encodings), displacements, and immediates.
 - **Safe variable-length auto-trampolines:** `fa_decode_prologue_len()` decodes instructions until `len >= 14` bytes (`<= 32`), rejecting any prologue containing RIP-relative addressing, branches, `ret`, or `int3`.
 - **Auto-decoded targets:**
   - `EntityOrderList::update` — parses list count `N` (`ELm<N>EE`) and argument signature (`2`-arg on 1.1 vs `3`-arg on 2.0/2.1+) from the mangled symbol (ignoring `.cold` clones), then decodes `ActiveEntitiesEntry` stride and `count` offset from instructions.
   - `ControlBehaviorManager::update` — decodes `begin`, `end`, `map_tick`, `mt_out` base & stride, `atomic_idx`, virtual-table call slot `vt_idx` (`vt[2]` `prepare` on 2.0, `vt[1]` `update` on 2.1), `MultithreadingOutput::finish`, and `GenericOnOffControlBehavior` thunk delta + `red`/`green` `CircuitNetwork` offsets.
-  - `TransportLineManager::update` — decodes group vector and sentinel offsets for `1.1` (`TransportLineUpdateState::update`), plus all 12 detour offsets, `node_delta`, and `ThreadContext` vtable pointer for `2.0`/`2.1+` (`FA_TL_OPT`).
+  - `TransportLineManager::update` — decodes group vector and sentinel offsets for PGSP recording on 2.x and the state pointer and group layout through `TransportLineUpdateState::update` on 1.1. Factorio owns the transport line loop.
   - `ElectricNetworkManager::update` — decodes Mode 1 `ElectricSourceGroup*` vector + `ESG::members` vector (`stride=0x30`) on `2.1+`, and Mode 2 `_Rb_tree` plus `ElectricNetwork::categories` (`cat_begin`/`cat_end`/`cat_stride`/`src_begin`/`src_end`) on `1.1` / `2.0`.
   - `FluidFlowManager::update` — handles both the shrink-wrapped `2.1+` fast-return guard (`pre=1`) and direct `2.0` prologue (`pre=0`), decoding `flag`, `begin`/`end`, and `2.1+` `seg_ptr_off`.
   - `HeatBufferManager::update` — decodes group vectors and buffer strides on both `1.1` and `2.0`/`2.1+`.
@@ -29,10 +28,10 @@ At startup (only when `FA_SCOUT`, `FA_CB_OPT`, or `FA_PGSP_RECORD` is enabled on
 Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was decoded:
 ```text
 # Factorio 2.1.28
-[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x10,end=0x18,tk=0x28,mt=0x30/0x38,atm=0x80,vt=1,goocb=-512(0xb8/0x140) | tlm:beg=0x28,end=0x30,sent=0x48(det=1) | enm:m1,fl=0x90,nl=0x28,sl=0x10,esg=0x38/0x40,mem=0x28/0x30(s=0x30) | ffm:fl=0x18,b=0x20/0x28,seg=0xa8,pre=1
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x10,end=0x18,tk=0x28,mt=0x30/0x38,atm=0x80,vt=1,goocb=-512(0xb8/0x140) | tlm:beg=0x28,end=0x30,sent=0x48 | enm:m1,fl=0x90,nl=0x28,sl=0x10,esg=0x38/0x40,mem=0x28/0x30(s=0x30) | ffm:fl=0x18,b=0x20/0x28,seg=0xa8,pre=1
 
 # Factorio 2.0.77
-[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48(det=1) | enm:m2,fl=0x60,nl=0x10,sl=0x10,tr=0x160/0x170,v=0x28/0x30 | ffm:fl=0x18,b=0x20/0x28,seg=0x0,pre=0
+[FA DISCOVER] eol:N=68,stride=0x58,cnt=0x50,3arg | cbm:beg=0x8,end=0x10,tk=0x38,mt=0x48/0x38,atm=0x40,vt=2,goocb=-528(0xc8/0x150) | tlm:beg=0x20,end=0x28,sent=0x48 | enm:m2,fl=0x60,nl=0x10,sl=0x10,tr=0x160/0x170,v=0x28/0x30 | ffm:fl=0x18,b=0x20/0x28,seg=0x0,pre=0
 
 # Factorio 1.1.110 SE
 [FA DISCOVER] eol:N=60,stride=0x20,cnt=0x18,2arg | cbm:off | tlm:v11,st=0x78,beg=0x18,end=0x20,sent=0x48 | enm:m2(v11),fl=0x0,nl=0x0,sl=0x10,tr=0x160/0x170,v=0x28/0x30 | ffm:off
@@ -185,32 +184,6 @@ LD_PRELOAD=/path/to/libfactorio_alloc.so \
 | :--- | :---: | :--- |
 | `FA_PIN_THREADS` | `0` | `0`=off; `1`=pin the active tick thread to one core, move all other game threads to the remaining CPUs of the process, and place `FA_SCOUT` on `FA_SCOUT_CPU` (or the last allowed L3-peer CPU when auto); `2`=also confine other game threads to the tick thread's L3 cache domain (e.g., X3D CCD0 without needing external `taskset`). |
 | `FA_MAIN_CPU` | `-1` *(auto)* | Explicit logical CPU for the active tick thread (`-1`=auto primary SMT thread with largest L3, highest CPPC/preferred-core rank or max frequency, avoiding CPU 0). |
-
-### Transport line workers
-
-On Factorio 2.0 and 2.1+, the installer selects a `TransportLineManager::update` worker once. Version 1.1 and manual PGSP recording leave the detour off. Keep the native default for general use. All seven configurations in the [batch-8 comparison](BENCHMARKS.md#interleaved-tl-comparison) increased mean transport line update time on both CPUs with diagnostics enabled.
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `FA_TL_OPT` | `0` | `0` leaves the native update in place. `1` uses rolling T0 body hints, `2` uses rolling NTA body hints, `3` uses one-ahead T0 hints, and `4` batches groups without prefetching or calibration. |
-| `FA_TL_BATCH` | `1` | Maximum groups per atomic claim, clamped to 1–16. |
-| `FA_TL_PREFETCHW` | `0` | Set to `1` to replace the first two body hints, including group heads, and active child hints with `PREFETCHW` on CPUs with PRFCHW. Only modes 1 and 3 accept write hints. Mode 2 always uses NTA for the body. Unsupported CPUs keep the selected read policy. |
-| `FA_TL_D1` | `2` | Rolling body lookahead in transport lines, clamped to 2–4. |
-| `FA_TL_D2` | `D1 / 2` | Child lookahead, clamped to 1 through D1 inclusive. The default rounds down. At D2 = D1 the body and child hints run in the same iteration. |
-| `FA_TL_LINES` | `2` | Rolling body burst, 2–4 cache lines. The optional third and fourth hints use NTA at `+0x80` and `+0xc0` when the sampled body covers those offsets. |
-| `FA_TL_CHILDREN` | `0` | In rolling modes, hint the first cache line of up to 0, 1 or 2 ranked children using T0 or the selected write policy. |
-
-**Group claims.** Workers estimate the remaining group count before claiming a batch. Up to 64 remaining groups cap the claim at four. Up to 16 cap it at one. Only the atomic increment assigns ownership. Within a claim, modes 1–3 prefetch the header two groups ahead and the first two cache lines of the next group’s head when that group is nonempty. A claim of one cannot prefetch another group. Empty groups still call `finish` once and leave their iterator and context slots untouched.
-
-**Line traversal.** Modes 1 and 2 seed an eight-slot ring and advance one new link per iteration while the list is stable. The worker follows verified links in its own group even when a transport line lies outside the allocator pool. Pool checks still protect calibrated child reads. The game can unlink a later node without moving the immediate successor. At D1 of 3 or 4 the worker therefore checks one or two cached links before using the far cursor. Every mode publishes the successor before the callback and reloads the live iterator afterward. Only that iterator controls dispatch. Mode 3 uses a fixed two-line burst for the next body and skips the ring and child calibration. All body bursts, including next-group heads, add a T0 hint at the list node if its cache line lies outside the burst. The check accounts for unaligned bases.
-
-**Calibration.** Modes 1 and 2 sample up to 16 nonempty groups when diagnostics, extra body lines or child hints are requested. Same-arena neighbors are excluded. Child hints require a uniform sample, a node offset matching the decoded adjustment and at least one candidate. A worker copies the top offsets in score order. A field crossing onto another page needs a live-page check. One unsigned comparison and a conditional move redirect an out-of-pool target to the transport line. Candidate scores measure pointer frequency and diversity. An offset alone cannot identify a hot CompactDeque buffer.
-
-**Exit diagnostics.** Set `FA_STATS=1`. The final `[FA]` line shows the requested mode, batch cap and installation status, for example `tl=1(b=8,on=1)`. The discovery field `det=1` only confirms a compatible layout. An installed detour also prints one `[FA TL]` line.
-
-- `groups`, `empty_groups` and `lines` are process totals. `avg_len` divides line visits by all groups, including empty ones. `resyncs` counts iterator changes and detected window mismatches.
-- `attempts`, `body_bytes`, `node_off`, `decoded_off`, `n_ch` and `ch` describe calibration and the ranked offsets. Compare the sampled `node_off` with `decoded_off` (the negated node adjustment). Unpublished samples report zero size and child count.
-- `used_ch`, `write`, `d1`, `d2` and `body_lines` describe the final effective hint settings. A zero child distance indicates no child hints. The body width excludes the two-line cross-group head hint.
 
 ### `FA_CB_OPT` (`ControlBehaviorManager` Pipeline)
 | Variable | Default | Description |

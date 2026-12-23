@@ -40,23 +40,6 @@ static void ensure_init(void) {
         cfg_cb_d1          = env_flag("FA_CB_D1",          16);
         cfg_cb_d2          = env_flag("FA_CB_D2",          10);
         cfg_cb_d3          = env_flag("FA_CB_D3",          4);
-        cfg_tl_opt         = env_flag("FA_TL_OPT",         0);
-        cfg_tl_batch       = env_flag("FA_TL_BATCH",       1);
-        cfg_tl_prefetchw   = env_flag("FA_TL_PREFETCHW",   0) == 1;
-        cfg_tl_children    = env_flag("FA_TL_CHILDREN",    0);
-        if (cfg_tl_children < 0 || cfg_tl_children > 2) cfg_tl_children = 0;
-        cfg_tl_d1          = env_flag("FA_TL_D1",          2);
-        if (cfg_tl_d1 < 2) cfg_tl_d1 = 2;
-        if (cfg_tl_d1 > 4) cfg_tl_d1 = 4;
-        cfg_tl_d2          = env_flag("FA_TL_D2",          cfg_tl_d1 / 2);
-        if (cfg_tl_d2 < 1) cfg_tl_d2 = 1;
-        if (cfg_tl_d2 > cfg_tl_d1) cfg_tl_d2 = cfg_tl_d1;
-        cfg_tl_lines       = env_flag("FA_TL_LINES",       2);
-        if (cfg_tl_lines < 2 || cfg_tl_lines > 4) cfg_tl_lines = 2;
-        if (cfg_tl_opt < 0) cfg_tl_opt = 0;
-        if (cfg_tl_opt > 4) cfg_tl_opt = 4;
-        if (cfg_tl_batch < 1) cfg_tl_batch = 1;
-        if (cfg_tl_batch > 16) cfg_tl_batch = 16;
         cfg_scout          = env_flag("FA_SCOUT",          0);
         cfg_scout_pipe     = env_flag("FA_SCOUT_PIPE",     0);
         cfg_fb_budget      = env_flag("FA_FB_BUDGET",      0);
@@ -540,7 +523,7 @@ static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
     fa_pin_init();
-    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
+    if (cfg_target_proc && (pgsp_rec_active || cfg_cb_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
         fa_factorio_discover();
     }
     // When installed, worker zero in the replacement owns CBM recording.
@@ -549,7 +532,6 @@ static void on_load(void) {
     if (pgsp_rec_active) {
         install_pgsp_hooks();
     } else {
-        install_tl_detour();
         install_scout_hook();
     }
     install_pin_hook();
@@ -597,7 +579,6 @@ static void on_exit_stats(void) {
     char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
-    if (tl_detour_active) tl_print_stats();
     char sbuf[1024];
     scout_format_stats(sbuf, sizeof(sbuf));
     if (sbuf[0]) fa_write_stderr(sbuf, strlen(sbuf));
@@ -619,7 +600,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | hot-hw: %.1f MiB | cold-hw: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) tl=%d(b=%d,on=%d) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) symcat=%d sshard=%d tier=%d htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) scout=%d(on=%d,mgr=%d,thr=%d) pin=%d(on=%d,cpu=%d) pghops=%d pgext=%d pgchk=%d pgcold=%d pghs=%d build=%s\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -636,7 +617,6 @@ static void on_exit_stats(void) {
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cb_write_active, fa_cbm.goocb_state_off,
-        cfg_tl_opt, cfg_tl_batch, tl_detour_active,
         cfg_scout, scout_detour_active, cfg_scout_mgr, cfg_scout_threads,
         cfg_pin_threads, fa_pin_is_enabled(), fa_pin_main_cpu(),
         cfg_pgsp_hops, cfg_pgsp_ext, cfg_pgsp_chunk, cfg_pgsp_cold_tier, cfg_pgsp_hot_slice,

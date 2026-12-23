@@ -562,14 +562,6 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
-static int            cfg_tl_opt       = 0;  // 0=off, 1=rolling T0, 2=rolling NTA, 3=one ahead, 4=batch only
-static int            cfg_tl_batch     = 1;  // 1..16 groups per lock xadd
-static int            cfg_tl_prefetchw = 0;  // write hints on supported CPUs
-static int            cfg_tl_children  = 0;  // 0..2 ranked child fields
-static int            cfg_tl_d1        = 2;  // 2..4 body distance
-static int            cfg_tl_d2        = 1;  // 1..D1 child distance
-static int            cfg_tl_lines     = 2;  // 2..4 body cache lines
-static int            tl_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -842,7 +834,6 @@ static void    pgsp_replay_finish(Arena *a, uint16_t aid);
 static void    pgsp_write_profile(void);
 static void    install_pgsp_hooks(void);
 static void    install_cbm_detour(void);
-static void    install_tl_detour(void);
 static void    install_scout_hook(void);
 static void    fa_pin_init(void);
 static void    install_pin_hook(void);

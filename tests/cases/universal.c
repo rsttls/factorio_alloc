@@ -584,15 +584,6 @@ int main(void) {
         free(enm1_hdr); free(sub2); free(esg_vec); free(sub1); free(net1);
     }
 
-    // FA_TL_OPT detour checks across all modes
-    for (int m = 1; m <= 4; m++) {
-        for (int b = 1; b <= 4; b += 3) {
-            int vis = 0, fin = 0;
-            CHECK(fa_test_tl_detour_run(m, b, &vis, &fin) == 1 && vis == 4 && fin == 2,
-                  "FA_TL_OPT live iterator mutation and ctx restore");
-        }
-    }
-
     // Dual scout topology selection and SPSC ring chase checks
     int c0 = -9, c2 = -9, rej = -9;
     CHECK(fa_test_scout_pick_second_cpu(&c0, &c2, &rej) == 1 && rej == -1, "scout_pick_second_cpu distinct/reject check");

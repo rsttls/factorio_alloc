@@ -2,13 +2,13 @@
 
 Unless a section specifies otherwise, benchmarks ran on the Ryzen 5 5500 server (`rsttls@192.168.1.130`: AMD Ryzen 5 5500 Zen 3, 6C/12T, 16 MiB L3, 15 GiB RAM, `6 × 1 GiB` static HugeTLB, Fedora 45 / Linux `7.3.6-3.cachyserver1.fc45.x86_64`) with `free_hugepages == 6` verified before and after every run and 100% identical simulation checksums across all compared configs.
 
-See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT`, `FA_CB_OPT` and `FA_TL_OPT`.
+See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v2, and [PREFETCHING.md](PREFETCHING.md) for `FA_SCOUT` and `FA_CB_OPT`.
 
 ---
 
 ## Transport line prefetching
 
-**Keep the native worker (`FA_TL_OPT=0`) as the default.** Each of the seven batch-8 configurations increased the geometric mean of `transportLinesUpdate` time on both CPUs. The clearest regression was on `ammo`, where even the worker without hints took 10.88% longer on Ryzen and 9.11% longer on Intel.
+**The TL detour has been retired.** The mode and batch labels below describe historical builds. Each of the seven batch-8 configurations increased the geometric mean of `transportLinesUpdate` time on both CPUs. The clearest regression was on `ammo`, where even the worker without hints took 10.88% longer on Ryzen and 9.11% longer on Intel.
 
 ### Interleaved TL comparison
 
@@ -65,15 +65,6 @@ Both server sections of `results_a03eb29_tl1.md` identify `a03eb29` despite the 
 | Intel | `prom` | 59.9 | 16.683 | 1.099 | 6.59% |
 
 All 16 runs exited successfully. Each first-repetition discovery log showed `tlm:beg=0x28,end=0x30,sent=0x48(det=1)`. This confirms layout discovery. The report omits the final `[FA]` line, so installation and batch size are unverified. It also lacks a TL-off control, simulation checksums and HugeTLB availability checks. These timings cannot establish a speedup or validate the later worker changes.
-
-### Next comparison
-
-Start with `ammo` and `abucnasty` on each CPU. Use a clean build with the [specialized workers](PREFETCHING.md#transport-line-workers) from `a8a9118` or later. Verify installation and checksums with diagnostics enabled, then time all arms with `FA_STATS=0`. To estimate the cost of diagnostics, repeat the native and batch-8 mode 4 pair with `FA_STATS=1` in the same session.
-
-1. Compare mode 4 at batch caps 1, 4 and 8 against native. Batch 1 measures the detour without multi-group claims. Larger caps test scheduling changes with hints still disabled.
-2. At the best cap and at 1, compare mode 3 with writes off and on against mode 4. Batch 1 excludes cross-group hints. Confirm any improvement on `clux` and `prom` before tuning deeper lookahead.
-
-Keep CB, Scout and PGSP off. Rotate candidates and interleave native controls around each one. Report checksums, UPS, ms/tick, `transportLinesUpdate`, `entityUpdate`, cycles and L1 loads per repetition. Normalize against the mean of the neighboring controls for the same host and save.
 
 ---
 

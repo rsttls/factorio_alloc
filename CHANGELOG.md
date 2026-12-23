@@ -2,20 +2,11 @@
 
 Changes since public release `22b329b`.
 
-## Transport line prefetching
+## Transport line detour retired
 
-The [TL detour](PREFETCHING.md#transport-line-workers) remains opt-in with `FA_TL_OPT=0` and `FA_TL_BATCH=1` by default. Write hints and child hints are separate opt-ins. The [mode 1 report](BENCHMARKS.md#mode-1-before-tl-worker-specialization) predates these changes. The [interleaved TL comparison](BENCHMARKS.md#interleaved-tl-comparison) covers all four detour modes with the batch cap set to 8.
+Removed `FA_TL_OPT`, its tuning flags, replacement workers and exit counters. The [interleaved comparison](BENCHMARKS.md#interleaved-tl-comparison) at `ed41248-dirty` matched all 112 candidate checksums within each host and save. All seven batch-8 configurations increased mean transport line time on both CPUs. Even one-ahead write hints cost 1.55% on Ryzen and 0.88% on Intel versus native. The earlier experiments below describe older builds.
 
-- `d1c6186` and `7898ae0` specialized the workers, bypassed calibration in mode 3 and removed duplicate tail hints.
-- `a496660` added mode 4 for batching without hints, plus a single `[FA TL]` exit summary under `FA_STATS=1`.
-- `241e65a` tapered group claims, restricted cross-group hints to owned groups, skipped context and iterator writes for empty groups and shared the CPU-gated write hint with CB.
-- `49572cd` bounded calibration retries at 16, excluded same-arena neighbors and ranked child fields by score. PGSP and Scout retain their original ordering.
-- `18a2828` added rolling lookahead in modes 1 and 2, staged up to two child hints and replaced the variable body loop with fixed bursts. A callback can change a later link without moving the live iterator, so deeper windows validate saved links before reuse.
-- `110312f` reserves TL writes for modes 1 and 3. Mode 2 keeps NTA body reads even if `FA_TL_PREFETCHW=1`. `6b0248f` clamps D1 to 2–4 and D2 to 1–D1. Equal distances use the slot just populated by the body stage.
-- `f896829` adds a T0 hint when the list node lies beyond the body burst, including on unaligned allocations. `903cddd` follows verified links during seeding and steady traversal without consulting the allocator bitmap. Child fields on another page still require a live-page check.
-- `ed41248` and `a8a9118` accumulate line and resync counts per group in modes 3 and 4. With diagnostics off, both modes select workers without per-line counter updates.
-
-All 44 quick tests and 19 Python tests passed. Targeted checks passed under GCC, Clang and UBSan. At `ed41248-dirty`, all 112 candidate runs matched the native checksum on the same host and save. With diagnostics enabled, all seven configurations increased mean TL time on both CPUs. One-ahead write hints reduced the batch-only penalty, but TL time still rose 1.55% on Ryzen and 0.88% on Intel versus native. The [next comparison](BENCHMARKS.md#next-comparison) isolates batch size with diagnostics off.
+Factorio now runs its own transport line loop. Manual PGSP recording still discovers and wraps the original manager on 1.1 and 2.x. Scout and PGSP retain their existing child ordering and deeper probes.
 
 ## Control behavior prefetching (2026-12-23)
 

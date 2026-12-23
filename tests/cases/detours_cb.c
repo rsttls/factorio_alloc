@@ -1,4 +1,4 @@
-// Tests for CB (fa_cb.c) and TL (fa_tl.c) detours, thunks, collisions, and MT stress
+// Tests for CB (fa_cb.c) detours, thunks, collisions, and MT stress
 #include "common.h"
 
 static void child_cb_null_vt(void) {
@@ -105,36 +105,15 @@ static void test_cb_detour_runtime(void) {
     }
 }
 
-static void test_tl_detour_runtime(void) {
-    int visits = 0, finishes = 0, cal_state = 0, errs = 0;
-    CHECK(fa_test_tl_cursor() == 0, "TL rolling cursor after immediate and deeper mutations");
-    const int n_groups = 83;
-    const int exp_visits = n_groups * 12;
-
-    // All TL modes across batch sizes 1, 4, 8, 16 with 4 workers and corrupt child pointers
-    int batches[] = { 1, 4, 8, 16 };
-    for (int mode = 1; mode <= 4; mode++) {
-        for (size_t bi = 0; bi < sizeof(batches) / sizeof(batches[0]); bi++) {
-            int b = batches[bi];
-            CHECK(fa_test_tl_detour_mt(mode, b, n_groups, 4, 1,
-                                       &visits, &finishes, &cal_state, &errs) == 0 &&
-                  visits == exp_visits && finishes == n_groups && cal_state == (mode >= 3 ? 0 : 2) && errs == 0,
-                  "tl detour mode=%d batch=%d visits=%d fin=%d cal=%d errs=%d",
-                  mode, b, visits, finishes, cal_state, errs);
-        }
-    }
-}
-
 int main(void) {
     if (!has_test_hooks()) {
-        printf("detours_cb_tl: needs an FA_TESTING build, skipping\n");
-        return test_finish("detours_cb_tl");
+        printf("detours_cb: needs an FA_TESTING build, skipping\n");
+        return test_finish("detours_cb");
     }
 
     test_cb_thunks_and_collisions();
     test_cb_detour_runtime();
-    test_tl_detour_runtime();
 
     heap_check("end");
-    return test_finish("detours_cb_tl");
+    return test_finish("detours_cb");
 }

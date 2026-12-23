@@ -926,7 +926,7 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             uint8_t next_st = (plan->state == 0U) ? 1U : 2U;
             FaListPlan tmp;
             if (fa_calibrate_list_with_hubs(node, sent, 0, pbase, hw_bytes, &tmp,
-                                            keep ? scout_keep_add : NULL, 0)) {
+                                            keep ? scout_keep_add : NULL)) {
                 tmp.state = next_st;
                 scout_eol_plan_put(k, &tmp);
                 plan = scout_eol_plan_get(k);
