@@ -743,8 +743,9 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
             bits = bm[w];
         }
         b = (uint32_t)__builtin_ctzll(bits);
-        bm[w] &= ~(1ULL << b);
-        if (w == pm->hint_word && bm[w] == 0) pm->hint_word = (uint16_t)(w + 1U);
+        uint64_t left = bm[w] & ~(1ULL << b);
+        __atomic_store_n(&bm[w], left, __ATOMIC_RELAXED);
+        if (w == pm->hint_word && left == 0) pm->hint_word = (uint16_t)(w + 1U);
     } else {
         w = pm->hint_word;
         while (w < nw && bm[w] == 0) w++;
@@ -754,8 +755,9 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
         }
         uint64_t bits = bm[w];
         b = (uint32_t)__builtin_ctzll(bits);
-        bm[w] = bits & (bits - 1ULL);
-        pm->hint_word = (uint16_t)(bm[w] ? w : (w + 1U));
+        uint64_t left = bits & (bits - 1ULL);
+        __atomic_store_n(&bm[w], left, __ATOMIC_RELAXED);
+        pm->hint_word = (uint16_t)(left ? w : (w + 1U));
     }
     a->cur_pidx = pidx;
     a->cur_slot = (w << 6) + b;
@@ -870,11 +872,12 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
     uint32_t w = slot >> 6;
     uint32_t b = slot & 63U;
     uint64_t mask = 1ULL << b;
-    if (__builtin_expect((pm->bm[w] & mask) != 0, 0)) {
+    uint64_t word = pm->bm[w];
+    if (__builtin_expect((word & mask) != 0, 0)) {
         futex_unlock(&a->lock);
         abort();
     }
-    pm->bm[w] |= mask;
+    __atomic_store_n(&pm->bm[w], word | mask, __ATOMIC_RELAXED);
     if (w < pm->hint_word) pm->hint_word = (uint16_t)w;
     uint32_t fc = ++pm->free_count;
     if (fc == 1U) {
@@ -904,6 +907,43 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
     }
 }
 
+// Keeps a small block in the magazine of a worker thread. Returns 0 when it belongs
+// back in its arena. Not inlined, otherwise free saves registers on the main thread too.
+__attribute__((noinline))
+static int wtls_free(void *p, uintptr_t off, uint32_t head, const PageMeta *pm) {
+    if (__builtin_expect(__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD, 0)) abort();
+    uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(aid >= MAX_ARENAS, 0)) abort();
+    uint32_t ssz = arenas[aid].slot_size;
+    if (ssz > 8256U) return 0;
+    WtlsCache *wc = wtls_get_or_init();
+    if (__builtin_expect(wc == NULL, 0)) return 0;
+
+    uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + pm->base_bias;
+    if (__builtin_expect(off < slab_data_off, 0)) abort();
+    uintptr_t coff = off - slab_data_off;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
+    if (__builtin_expect(slot >= pm->num_slots || (size_t)slot * ssz != coff, 0)) abort();
+    // Another thread freed this slot already, two owners would get it
+    uint64_t word = __atomic_load_n(&pm->bm[slot >> 6], __ATOMIC_RELAXED);
+    if (__builtin_expect((word >> (slot & 63U)) & 1U, 0)) abort();
+
+    WtlsBucket *bk = &wc->b[aid & (WTLS_BUCKETS - 1)];
+    if (bk->count == 0) {
+        bk->arena_id = aid;
+        bk->ptrs[0] = p;
+        bk->count = 1;
+        return 1;
+    }
+    if (bk->arena_id != aid) return 0;
+    for (uint16_t j = 0; j < bk->count; j++) {
+        if (__builtin_expect(bk->ptrs[j] == p, 0)) abort();
+    }
+    if (bk->count >= WTLS_DEPTH) return 0;
+    bk->ptrs[bk->count++] = p;
+    return 1;
+}
+
 static inline void dispatch_free(void *p) {
     if (!p) return;
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -914,44 +954,7 @@ static inline void dispatch_free(void *p) {
         if (__builtin_expect(pkind == KIND_SLAB_HEAD || pkind == KIND_SLAB_TAIL, 1)) {
             uint32_t head = page_metas[pidx].head_page;
             PageMeta *pm  = &page_metas[head];
-            if (__builtin_expect(cfg_wtls && !tls_is_main, 0)) {
-                if (__builtin_expect(__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD, 0)) {
-                    abort();
-                }
-                uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
-                if (__builtin_expect(aid >= MAX_ARENAS, 0)) abort();
-                uint32_t ssz = arenas[aid].slot_size;
-                if (ssz <= 8256U) {
-                    WtlsCache *wc = wtls_get_or_init();
-                    if (__builtin_expect(wc != NULL, 1)) {
-                        uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + pm->base_bias;
-                        if (__builtin_expect(off < slab_data_off, 0)) {
-                            abort();
-                        }
-                        uintptr_t coff = off - slab_data_off;
-                        uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
-                        if (__builtin_expect(slot >= pm->num_slots || (size_t)slot * ssz != coff, 0)) {
-                            abort();
-                        }
-                        WtlsBucket *bk = &wc->b[aid & (WTLS_BUCKETS - 1)];
-                        if (bk->count == 0) {
-                            bk->arena_id = aid;
-                            bk->ptrs[0] = p;
-                            bk->count = 1;
-                            return;
-                        }
-                        if (bk->arena_id == aid) {
-                            for (uint16_t j = 0; j < bk->count; j++) {
-                                if (__builtin_expect(bk->ptrs[j] == p, 0)) abort();
-                            }
-                            if (bk->count < WTLS_DEPTH) {
-                                bk->ptrs[bk->count++] = p;
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
+            if (__builtin_expect(cfg_wtls && !tls_is_main, 0) && wtls_free(p, off, head, pm)) return;
             arena_free_direct(off, pidx, head, pm);
             return;
         }

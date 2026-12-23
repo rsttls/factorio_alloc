@@ -120,6 +120,20 @@ static void double_free_two_workers(void) {
     pthread_join(t, NULL);
 }
 
+// The flush at thread exit would notice as well, but by then the block has two owners
+static void *worker_free_and_exit(void *arg) {
+    free(arg);
+    _exit(9);
+}
+
+static void double_free_main_then_worker(void) {
+    void *p = malloc(100);
+    free(p);
+    pthread_t t;
+    if (pthread_create(&t, NULL, worker_free_and_exit, p) != 0) _exit(2);
+    pthread_join(t, NULL);
+}
+
 static void *cached_p;
 static int stage;
 
@@ -170,6 +184,7 @@ static const Case cases[] = {
     { "realloc of a stack pointer",                   realloc_foreign_stack,       0 },
     { "double free on one worker thread",             double_free_on_worker,       0 },
     { "double free from two worker threads",          double_free_two_workers,     0 },
+    { "double free, main thread then worker",         double_free_main_then_worker, 0 },
     { "double free, worker cache then main thread",   double_free_worker_then_main, 1 },
     { "free of a stack pointer",                      free_foreign_stack,          1 },
     { "double free of an OS fallback block",          double_free_os,              1 },
