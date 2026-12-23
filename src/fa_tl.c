@@ -131,12 +131,20 @@ void tl_prefetch_pair(const uint8_t *base, TlHint hint) {
     }
 }
 
+// The burst covers consecutive cache lines starting with the line containing
+// base. An unaligned base can put the node beyond the burst even at +0x78.
+static inline int tl_node_needs_hint(uintptr_t base, uintptr_t node, unsigned lines) {
+    return node - (base & ~(uintptr_t)63) >= (uintptr_t)lines * 64;
+}
+
 static inline __attribute__((always_inline))
 void tl_prefetch_body(const void *node, intptr_t delta, TlHint hint, unsigned lines) {
     const uint8_t *base = (const uint8_t *)node + delta;
     tl_prefetch_pair(base, hint);
     if (lines >= 3) __builtin_prefetch(base + 128, 0, 0);
     if (lines >= 4) __builtin_prefetch(base + 192, 0, 0);
+    if (__builtin_expect(tl_node_needs_hint((uintptr_t)base, (uintptr_t)node, lines), 0))
+        __builtin_prefetch(node, 0, 3);
 }
 
 // The pool snapshot ends at a page boundary. An aligned pointer-sized
@@ -344,7 +352,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                 }
                 const uint8_t *next_sent = (const uint8_t *)groups_beg[g + 1U] + sent_off;
                 const uint8_t *head = *(const uint8_t *const *)next_sent;
-                if (head != next_sent) tl_prefetch_pair(head + ndelta, hint);
+                if (head != next_sent) tl_prefetch_body(head, ndelta, hint, 2);
             }
 
             uint8_t *sent = grp + sent_off;
@@ -380,7 +388,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                     void *next = *(void *const *)cur;
                     *iter_ptr = next;
                     if (mode == 3 && next != sent)
-                        tl_prefetch_pair((const uint8_t *)next + ndelta, hint);
+                        tl_prefetch_body(next, ndelta, hint, 2);
                     tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
                     cur = *iter_ptr;
                     if (stats) {

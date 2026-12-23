@@ -1044,6 +1044,14 @@ int fa_test_tl_cursor(void) {
                  .delta = -(intptr_t)offsetof(TestTlLine, node), .update = test_tl_mock_upd,
                  .children = {8, 16} };
     int errors = 0;
+    for (unsigned width = 2; width <= 4; ++width) {
+        for (uintptr_t bias = 0; bias < 64; bias += 8) {
+            uintptr_t base = 0x1000 + bias, end = 0x1000 + width * 64;
+            if (tl_node_needs_hint(base, base + 0x18, width) ||
+                tl_node_needs_hint(base, end - 8, width) ||
+                !tl_node_needs_hint(base, end, width)) errors++;
+        }
+    }
     for (unsigned d = 2; d <= 4; ++d) {
         w.d1 = d;
         for (unsigned lag = 1; lag <= d; ++lag) {
