@@ -17,7 +17,21 @@ typedef struct {
 } FaTlThreadContext;
 
 static FaListPlan tl_plan;
-static int        tl_plan_cal_state; // 0=uncalibrated, 1=calibrating, 2=ready
+enum { TL_PENDING, TL_SAMPLING, TL_READY, TL_EXHAUSTED };
+static int tl_plan_cal_state;
+static unsigned tl_attempts;
+
+typedef struct {
+    uint32_t first, second;
+} TlChildren;
+
+static inline TlChildren tl_children(const FaListPlan *plan, unsigned count) {
+    // Offset zero is excluded by the sampler.
+    return (TlChildren){
+        count && plan->n_children ? plan->ch[0].off : 0,
+        count >= 2 && plan->n_children >= 2 ? plan->ch[1].off : 0
+    };
+}
 
 typedef struct {
     uint64_t groups, empty_groups, lines, resyncs;
@@ -39,18 +53,23 @@ static void tl_format_stats(char *buf, size_t cap) {
     unsigned long long empty = __atomic_load_n(&tl_totals.empty_groups, __ATOMIC_RELAXED);
     unsigned long long lines = __atomic_load_n(&tl_totals.lines, __ATOMIC_RELAXED);
     unsigned long long resyncs = __atomic_load_n(&tl_totals.resyncs, __ATOMIC_RELAXED);
-    int ready = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) == 2;
-    unsigned n = ready ? tl_plan.n_children : 0;
+    int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
+    int stable = state == TL_READY || state == TL_EXHAUSTED;
+    unsigned n = stable ? tl_plan.n_children : 0;
+    unsigned used = state == TL_READY ? n : 0;
+    if (used > (unsigned)cfg_tl_children) used = (unsigned)cfg_tl_children;
     char offsets[FA_MAX_CHILDREN * 8 + 1] = {0};
     size_t pos = 0;
     for (unsigned i = 0; i < n; ++i)
         pos += (size_t)snprintf(offsets + pos, sizeof(offsets) - pos, "%s0x%x",
                                 i ? "," : "", tl_plan.ch[i].off);
     snprintf(buf, cap, "[FA TL] groups=%llu empty_groups=%llu lines=%llu avg_len=%.3f "
-             "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu write=%d\n",
+             "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu write=%d "
+             "attempts=%u used_ch=%u\n",
              groups, empty, lines, groups ? (double)lines / groups : 0.0,
-             ready ? tl_plan.body_bytes : 0, ready ? tl_plan.node_off : 0,
-             0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs, tl_write_active);
+             stable ? tl_plan.body_bytes : 0, stable ? tl_plan.node_off : 0,
+             0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs, tl_write_active,
+             __atomic_load_n(&tl_attempts, __ATOMIC_RELAXED), used);
 }
 
 static void tl_print_stats(void) {
@@ -63,15 +82,21 @@ static void tl_print_stats(void) {
 // until a later group sees the published plan. Short lists can fail sampling.
 static __attribute__((noinline)) int tl_try_calibrate(const void *cur, const void *sent,
                                                       uintptr_t pbase, size_t hw_bytes) {
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&tl_plan_cal_state, &expected, 1, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return expected == 2;
+    int expected = TL_PENDING;
+    if (!__atomic_compare_exchange_n(&tl_plan_cal_state, &expected, TL_SAMPLING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return expected;
 
+    unsigned attempt = __atomic_add_fetch(&tl_attempts, 1, __ATOMIC_RELAXED);
     FaListPlan tmp;
-    int ok = fa_calibrate_list_plan(cur, sent, 1, pbase, hw_bytes, &tmp);
-    if (ok) tl_plan = tmp;
-    __atomic_store_n(&tl_plan_cal_state, ok ? 2 : 0, __ATOMIC_RELEASE);
-    return ok;
+    int sampled = fa_calibrate_list_with_hubs(cur, sent, 0, pbase, hw_bytes, &tmp, NULL, 1);
+    // Keep the last sample for diagnostics, even if its layout was unusable.
+    // Workers may only read it after a terminal state has been published.
+    if (sampled) tl_plan = tmp;
+    int usable = sampled && tmp.uniform && tmp.n_children &&
+                 tmp.node_off == 0U - (uint32_t)fa_tlm.node_delta;
+    int state = usable ? TL_READY : attempt >= 16 ? TL_EXHAUSTED : TL_PENDING;
+    __atomic_store_n(&tl_plan_cal_state, state, __ATOMIC_RELEASE);
+    return state;
 }
 
 // A stale estimate can only change the size of the next exclusive claim.
@@ -111,19 +136,36 @@ void tl_prefetch_lines(const uint8_t *base, uint32_t lines, TlHint hint) {
     }
 }
 
-static inline void tl_prefetch_children(const FaListPlan *pl, const uint8_t *obj,
+// The pool snapshot ends at a page boundary. An aligned pointer-sized
+// load cannot straddle two allocator pages.
+static inline int tl_word_live(uintptr_t addr, uintptr_t pbase, size_t hw_bytes) {
+    uintptr_t off = addr - pbase;
+    if ((addr & (sizeof(void *) - 1U)) || off >= hw_bytes) return 0;
+    size_t page = off >> PAGE_SHIFT;
+    return (__atomic_load_n(&page_live_bm[page >> 6], __ATOMIC_ACQUIRE) >> (page & 63U)) & 1U;
+}
+
+static inline uintptr_t tl_child_target(uintptr_t child, uintptr_t obj,
                                         uintptr_t pbase, size_t hw_bytes) {
-    if (!fa_safe_mem(obj, pl->body_bytes, pbase, hw_bytes)) return;
-    for (uint8_t c = 0; c < pl->n_children; c++) {
-        const void *cp = *(const void *const *)(obj + pl->ch[c].off);
-        size_t need = (pl->ch[c].lines >= 2U) ? 128ULL : 64ULL;
-        if (fa_safe_prefetch(cp, need, pbase, hw_bytes)) {
-            __builtin_prefetch(cp, 0, 3);
-            if (pl->ch[c].lines >= 2U) {
-                __builtin_prefetch((const uint8_t *)cp + 64, 0, 3);
-            }
-        }
-    }
+    // Only the hint uses this address. Redirect null and out-of-pool targets
+    // to the owned object without a data-dependent branch.
+    __asm__("cmp %[size], %[off]\n\tcmovae %[obj], %[child]"
+            : [child] "+r"(child)
+            : [off] "r"(child - pbase), [size] "r"(hw_bytes), [obj] "r"(obj)
+            : "cc");
+    return child;
+}
+
+static inline __attribute__((always_inline))
+void tl_prefetch_child(uintptr_t obj, uint32_t field, uintptr_t pbase, size_t hw_bytes, TlHint hint) {
+    uintptr_t addr = obj + field;
+    // The sample describes a majority layout. Check the actual source word
+    // before loading, even when the object itself is known to be live.
+    if (!tl_word_live(addr, pbase, hw_bytes)) return;
+    uintptr_t child = *(const uintptr_t *)addr;
+    const void *target = (const void *)tl_child_target(child, obj, pbase, hw_bytes);
+    if (hint == TL_WRITE) fa_prefetch_write(target);
+    else __builtin_prefetch(target, 0, 3);
 }
 
 static inline __attribute__((always_inline))
@@ -158,7 +200,8 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
     const size_t batch = (size_t)cfg_tl_batch;
 
     int plan_ready = 0;
-    const FaListPlan *children = NULL;
+    TlChildren children = {0};
+    const unsigned child_count = (unsigned)cfg_tl_children;
     uint32_t body_lines = 5U;
     uintptr_t pbase = 0;
     size_t hw_bytes = 0;
@@ -213,10 +256,11 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                 // A published plan is immutable. Reuse its settings across all batches.
                 if (!plan_ready) {
                     int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
-                    plan_ready = state == 2 || (state == 0 && tl_try_calibrate(cur, sent, pbase, hw_bytes));
-                    if (plan_ready && tl_plan.uniform && tl_plan.n_children) {
-                        children = &tl_plan;
-                        body_lines = (children->body_bytes + 63U) >> 6;
+                    if (state == TL_PENDING) state = tl_try_calibrate(cur, sent, pbase, hw_bytes);
+                    plan_ready = state == TL_READY || state == TL_EXHAUSTED;
+                    if (state == TL_READY) {
+                        children = tl_children(&tl_plan, child_count);
+                        body_lines = (tl_plan.body_bytes + 63U) >> 6;
                     }
                 }
 
@@ -237,9 +281,11 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, TlHint hin
                         void *n2 = *(void *const *)n1;
                         if (n2 != sent)
                             tl_prefetch_lines((const uint8_t *)n2 + ndelta, body_lines, hint);
-                        if (children) {
-                            const uint8_t *obj1 = (const uint8_t *)n1 - children->node_off;
-                            tl_prefetch_children(children, obj1, pbase, hw_bytes);
+                        if (children.first) {
+                            uintptr_t obj = (uintptr_t)n1 + ndelta;
+                            tl_prefetch_child(obj, children.first, pbase, hw_bytes, hint);
+                            if (children.second)
+                                tl_prefetch_child(obj, children.second, pbase, hw_bytes, hint);
                         }
                     }
                 }

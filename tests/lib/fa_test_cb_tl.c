@@ -380,7 +380,9 @@ typedef struct {
     uint64_t magic;
     uint32_t id;
     uint32_t visited;
-    uint8_t  pad0[48];
+    void    *neighbor;
+    void    *other;
+    uint8_t  pad0[32];
     void    *next;    // offset 64
     void    *prev;    // offset 72
     uint8_t  pad1[48];
@@ -464,6 +466,7 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
             objs[idx]->magic = 0x710B710BULL;
             objs[idx]->id = (uint32_t)idx;
             objs[idx]->child = children[idx];
+            if (k % 2 == 0) objs[idx]->other = children[idx];
             if (inject_corrupt_child && (k == 5 || k == 9)) {
                 // Corrupt child pointer outside pool after initial calibration group
                 if (g >= 2) objs[idx]->child = (void *)(uintptr_t)0xdeadbeef0000ULL;
@@ -472,6 +475,7 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
         grps[g]->sent_nxt = &objs[g * per_grp]->next;
         for (int k = 0; k < per_grp; k++) {
             int idx = g * per_grp + k;
+            objs[idx]->neighbor = objs[g * per_grp + (k + 1) % per_grp];
             objs[idx]->next = (k + 1 < per_grp) ? (void *)&objs[idx + 1]->next : sent;
             objs[idx]->prev = (k > 0) ? (void *)&objs[idx - 1]->next : sent;
         }
@@ -495,7 +499,11 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
 
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
+    unsigned saved_attempts = tl_attempts;
+    tl_attempts = 0;
     int saved_cal = tl_plan_cal_state;
+    int saved_child_count = cfg_tl_children;
+    cfg_tl_children = batch == 1 ? 0 : batch == 4 ? 1 : 2;
     int saved_stats = cfg_stats, saved_writes = cfg_tl_prefetchw;
     cfg_tl_prefetchw = batch == 8;
     TlStats saved_totals = tl_totals;
@@ -532,6 +540,42 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     g_tl_mt_finishes = 0;
     g_tl_mt_errs = 0;
     g_tl_mt_exp_tick = fake_map[16];
+
+    if (mode == 1 && batch == 1) {
+        uintptr_t pool = (uintptr_t)pool_base;
+        size_t bytes = (size_t)pool_high_water << PAGE_SHIFT;
+        void *first = grps[0]->sent_nxt, *sent = &grps[0]->sent_nxt;
+        // A whole group of same-arena neighbors must not lock in a plan.
+        for (int k = 0; k < per_grp; k++) objs[k]->other = objs[k]->child = NULL;
+        for (int attempt = 1; attempt <= 16; ++attempt) {
+            if (tl_try_calibrate(first, sent, pool, bytes) !=
+                (attempt == 16 ? TL_EXHAUSTED : TL_PENDING)) g_tl_mt_errs++;
+        }
+        if (tl_try_calibrate(first, sent, pool, bytes) != TL_EXHAUSTED ||
+            tl_attempts != 16 || tl_plan.n_children) g_tl_mt_errs++;
+        tl_plan_cal_state = TL_PENDING;
+        tl_attempts = 0;
+        if (tl_try_calibrate(first, sent, pool, bytes) != TL_PENDING) g_tl_mt_errs++;
+        for (int k = 0; k < per_grp; k++) {
+            objs[k]->child = children[k];
+            if (k % 2 == 0) objs[k]->other = children[k];
+        }
+        if (tl_try_calibrate(first, sent, pool, bytes) != TL_READY || tl_attempts != 2)
+            g_tl_mt_errs++;
+        TlChildren one = tl_children(&tl_plan, 1), two = tl_children(&tl_plan, 2);
+        if (one.first != offsetof(TestTlPoolObj, child) || one.second ||
+            two.first != one.first || two.second != offsetof(TestTlPoolObj, other)) g_tl_mt_errs++;
+        uintptr_t obj = (uintptr_t)objs[0];
+        if (!tl_word_live(obj, pool, bytes) || tl_word_live(obj + 1, pool, bytes) ||
+            tl_word_live(pool + bytes, pool, bytes) || tl_word_live(pool - 8, pool, bytes) ||
+            tl_child_target(0, obj, pool, bytes) != obj ||
+            tl_child_target(pool - 1, obj, pool, bytes) != obj ||
+            tl_child_target(pool + bytes, obj, pool, bytes) != obj ||
+            tl_child_target(pool + bytes - 1, obj, pool, bytes) != pool + bytes - 1)
+            g_tl_mt_errs++;
+        tl_plan_cal_state = TL_PENDING;
+        tl_attempts = 0;
+    }
 
     // Verify out of range worker_idx returns cleanly without running any group
     tl_worker_fn update = tl_select_update();
@@ -575,6 +619,7 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     if (tl_claim_size(8, 100, 35) != 8 || tl_claim_size(8, 100, 36) != 4 ||
         tl_claim_size(8, 100, 83) != 4 || tl_claim_size(8, 100, 84) != 1 ||
         tl_claim_size(8, 100, 105) != 1 || tl_claim_size(2, 32, 0) != 2) g_tl_mt_errs++;
+    cfg_tl_children = saved_child_count;
     cfg_tl_prefetchw = saved_writes;
     cfg_stats = saved_stats;
     tl_totals = saved_totals;
@@ -585,6 +630,7 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
 
     fa_tlm = saved_tlm;
     tl_plan = saved_plan;
+    tl_attempts = saved_attempts;
     tl_plan_cal_state = saved_cal;
     cfg_tl_opt = saved_opt;
     cfg_tl_batch = saved_batch;

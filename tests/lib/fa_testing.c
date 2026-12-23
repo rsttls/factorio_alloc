@@ -1033,6 +1033,8 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     ensure_init();
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
+    unsigned saved_attempts = tl_attempts;
+    tl_attempts = 0;
     int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch, saved_cal = tl_plan_cal_state;
 
     struct {
@@ -1168,6 +1170,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
 
     fa_tlm = saved_tlm;
     tl_plan = saved_plan;
+    tl_attempts = saved_attempts;
     cfg_tl_opt = saved_opt;
     cfg_tl_batch = saved_batch;
     tl_plan_cal_state = saved_cal;

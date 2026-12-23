@@ -2355,7 +2355,7 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
                                 const uint32_t *sszs, const uint32_t *inners,
                                 int n, int allow_same_arena_zero_off, int is_list,
                                 uintptr_t pbase, size_t hw_bytes, FaListPlan *plan,
-                                void (*on_hub)(uintptr_t)) {
+                                void (*on_hub)(uintptr_t), int ranked_offsets_only) {
     if (n < 8 || n > 128) return 0;
 
     // Find mode (node_off, slot_size) so multi-constructor types (e.g. TransportLine)
@@ -2554,6 +2554,15 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
         pick_idx[n_pick++] = best;
     }
 
+    // TL only consumes first-hop offsets in descending score order.
+    // Leave the offset sort and deeper probes to the other consumers.
+    if (ranked_offsets_only) {
+        plan->n_children = (uint8_t)n_pick;
+        for (int i = 0; i < n_pick; ++i) plan->ch[i].off = cands[pick_idx[i]].off;
+        plan->state = 1;
+        return 1;
+    }
+
     // Sort selected children by offset ascending
     for (int i = 1; i < n_pick; i++) {
         int tmp = pick_idx[i];
@@ -2693,7 +2702,7 @@ static int fa_calibrate_samples(uint8_t *const *objs, const uint16_t *aids,
 static int fa_calibrate_list_with_hubs(const void *head, const void *sent,
                                        int allow_same_arena_zero_off,
                                        uintptr_t pbase, size_t hw_bytes,
-                                       FaListPlan *plan, void (*on_hub)(uintptr_t)) {
+                                       FaListPlan *plan, void (*on_hub)(uintptr_t), int ranked_offsets_only) {
     memset(plan, 0, sizeof(*plan));
     if (!head || head == sent) return 0;
 
@@ -2724,7 +2733,7 @@ static int fa_calibrate_list_with_hubs(const void *head, const void *sent,
     }
 
     return fa_calibrate_samples(objs, aids, sszs, inners, n,
-                                allow_same_arena_zero_off, 1, pbase, hw_bytes, plan, on_hub);
+                                allow_same_arena_zero_off, 1, pbase, hw_bytes, plan, on_hub, ranked_offsets_only);
 }
 
 static int fa_calibrate_list_plan(const void *head, const void *sent,
@@ -2732,7 +2741,7 @@ static int fa_calibrate_list_plan(const void *head, const void *sent,
                                   uintptr_t pbase, size_t hw_bytes,
                                   FaListPlan *plan) {
     return fa_calibrate_list_with_hubs(head, sent, allow_same_arena_zero_off,
-                                       pbase, hw_bytes, plan, NULL);
+                                       pbase, hw_bytes, plan, NULL, 0);
 }
 
 __attribute__((unused))
@@ -2766,5 +2775,5 @@ static int fa_calibrate_ptr_array_plan(void *const *ptrs, size_t count,
     }
 
     return fa_calibrate_samples(objs, aids, sszs, inners, n,
-                                allow_same_arena_zero_off, 0, pbase, hw_bytes, plan, NULL);
+                                allow_same_arena_zero_off, 0, pbase, hw_bytes, plan, NULL, 0);
 }

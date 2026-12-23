@@ -565,6 +565,7 @@ static int            cb_detour_active = 0;
 static int            cfg_tl_opt       = 0;  // 0=off, 1=2-ahead t0 + 1-ahead children, 2=nta body + t0 children, 3=1-ahead t0 body, 4=batch only
 static int            cfg_tl_batch     = 1;  // 1..16 groups per lock xadd
 static int            cfg_tl_prefetchw = 0;  // write hints on supported CPUs
+static int            cfg_tl_children  = 0;  // 0..2 ranked child fields
 static int            tl_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
