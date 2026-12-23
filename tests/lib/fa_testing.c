@@ -1120,7 +1120,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
     if (out_finishes) *out_finishes = test_tl_fin_cnt;
 
     // The empty and singleton groups cannot calibrate. A later group in
-    // the same update must still publish its plan, except in one-ahead mode.
+    // the same update must still publish its plan, only in modes 1 and 2.
     if (ok) {
         typedef struct { uint64_t pad[8]; } TlChild;
         TestTlGroup gcal;
@@ -1157,7 +1157,7 @@ int fa_test_tl_detour_run(int mode, int batch, int *out_visits, int *out_finishe
         update(&tlm, 0U);
         if (test_tl_visit_cnt != NCAL + 1 || test_tl_fin_cnt != 3 ||
             empty.ctx != sentinel_ctx || empty.iter || gcal.ctx != sentinel_ctx || gcal.iter ||
-            __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != (mode == 3 ? 0 : 2)) {
+            __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) != (mode >= 3 ? 0 : 2)) {
             ok = 0;
         }
         for (int i = 0; i < NCAL; i++) {

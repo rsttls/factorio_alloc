@@ -584,8 +584,8 @@ int main(void) {
         free(enm1_hdr); free(sub2); free(esg_vec); free(sub1); free(net1);
     }
 
-    // FA_TL_OPT detour checks across modes 1 2 3
-    for (int m = 1; m <= 3; m++) {
+    // FA_TL_OPT detour checks across all modes
+    for (int m = 1; m <= 4; m++) {
         for (int b = 1; b <= 4; b += 3) {
             int vis = 0, fin = 0;
             CHECK(fa_test_tl_detour_run(m, b, &vis, &fin) == 1 && vis == 4 && fin == 2,

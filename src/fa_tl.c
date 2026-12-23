@@ -16,6 +16,46 @@ typedef struct {
 static FaListPlan tl_plan;
 static int        tl_plan_cal_state; // 0=uncalibrated, 1=calibrating, 2=ready
 
+typedef struct {
+    uint64_t groups, empty_groups, lines, resyncs;
+} TlStats;
+
+static TlStats tl_totals;
+
+// Merge once per worker invocation. No shared counter writes in the line loop.
+static __attribute__((noinline)) void tl_merge_stats(const TlStats *s) {
+    if (!s->groups) return;
+    __atomic_fetch_add(&tl_totals.groups, s->groups, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tl_totals.empty_groups, s->empty_groups, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tl_totals.lines, s->lines, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tl_totals.resyncs, s->resyncs, __ATOMIC_RELAXED);
+}
+
+static void tl_format_stats(char *buf, size_t cap) {
+    unsigned long long groups = __atomic_load_n(&tl_totals.groups, __ATOMIC_RELAXED);
+    unsigned long long empty = __atomic_load_n(&tl_totals.empty_groups, __ATOMIC_RELAXED);
+    unsigned long long lines = __atomic_load_n(&tl_totals.lines, __ATOMIC_RELAXED);
+    unsigned long long resyncs = __atomic_load_n(&tl_totals.resyncs, __ATOMIC_RELAXED);
+    int ready = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE) == 2;
+    unsigned n = ready ? tl_plan.n_children : 0;
+    char offsets[FA_MAX_CHILDREN * 8 + 1] = {0};
+    size_t pos = 0;
+    for (unsigned i = 0; i < n; ++i)
+        pos += (size_t)snprintf(offsets + pos, sizeof(offsets) - pos, "%s0x%x",
+                                i ? "," : "", tl_plan.ch[i].off);
+    snprintf(buf, cap, "[FA TL] groups=%llu empty_groups=%llu lines=%llu avg_len=%.3f "
+             "body_bytes=%u node_off=0x%x decoded_off=0x%x n_ch=%u ch=[%s] resyncs=%llu\n",
+             groups, empty, lines, groups ? (double)lines / groups : 0.0,
+             ready ? tl_plan.body_bytes : 0, ready ? tl_plan.node_off : 0,
+             0U - (uint32_t)fa_tlm.node_delta, n, offsets, resyncs);
+}
+
+static void tl_print_stats(void) {
+    char buf[512];
+    tl_format_stats(buf, sizeof(buf));
+    fa_write_stderr(buf, strlen(buf));
+}
+
 // Only the winning worker samples the list. Other workers use body hints
 // until a later group sees the published plan. Short lists can fail sampling.
 static __attribute__((noinline)) int tl_try_calibrate(const void *cur, const void *sent,
@@ -59,7 +99,8 @@ static inline void tl_prefetch_children(const FaListPlan *pl, const uint8_t *obj
 }
 
 static inline __attribute__((always_inline))
-void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
+void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode, int stats) {
+    TlStats counts = {0};
     uint8_t *tlm = (uint8_t *)tlm_ptr;
     uint8_t *mt_beg = *(uint8_t **)(tlm + fa_tlm.mt_begin_off);
     uint8_t *mt_end = *(uint8_t **)(tlm + fa_tlm.mt_end_off);
@@ -94,7 +135,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
     uint32_t body_lines = 5U;
     uintptr_t pbase = 0;
     size_t hw_bytes = 0;
-    if (mode != 3) {
+    if (mode <= 2) {
         pbase = (uintptr_t)pool_base;
         hw_bytes = (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT;
         size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -103,13 +144,13 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
 
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
-        if (start >= gcount) return;
+        if (start >= gcount) break;
         size_t stop = start + batch;
         if (stop > gcount) stop = gcount;
 
         for (size_t g = start; g < stop; g++) {
             uint8_t *grp = (uint8_t *)groups_beg[g];
-            if (g + 1U < stop) {
+            if (mode != 4 && g + 1U < stop) {
                 const uint8_t *nxt_grp = (const uint8_t *)groups_beg[g + 1U];
                 __builtin_prefetch(nxt_grp + sent_off, 0, 3);
                 __builtin_prefetch(nxt_grp + ctx_off, 0, 3);
@@ -120,10 +161,14 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
             uint8_t *sent = grp + sent_off;
             void **iter_ptr = (void **)(grp + iter_off);
             void *cur = *(void *const *)sent;
+            if (stats) {
+                counts.groups++;
+                counts.empty_groups += cur == sent;
+            }
             *saved_ctx_slot = &ctx;
             *iter_ptr = cur;
 
-            if (mode != 3 && cur != sent) {
+            if (mode <= 2 && cur != sent) {
                 // A published plan is immutable. Reuse its settings across all batches.
                 if (!plan_ready) {
                     int state = __atomic_load_n(&tl_plan_cal_state, __ATOMIC_ACQUIRE);
@@ -144,7 +189,7 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
             while (cur != sent) {
                 void *n1 = *(void *const *)cur;
                 *iter_ptr = n1;
-                if (n1 != sent) {
+                if (mode != 4 && n1 != sent) {
                     if (mode == 3) {
                         tl_prefetch_lines((const uint8_t *)n1 + ndelta, 5U, 0);
                     } else {
@@ -161,6 +206,10 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
                 // live iterator decides which line is visited next.
                 tl_upd((uint8_t *)cur + ndelta, map_tick, 0U);
                 cur = *iter_ptr;
+                if (stats) {
+                    counts.lines++;
+                    counts.resyncs += cur != n1;
+                }
             }
 
             *iter_ptr = NULL;
@@ -169,22 +218,32 @@ void fa_tlm_update_impl(void *tlm_ptr, uint32_t worker_idx, int mode) {
             fin_fn(mt_out, (size_t)gid);
         }
     }
+    if (stats) tl_merge_stats(&counts);
 }
 
 // Resolve the hint policy once, before the first group is claimed.
 static void fa_tlm_update_t0(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 1);
+    fa_tlm_update_impl(tlm, worker, 1, cfg_stats);
 }
 
 static void fa_tlm_update_nta(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 2);
+    fa_tlm_update_impl(tlm, worker, 2, cfg_stats);
 }
 
 static void fa_tlm_update_one_ahead(void *tlm, uint32_t worker) {
-    fa_tlm_update_impl(tlm, worker, 3);
+    fa_tlm_update_impl(tlm, worker, 3, cfg_stats);
+}
+
+static void fa_tlm_update_batch(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 4, 0);
+}
+
+static void fa_tlm_update_batch_stats(void *tlm, uint32_t worker) {
+    fa_tlm_update_impl(tlm, worker, 4, 1);
 }
 
 static tl_worker_fn tl_select_update(void) {
+    if (cfg_tl_opt == 4) return cfg_stats ? fa_tlm_update_batch_stats : fa_tlm_update_batch;
     if (cfg_tl_opt == 3) return fa_tlm_update_one_ahead;
     if (cfg_tl_opt == 2) return fa_tlm_update_nta;
     return fa_tlm_update_t0;

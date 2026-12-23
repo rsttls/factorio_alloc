@@ -110,14 +110,14 @@ static void test_tl_detour_runtime(void) {
     const int n_groups = 32;
     const int exp_visits = n_groups * 12;
 
-    // Modes 1, 2 (NTA), 3 across batch sizes 1, 4, 16 with 4 workers and corrupt child pointers
+    // All TL modes across batch sizes 1, 4, 16 with 4 workers and corrupt child pointers
     int batches[] = { 1, 4, 16 };
-    for (int mode = 1; mode <= 3; mode++) {
+    for (int mode = 1; mode <= 4; mode++) {
         for (size_t bi = 0; bi < sizeof(batches) / sizeof(batches[0]); bi++) {
             int b = batches[bi];
             CHECK(fa_test_tl_detour_mt(mode, b, n_groups, 4, 1,
                                        &visits, &finishes, &cal_state, &errs) == 0 &&
-                  visits == exp_visits && finishes == n_groups && cal_state == (mode == 3 ? 0 : 2) && errs == 0,
+                  visits == exp_visits && finishes == n_groups && cal_state == (mode >= 3 ? 0 : 2) && errs == 0,
                   "tl detour mode=%d batch=%d visits=%d fin=%d cal=%d errs=%d",
                   mode, b, visits, finishes, cal_state, errs);
         }

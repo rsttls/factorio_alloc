@@ -496,6 +496,10 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     FaTlmInfo saved_tlm = fa_tlm;
     FaListPlan saved_plan = tl_plan;
     int saved_cal = tl_plan_cal_state;
+    int saved_stats = cfg_stats;
+    TlStats saved_totals = tl_totals;
+    tl_totals = (TlStats){0};
+    cfg_stats = 1;
     int saved_opt = cfg_tl_opt, saved_batch = cfg_tl_batch;
 
     memset(&fa_tlm, 0, sizeof(fa_tlm));
@@ -531,7 +535,8 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
     // Verify out of range worker_idx returns cleanly without running any group
     tl_worker_fn update = tl_select_update();
     if (update != (mode == 1 ? fa_tlm_update_t0 :
-                   mode == 2 ? fa_tlm_update_nta : fa_tlm_update_one_ahead)) g_tl_mt_errs++;
+                   mode == 2 ? fa_tlm_update_nta :
+                   mode == 3 ? fa_tlm_update_one_ahead : fa_tlm_update_batch_stats)) g_tl_mt_errs++;
     update(&tlm, (uint32_t)n_workers);
     if (g_tl_mt_visits != 0 || g_tl_mt_finishes != 0) g_tl_mt_errs++;
 
@@ -558,6 +563,14 @@ int fa_test_tl_detour_mt(int mode, int batch, int n_groups, int n_workers,
         }
     }
 
+    if (tl_totals.groups != (uint64_t)n_groups || tl_totals.lines != (uint64_t)total_objs ||
+        tl_totals.empty_groups || tl_totals.resyncs) g_tl_mt_errs++;
+    char report[512];
+    tl_format_stats(report, sizeof(report));
+    if (!strstr(report, "[FA TL] groups=") || !strstr(report, "avg_len=12.000 ") ||
+        !strstr(report, "decoded_off=0x40 ") || !strstr(report, "resyncs=0")) g_tl_mt_errs++;
+    cfg_stats = saved_stats;
+    tl_totals = saved_totals;
     if (out_visits)    *out_visits    = g_tl_mt_visits;
     if (out_finishes)  *out_finishes  = g_tl_mt_finishes;
     if (out_cal_state) *out_cal_state = tl_plan_cal_state;
