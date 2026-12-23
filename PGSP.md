@@ -21,7 +21,20 @@ When `FA_PGSP_RECORD` is set, `factorio_alloc` resolves target hooks at startup 
 Every profile embeds the executable's `NT_GNU_BUILD_ID` (or a synthesized `nobid-<entry>-<size>` fingerprint when absent, as on Factorio 1.1). `FA_PGSP_REPLAY` strictly rejects mismatched profiles so a profile from one Factorio binary is never applied to another.
 
 ### 2. Two-Pass Primary-Then-Children Recording
-On 2.x the first observed control-behavior or entity-list callback selects the clock for that recording. The entity-list fallback counts a new tick when a surface repeats. If control behavior stops running, the next repeated surface takes over the clock for the rest of that recording. PGSP can share this callback with thread pinning. For a clock independent of optional managers or surface order, set `FA_PGSP_STEP=1` during recording. This shares the pinning trampoline for `Scenario::updateStep`. If discovery or prologue validation fails, PGSP retains the normal clock. Check `clock=` and `ticks_seen=` with `FA_STATS=1`.
+
+#### Choosing the map
+
+Set `FA_PGSP_RECORD` to a new output path and load the target save. **The last map loaded before a clean exit supplies the samples.** Quit directly from that save. Loading another map, including a menu simulation that calls `Map::loadData`, starts a new window. There is no save-name detection.
+
+The allocator assigns ordinals from process startup because replay consumes allocations in that order. The recording hook clears the previous map's snapshot, ranks, trace, pending BFS work and calibration on entry to `Map::loadData`. It counts simulation ticks only after the load returns. This keeps menu time out of the save's sampling window while retaining allocations made during loading. Use the same startup sequence for replay. A direct load in a fresh process is easiest to reproduce.
+
+With `FA_STATS=1`, check the hooks line for `mapload=1`. If the hook is unavailable, the recorder warns and counts from process startup. In that case, load the save directly. Exiting without any eligible arenas leaves the output path untouched and prints a warning.
+
+#### Clock and sampling
+
+On 2.x the first control-behavior or entity-list callback selects the clock. The entity-list fallback counts a new tick when a surface repeats. If control behavior stops running, the next repeated surface takes over for the rest of that recording. With `FA_CB_OPT` enabled, worker zero records control behaviors before the optimized update. If the detour is off or unavailable, PGSP tries to wrap the original update.
+
+Set `FA_PGSP_STEP=1` on 2.x to use the `Scenario::updateStep` hook shared with thread pinning. If the hook fails, PGSP retains the normal clock. Factorio 1.1 uses transport-line updates. Check `clock=` and `ticks_seen=` with `FA_STATS=1`.
 
 Fixed sampling can miss objects that wake periodically. For example, ticks 50, 60 and 70 all end in zero. With `FA_PGSP_ROTATE=1`, the default window samples ticks 50, 63, 76, 89, 92, …, 1050. Both schedules take 101 samples. Rotation advances by three positions per interval, or by one for strides divisible by three, so it visits every phase. If the last interval is short, the sample is capped at `FA_PGSP_END`. Record a new profile to try this option. Replay needs no additional flag.
 
@@ -55,7 +68,9 @@ In practice, `FA_PGSP_HOPS=0` (auto-calibrated 1/2-hop Pass 2) is slightly faste
 
 ### Pass 1 — Record a Profile
 
-**Factorio 2.0 / 2.1+ (~1,000 ticks recommended):**
+Read [Choosing the map](#choosing-the-map) before recording interactively. The default window ends at tick 1050 after the load.
+
+**Factorio 2.0 / 2.1+**
 ```bash
 FA_PGSP_RECORD=/path/to/save.pgsp \
 FA_PGSP_START=50 FA_PGSP_END=1050 FA_PGSP_STRIDE=10 \
@@ -103,8 +118,8 @@ On Factorio 2.1.28 across four megabases, a single 2,000-tick profile maintained
 | `FA_PGSP_TIGHT` | `0` | Experimental manual replay. Set to `16` or `32` to round new streaming arenas to that byte quantum. Reuse the same v2 profile for both runs. |
 | `FA_PGSP_TRACE` | `0` | Capture the first 1–8 sampled ticks in an [optional traversal trace](#optional-traversal-trace) during manual two-pass recording. |
 | `FA_PGSP_STEP` | `0` | Request the shared scenario-step recording clock on 2.x. |
-| `FA_PGSP_START` | `50` | First game tick to snapshot arena ordinals and begin PGSP sampling. |
-| `FA_PGSP_END` | `1050` | Last game tick for PGSP sampling. |
+| `FA_PGSP_START` | `50` | First recording tick after load to snapshot arena ordinals and begin sampling. |
+| `FA_PGSP_END` | `1050` | Last recording tick to sample, inclusive. |
 | `FA_PGSP_STRIDE` | `10` | Tick interval between PGSP samples. |
 | `FA_PGSP_ROTATE` | `0` | Experimental recording only. Set to `1` to vary the sampled tick within each stride interval, keeping the sample count and profile format unchanged. |
 | `FA_PGSP_CHILDREN` | `1` | Enable Pass-2 child-pointer chasing (auto-calibrated 1/2-hop + multi-sample `CircuitNetwork` when `FA_PGSP_HOPS=0`). |

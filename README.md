@@ -10,6 +10,7 @@ In large Factorio saves, steady-state simulation ticks spend very little time in
 - **[PGSP.md](PGSP.md)** — Profile-Guided Deterministic Slot Placement (`FA_PGSP_RECORD` / `FA_PGSP_REPLAY`, universal across 1.1 / 2.0 / 2.1+)
 - **[PREFETCHING.md](PREFETCHING.md)** — Universal auto-discovered prefetch accelerators (`FA_SCOUT` helper thread & `FA_CB_OPT` AMAC pipeline)
 - **[BENCHMARKS.md](BENCHMARKS.md)** — Round 6 extended ablation, Round 5 universal benchmarks (2.1.28, 1.1.110 SE, 2.0.77, topology), contributor 9950X3D/i7-12700KF results, and extended `10k→36k` steady-state deep dive
+- **[Tests](tests/README.md)** and [verification checklist](run_this.md)
 - **[CHANGELOG.md](CHANGELOG.md)** — Chronological optimization history and pruned experiments
 
 ## How It Works (Core Allocator)
@@ -33,7 +34,7 @@ In large Factorio saves, steady-state simulation ticks spend very little time in
 
 ### Optional Accelerators
 For maximum UPS on top of the core allocator, see:
-- **[PGSP.md](PGSP.md)** — Two-pass profile-guided deterministic slot placement (`+5%–8%` over `base` as pure `LD_PRELOAD` with zero binary patching; opt-in `FA_PGSP_CHUNK=1`, `FA_PGSP_EXT=1`, `FA_PGSP_HOT_SLICE=1`).
+- **[PGSP.md](PGSP.md)** — Record a profile with `FA_PGSP_RECORD`, then use `FA_PGSP_REPLAY` in a fresh process. Recording hooks map loads and simulation updates. Replay alone requires no binary patching. See [Choosing the map](PGSP.md#choosing-the-map) for interactive sessions.
 - **[PREFETCHING.md](PREFETCHING.md)** — Auto-discovered `FA_SCOUT` helper thread with online A/B auto-tuning (`FA_SCOUT_AUTO=1`, default on), `FA_CB_OPT` batched AMAC pipeline with direct `_ZThn` thunk bypass, and opt-in `FA_TL_OPT`, `FA_SCOUT_MGR`, and dual-scout `FA_SCOUT_THREADS=2`.
 
 The experimental offline workflow derives candidate layouts and compiled Scout hints from one manual PGSP recording. Use the same save, game build, mods and allocator settings when recording and replaying. The workflow has synthetic test coverage. UPS and Factorio checksum comparisons are pending. [Offline PGSP workflow](PGSP.md#experimental-offline-workflow)

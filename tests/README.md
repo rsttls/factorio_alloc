@@ -8,14 +8,13 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 cd tests
 make test            # build everything and run the quick suite, about a minute
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
-./run.sh matrix      # quick tests across 25 combinations of FA_* flags
+./run.sh matrix      # quick tests across 26 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
 ```
 
-Logs of every run are in `build/logs`. Building needs gcc, g++ and clang, since
-`make` always builds every library, sqlite3 is optional for the smoke suite.
+Logs of every run are in `build/logs`. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
 `pool_exhaustion` keeps over 40000 OS mappings alive, where `vm.max_map_count`
 is still the old default of 65530 raise it with
 `sudo sysctl -w vm.max_map_count=262144`.
@@ -69,7 +68,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `features` | huge text 2 MiB remap, PGSP E2E profile check, ENM/FFM record and scout walks, TL detour, dual-scout CPU picker and ring buffer |
 | `sym_tier_layout` | `fa_sym.c` 18 categories, tier 0..3 classification, name formatter, BuildID note parser, `fa_unwrap.c` Patterns A/B/C and rejection guards, `func_arena_table`, `FA_TIER`/`FA_PGSP_COLD_TIER` page split, `remap_range_2m`, `FA_INHERIT`/`FA_INHERIT_STATS`/`FA_STATS=2` |
 | `decoder_patch` | `x86_decode_insn` truncation/>15B/VEX/EVEX/SIB/RIP-rel edge cases, prologue and internal-target patching guards, all Factorio binary decoders (positive and negative), `fa_safe_mem`, `fa_resolve_live_slot_info`, `fa_rb_tree_next`, and calibrator error cases |
-| `detours_cb_tl` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, `fa_cbm_update` runtime across modes 1..3 and boundary lengths, `fa_tlm_update` multi-worker runtime with auto-calibration and corrupt child pointers |
+| `detours_cb_tl` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, `fa_cbm_update` runtime across modes 1..3, both wire layouts, disconnected wires, ring wraparound and boundary lengths, `fa_tlm_update` multi-worker runtime with auto-calibration and corrupt child pointers |
 | `pgsp` | PGSP file loader validation (magic, version, truncation, BuildID), `pgsp_setup_replay_sized` malformed entry rejections, multi-arena record/replay with WTLS bypass, cold tier and slab recycling, 3-hop BFS with hub cap and inner-offset bounds, ENM/FFM record, `sord` retirement, `pgsp_claim_tick` concurrency |
 | `scout` | `scout_walk_eol` across modes 1..3 with auto-calibration, sentinel jumps and cycle detection, `scout_pace_time` and `scout_mgr_update_ema`, surface table eviction, `FA_SCOUT_THREADS=1/2` wake/dispatch/shutdown lifecycles, epoch exit, and live `fork()` while scout threads are active |
 | `thread_pin` | `FA_PIN_THREADS=1/2`, `FA_MAIN_CPU`, and `FA_SCOUT_CPU` selection, `Scenario::updateStep` auto-trampoline E2E pinning and tick thread migration under test and release builds, `pthread_create` worker placement, `FA_SCOUT` dual-thread integration, and live `fork()` safety |
@@ -89,6 +88,6 @@ its tests when the runner cannot.
 
 ### PGSP pipeline
 
-The quick suite runs `python3 -B tests/pgsp_pipeline.py` from the repository root via the test runner. This synthetic test records three list traversals, checks the solver, compiles a hint plan and replays it in fresh processes. It checks slot-to-line translation across slabs, cancellation, recycling, bounds, profile mismatches and invalid plans with recomputed checksums. Set `FA_TEST_LIB_PATH` to an absolute path to select a different test library when running it independently.
+The quick suite runs `python3 -B tests/pgsp_pipeline.py` from the repository root via the test runner. A synthetic `Map::loadData` exercises the real discovery and trampoline path. The test exhausts a menu window, loads a second map and compares the profile and trace byte for byte across `FA_CB_OPT=0/1/2/3`. It also exits before a load to check that an existing profile survives. It checks the solver, compiles a hint plan and replays it in fresh processes. It checks slot-to-line translation across slabs, cancellation, recycling, bounds, profile mismatches and invalid plans with recomputed checksums. Set `FA_TEST_LIB_PATH` to an absolute path to select a different test library when running it independently.
 
 Run `python3 -B -m unittest discover -s tools` for offline profile validation, projection, solver and plan tests.

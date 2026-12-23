@@ -115,11 +115,10 @@ On the Ryzen 5 5500, keep-alive improved median UPS by 0.64% on `clux` versus fi
 Replaces `ControlBehaviorManager::update` on Factorio `2.0` and `2.1+` with a batched, 3-stage software-prefetch pipeline:
 
 - **Atomic batching (`FA_CB_BATCH=64`):** Cuts cross-core `lock xadd` contention by 8× vs Factorio's default batch size of `8`.
-- **Lock-free vtable thunk cache (`cb_vt_cache`, 128 entries):** Decodes both the multiple-inheritance `this`-pointer adjustment delta and the direct jump target from `vt[fa_cbm.vt_idx]` (`_ZThn` thunk-bypassing direct dispatch when resolved, handling both frame-pointer and frame-pointer-less thunks).
-- **3-stage AMAC lookahead (`D1=16, D2=10, D3=4`):**
-  - Stage 0: prefetches the behavior pointer.
-  - Stage 1: prefetches the behavior body (`prefetchnta` in recommended mode `2` to avoid polluting L1/L2 with streaming bodies, or `prefetcht0` in mode `1`).
-  - Stage 2: branchless `prefetcht0` on the decoded `red`/`green` `CircuitNetwork` pointers for `GenericOnOffControlBehavior`.
+- Each worker copies the decoded layout once per update. Consecutive behaviors with the same vtable reuse the previous lookup. A 128-entry thread-local cache stores the pointer adjustment and direct jump target in 32-byte entries. Unresolved thunk targets fall back to virtual dispatch.
+- With the default distances, Stage 0 prefetches the behavior pointer 16 items ahead. Stage 1 prefetches its body 10 items ahead using `prefetchnta` in mode 2 or `prefetcht0` in mode 1. It targets the decoded red and green wire fields, issuing one hint when they share a cache line. Stage 2 prefetches the networks four items ahead. A disconnected wire uses the behavior address as a safe fallback.
+- The pending dispatch ring has 32 slots for `D2 < 32` and 128 for longer lookahead. A batch with at most `D1` items uses virtual dispatch. Mode 3 always uses that path.
+- During [manual PGSP recording](PGSP.md#clock-and-sampling), worker zero samples the control vector once before taking batches.
 
 On Factorio `1.1` (which has no `ControlBehaviorManager::update`), `FA_CB_OPT` automatically stays `on=0`.
 
