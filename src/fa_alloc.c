@@ -2,11 +2,17 @@
 // Initialization, Lifecycle, Allocation Dispatch & Exported C/C++ Entry Points
 // ============================================================================
 
-static void ensure_init(void) {
-    if (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 2) return;
+static void register_fork_handlers(void);
+
+// Returns 0 when this thread allocates inside its own initialization. Another library
+// can replace open or read and do that, such blocks come straight from the OS.
+static int ensure_init(void) {
+    if (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 2) return 1;
+    if (tls_in_init) return 0;
     int expected = 0;
     if (__atomic_compare_exchange_n(&init_state, &expected, 1, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        tls_in_init = 1;
         tls_is_main = 1;
         int target_proc  = is_target_process();
         cfg_pool_gb      = env_flag("FA_POOL_GB",      0);
@@ -292,20 +298,24 @@ static void ensure_init(void) {
         pool_base = base;
         __atomic_store_n(&pool_size, mapped_sz, __ATOMIC_RELEASE);
         __atomic_store_n(&init_state, 2, __ATOMIC_RELEASE);
-        int cfg_inherit       = env_flag("FA_INHERIT",       0);
-        int cfg_inherit_stats = env_flag("FA_INHERIT_STATS", 0);
-        if (target_proc) {
-            if (!cfg_inherit)       unsetenv("LD_PRELOAD");
-            if (!cfg_inherit_stats) unsetenv("FA_STATS");
-        }
+        tls_in_init = 0;
+        register_fork_handlers();
     } else {
         while (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) != 2) {
             __builtin_ia32_pause();
         }
     }
+    return 1;
 }
 
+// fork takes the stream list lock of glibc after all prepare handlers have run.
+// Its owner can wait for a getline that waits for malloc, so it goes before our locks.
+extern void _IO_list_lock(void) __attribute__((weak));
+extern void _IO_list_unlock(void) __attribute__((weak));
+extern void _IO_list_resetlock(void) __attribute__((weak));
+
 static void atfork_prepare(void) {
+    if (_IO_list_lock) _IO_list_lock();
     futex_lock(&pc_lock);
     uint16_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
     atfork_arena_count = n;
@@ -327,6 +337,7 @@ static void atfork_parent(void) {
         futex_unlock(&arenas[i - 1U].lock);
     }
     futex_unlock(&pc_lock);
+    if (_IO_list_unlock) _IO_list_unlock();
 }
 
 static void atfork_child(void) {
@@ -338,12 +349,38 @@ static void atfork_child(void) {
         __atomic_store_n(&arenas[i - 1U].lock, 0, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&pc_lock, 0, __ATOMIC_RELEASE);
+    if (_IO_list_resetlock) _IO_list_resetlock();
+}
+
+typedef int (*RegisterAtforkFn)(void (*)(void), void (*)(void), void (*)(void), void *);
+static RegisterAtforkFn next_register_atfork;
+extern void *__dso_handle __attribute__((visibility("hidden")));
+
+// Runs after the allocator is ready because dlvsym allocates in older glibc.
+// Overlays like MangoHud replace dlsym. RTLD_NEXT then counts from the overlay and
+// finds our own function, which has no version, so dlvsym never returns it.
+static void register_fork_handlers(void) {
+    next_register_atfork = (RegisterAtforkFn)dlvsym(RTLD_NEXT, "__register_atfork", "GLIBC_2.3.2");
+    if (!next_register_atfork) return;
+    next_register_atfork(atfork_prepare, atfork_parent, atfork_child, __dso_handle);
+}
+
+// pthread_atfork of every library ends up here. Ours are registered first, so glibc
+// never runs a handler of another library while our locks are held.
+int __register_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void), void *dso) {
+    ensure_init();
+    return next_register_atfork ? next_register_atfork(prepare, parent, child, dso) : ENOMEM;
 }
 
 __attribute__((constructor))
 static void on_load(void) {
     tls_is_main = 1;
     ensure_init();
+    // Not in ensure_init, the first malloc can come from setenv with the environment locked
+    if (cfg_target_proc) {
+        if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
+        if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
+    }
     if (cfg_target_proc && cfg_cb_opt > 0) {
         fa_factorio_discover();
         install_cbm_detour();
@@ -353,7 +390,6 @@ static void on_load(void) {
     if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
         __atomic_store_n(&wtls_key_ready, 1, __ATOMIC_RELEASE);
     }
-    pthread_atfork(atfork_prepare, atfork_parent, atfork_child);
 }
 
 __attribute__((destructor))
@@ -732,7 +768,7 @@ static inline int pick_base_class(size_t size) {
 }
 
 static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
-    ensure_init();
+    if (__builtin_expect(!ensure_init(), 0)) return os_fallback_alloc(size, 16, zero);
     if (__builtin_expect(size > (1ULL << 46), 0)) { errno = ENOMEM; return NULL; }
     if (__builtin_expect(size == 0, 0)) size = 1;
     int bclass = pick_base_class(size);
@@ -744,11 +780,12 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
 }
 
 static inline void *dispatch_aligned_alloc(size_t align, size_t size, uintptr_t caller) {
-    ensure_init();
+    int ready = ensure_init();
     if (__builtin_expect(align == 0 || (align & (align - 1ULL)) != 0 || align > (1ULL << 30), 0)) {
         errno = EINVAL;
         return NULL;
     }
+    if (__builtin_expect(!ready, 0)) return os_fallback_alloc(size, align, 0);
     if (__builtin_expect(size > (1ULL << 46), 0)) { errno = ENOMEM; return NULL; }
     if (__builtin_expect(size == 0, 0)) size = 1;
     if (align <= 16ULL) {

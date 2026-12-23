@@ -20,7 +20,7 @@ HEADERS   := $(wildcard lib/*.h)
 
 LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa_clang.so \
          $(B)/libfa_v3.so $(B)/libfa_v4.so
-TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static sym_grouping_stripped)
+TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static overlay sym_grouping_stripped)
 
 .PHONY: all test quick full matrix smoke huge clean
 all: $(LIBS) $(TESTS)
@@ -46,11 +46,21 @@ $(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 $(B)/%: cases/%.c $(HEADERS) | $(B)
 	$(CC) $(T_FLAGS) $(C_TEST_WARNINGS) $< -o $@ -ldl
 
+# Its constructor runs before the one of the preloaded allocator
+$(B)/libearly.so: lib/early_lib.c lib/early_lib.h | $(B)
+	$(CC) -O2 -g -fno-builtin -Wall -Wextra -shared -fPIC -pthread $< -o $@
+
+$(B)/fork_handlers: cases/fork_handlers.c $(B)/libearly.so $(HEADERS) | $(B)
+	$(CC) $(T_FLAGS) $(C_TEST_WARNINGS) $< -o $@ -L$(B) -learly -Wl,-rpath,'$$ORIGIN' -ldl
+
 $(B)/sym_grouping_stripped: $(B)/sym_grouping
 	$(STRIP) --strip-all -o $@ $<
 
 $(B)/cxx_dyn: cases/cxx.cc $(HEADERS) | $(B)
 	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) $< -o $@
+
+$(B)/overlay: cases/overlay.cc $(HEADERS) | $(B)
+	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) $< -o $@ -ldl
 
 # Links libstdc++ statically like the Factorio binary
 $(B)/cxx_static: cases/cxx.cc $(HEADERS) | $(B)

@@ -58,6 +58,8 @@ suite_quick() {
     run "glibc random_single seed 1"          300 none -- $B/random_single 1 100000
     run "glibc random_threads seed 1"         300 none -- $B/random_threads 1 4 8 20000
     run "glibc cxx_static"                    300 none -- $B/cxx_static
+    run "glibc fork_handlers"                 300 none -- $B/fork_handlers
+    run "glibc overlay"                       60 none -- $B/overlay
 
     echo "== test build, target process"
     run "api"                                 300 libfa_test.so $T -- $B/api
@@ -68,6 +70,8 @@ suite_quick() {
     run "random_threads seed 1"               600 libfa_test.so $T -- $B/random_threads 1 12 8 40000
     run "random_threads seed 2 16 threads"    600 libfa_test.so $T -- $B/random_threads 2 6 16 20000
     run "fork"                                600 libfa_test.so $T -- $B/fork 300
+    run "fork_handlers"                       300 libfa_test.so $T -- $B/fork_handlers
+    run "overlay"                             60 libfa_test.so $T -- $B/overlay
     run "thread_churn"                        600 libfa_test.so $T -- $B/thread_churn 20000
     run "callsite_promotion"                  600 libfa_test.so $T -- $B/callsite_promotion
     run "next_fit"                            300 libfa_test.so $T -- $B/next_fit
@@ -91,6 +95,8 @@ suite_quick() {
     run "non-target api"                      300 libfa_test.so -- $B/api
     run "non-target random_single seed 5"     600 libfa_test.so -- $B/random_single 5 200000
     run "non-target random_threads seed 3"    600 libfa_test.so -- $B/random_threads 3 6 8 20000
+    run "non-target fork_handlers"            300 libfa_test.so -- $B/fork_handlers
+    run "non-target overlay"                  60 libfa_test.so -- $B/overlay
 
     echo "== release build without test hooks"
     run "CB startup disabled"                 300 libfa_release.so $T FA_CB_OPT=0 -- $B/cb_startup 0
@@ -125,6 +131,8 @@ suite_full() {
         run "$lib random_single seed 7"           900 $lib $T -- $B/random_single 7 200000
         run "$lib random_threads seed 5"          900 $lib $T -- $B/random_threads 5 8 8 20000
         run "$lib fork"                           900 $lib $T -- $B/fork 200
+        run "$lib fork_handlers"                  300 $lib $T -- $B/fork_handlers
+        run "$lib overlay"                        60 $lib $T -- $B/overlay
         run "$lib callsite_promotion"             900 $lib $T -- $B/callsite_promotion
         run "$lib stack_realign"                  300 $lib $T -- $B/stack_realign
         run "$lib pool_exhaustion"                900 $lib $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion

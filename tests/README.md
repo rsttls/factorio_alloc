@@ -56,6 +56,8 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `random_threads` | randomized run on many threads, blocks move between threads, threads are recreated every round |
 | `invalid_free` | double free, interior pointers, realloc after free and similar misuse must abort, known gaps are listed but do not fail |
 | `fork` | `fork()` while six threads allocate, like a non-blocking save, children must not hang and their heap must be consistent |
+| `fork_handlers` | `fork()` next to a library whose own fork handlers allocate or take a lock held by allocating threads, `fork()` while `getline` and `fflush` run, a first `malloc` that comes from `setenv` |
+| `overlay` | a program that replaces `dlsym` and `open` like overlays do, `pthread_atfork` and nothrow `new` must still reach the functions behind the allocator, memory allocated while the allocator starts must work |
 | `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, frees from TLS destructors, detached threads |
 | `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas |
 | `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled. Disabled and stripped executables are checked for PC-bucket fallback |

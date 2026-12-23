@@ -116,6 +116,7 @@ typedef struct WtlsCache {
 #define WTLS_EXITED ((WtlsCache *)(uintptr_t)1)
 
 static __thread __attribute__((tls_model("initial-exec"))) int tls_is_main;
+static __thread __attribute__((tls_model("initial-exec"))) int tls_in_init;
 static __thread __attribute__((tls_model("initial-exec"))) WtlsCache *tls_wtls_ptr;
 static pthread_key_t wtls_key;
 static int           wtls_key_ready;
