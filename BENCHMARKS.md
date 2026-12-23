@@ -6,6 +6,75 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Control behavior prefetching (2026-12-23)
+
+**Mode 2 kept full NTA coverage.** Every compact variant reduced mean UPS on both CPUs. A state-only `prefetchw` hint had mixed results, averaging +0.27% UPS on the Core i7-12700KF and -0.16% on the Ryzen 5 5500. The current [mode 2 settings](PREFETCHING.md#mode-2-prefetch-hints) also enable early wire hints, which still need an in-game comparison.
+
+The three reports below cover four unmodded saves on each CPU, with two 1,500-tick repetitions per candidate and save. CB time means `controlBehaviorUpdate` in ms/tick. Higher UPS and lower CB time are better. The reports do not establish free HugeTLB page counts before and after each run. Checksum coverage is listed separately for each comparison.
+
+### Patch 1 and the hotfix
+
+At `5efb519`, `FA_CB_OPT=2` used decoded wire offsets, reused the previous vtable lookup and queued dispatches in a ring. The first five numeric columns come from `results.md`. The reported UPS changes compare mode 2 with the same build's `default` row. They measure enabling the entire pipeline. The report rounds UPS to one decimal place.
+
+The hotfix used fixed ring storage and specialized the batch loop for T0 or NTA. The final two columns come from the separate mode 2 run in `results_3f17bd9.md`. Both server sections identify `3f17bd9` despite the older commit in the report title. Without a concurrent control, the hotfix's incremental effect is unknown. Neither Patch 1 report includes simulation checksums.
+
+| CPU | Save | Default UPS | Mode 2 UPS | Δ UPS | Default CB | Mode 2 CB | Hotfix UPS | Hotfix CB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ryzen | `abucnasty` | 86.1 | 89.3 | +3.72% | 2.398 | 2.037 | 89.4 | 2.037 |
+| Ryzen | `ammo` | 97.1 | 104.5 | +7.63% | 1.805 | 1.423 | 103.4 | 1.448 |
+| Ryzen | `clux` | 58.7 | 59.2 | +0.82% | 1.407 | 1.224 | 59.0 | 1.218 |
+| Ryzen | `prom` | 38.0 | 38.7 | +1.89% | 2.340 | 1.979 | 38.6 | 1.973 |
+| Intel | `abucnasty` | 129.4 | 132.5 | +2.41% | 1.667 | 1.537 | 132.3 | 1.541 |
+| Intel | `ammo` | 151.7 | 155.8 | +2.69% | 1.189 | 1.103 | 155.5 | 1.102 |
+| Intel | `clux` | 94.5 | 95.8 | +1.40% | 0.797 | 0.709 | 95.7 | 0.714 |
+| Intel | `prom` | 60.6 | 61.5 | +1.41% | 1.437 | 1.278 | 61.4 | 1.280 |
+
+Mode 2 reduced CB time on all eight CPU and save combinations. The largest whole-tick gain was on Ryzen `ammo`, where CB time fell from 1.805 to 1.423 ms/tick. The separate `FA_CB_OPT=0` run on that save also beat `default` by 1.54% UPS, illustrating the variation between runs.
+
+### Patch 2 interleaved comparison
+
+At `cafc044`, the runner alternated each candidate with a full NTA control at batch 64, distances `16/10/4` and write hints off. Each repetition used the mean of the two neighboring controls. The table averages the four per-save percentage changes in `results_cafc044.md` with equal weight. The separate CB-off run supplied the checksum reference. Both hosts reported Factorio build ID `8e96f86fca72e243949cba5b637b309aee0c84dd` in the first repetition.
+
+Compact hints targeted the behavior base and both wire fields. The fourth target added `+0x180`. Full coverage also included `+0x100` and `+0x1c0`. The recorded layout had wire offsets `0xb8` and `0x140` and state offset `0x1d8`. The state hint targeted the mutated byte. The output hint targeted the worker's `mt_out` once per update.
+
+| Candidate | D1/D2/D3 | Ryzen Δ UPS | Ryzen Δ CB time | Intel Δ UPS | Intel Δ CB time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Compact NTA | 16/10/4 | -1.94% | +11.08% | -0.59% | +5.40% |
+| Compact T1 | 16/10/4 | -1.95% | +11.85% | -1.01% | +4.50% |
+| Compact T1 + `0x180` | 16/10/4 | -1.26% | +9.75% | -0.86% | +4.27% |
+| Compact T1 | 10/6/3 | -1.53% | +10.72% | -1.19% | +5.54% |
+| Compact T1 + `0x180` | 10/6/3 | -1.08% | +9.12% | -0.78% | +4.62% |
+| Full T1 | 16/10/4 | -0.16% | +1.98% | -0.51% | +1.07% |
+| Full NTA + state write | 16/10/4 | -0.16% | -0.38% | +0.27% | -0.54% |
+| Full NTA + state and output writes | 16/10/4 | -0.08% | -0.44% | +0.15% | -0.52% |
+
+Adding `+0x180` reduced the average UPS loss for compact T1 at both distances. Full T1 also lost to full NTA on average. Only compact T1 variants ran at `10/6/3`. The sweep omitted `8/5/2` and output-only writes, so it leaves the effect of shorter distances on full NTA open.
+
+#### State-only write hint by save
+
+Control UPS is the mean of all 18 control runs per CPU and save. Each delta uses neighboring controls as above. Entity time means `entityUpdate` in ms/tick.
+
+| CPU | Save | Control UPS | Δ UPS | Δ CB time | Δ entity time | Rep 1 Δ UPS | Rep 2 Δ UPS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ryzen | `abucnasty` | 88.75 | +0.44% | -1.73% | -1.06% | -0.02% | +0.90% |
+| Ryzen | `ammo` | 103.19 | -0.77% | +0.97% | +0.85% | -0.33% | -1.21% |
+| Ryzen | `clux` | 58.89 | -0.23% | -0.37% | +0.28% | -0.37% | -0.09% |
+| Ryzen | `prom` | 38.65 | -0.06% | -0.37% | +0.13% | +0.14% | -0.27% |
+| Intel | `abucnasty` | 132.32 | +0.39% | -0.67% | -0.51% | +0.61% | +0.17% |
+| Intel | `ammo` | 155.31 | +0.63% | -1.22% | -0.63% | +0.94% | +0.32% |
+| Intel | `clux` | 95.84 | +0.19% | +0.15% | -0.28% | +0.27% | +0.10% |
+| Intel | `prom` | 61.52 | -0.12% | -0.41% | +0.12% | -0.12% | -0.13% |
+
+State-only writes improved UPS in both repetitions on Intel `abucnasty`, `ammo` and `clux`. They lost both repetitions on Intel `prom` and on Ryzen `ammo` and `clux`. The small changes and two repetitions per save warrant caution. All 128 candidate runs exited successfully and matched the CB-off checksum for the same host and save. The reference checksums differed between hosts.
+
+### Patch 3 validation status
+
+The cleanup at `76bd1b0` removed the compact, T1 and output variants. Mode 2 now selects the state-write worker at installation when the CPU and decoded layout allow it. Patch 3 added range-checked Stage 0 wire hints in `8e3dd3c` and simplified the bounds check in `096d5ee`.
+
+**Patch 3 timing and Factorio checksums are pending.** The [comparison plan](run_this.md#comparison-plan-for-separate-authorization) restores the old full NTA control with `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. It isolates each hint at those settings and tests both together at `16/10/4`, `16/10/6` and `20/12/6` with batches of 64 and 128.
+
+---
+
 ## Scout hardware waits and keep-alive hints (2026-12-22)
 
 Both servers built commit `59da52e` natively. Each of four configurations ran three shuffled 2,000-tick repetitions on all six saves per server. The values are median whole-tick ms/tick with the minimum and maximum in brackets. All enabled Scout configurations used a fixed lead of 1024 KiB on Ryzen and 1600 KiB on Intel. The two options were tested separately.
