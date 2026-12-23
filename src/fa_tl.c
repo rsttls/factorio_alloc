@@ -228,18 +228,16 @@ void tl_roll(const TlWalk *walk, void *cur, void *sent, void **iter, TlStats *co
                     ring[(k + j) & 7] = p;
                     if (p == sent) continue;
                     tl_prefetch_body(p, w.delta, hint, lines);
-                    if (j + 1 < d)
-                        p = tl_word_live((uintptr_t)p, w.pool, w.bytes) ? *(void *const *)p : sent;
+                    if (j + 1 < d) p = *(void *const *)p;
                 }
             }
 
-            // Advance just the far end of the window. Never dispatch from it.
+            // Seeding or tl_window_matches established a live path to pf
+            // in this owned group, even for nodes outside the allocator pool.
             void *pf = ring[(k + d - 1) & 7];
-            if (pf != sent && tl_word_live((uintptr_t)pf, w.pool, w.bytes)) {
+            if (pf != sent) {
                 pf = *(void *const *)pf;
                 if (pf != sent) tl_prefetch_body(pf, w.delta, hint, lines);
-            } else {
-                pf = sent;
             }
             // Fill the last slot before the child stage, including D2 == D1.
             ring[(k + d) & 7] = pf;

@@ -1081,6 +1081,23 @@ int fa_test_tl_cursor(void) {
             }
         }
     }
+    // Exclude the entire list from the pool snapshot, as for OS fallback
+    // allocations. Stable links must advance without a single false resync.
+    test_tl_unlink_target = NULL;
+    w.bytes = 0;
+    for (unsigned d = 2; d <= 4; ++d) {
+        TestTlGroup g = {0};
+        g.sent.next = &lines[0]->node;
+        for (int i = 0; i < 14; ++i)
+            lines[i]->node.next = i == 13 ? &g.sent : &lines[i + 1]->node;
+        w.d1 = d;
+        w.d2 = d / 2;
+        test_tl_visit_cnt = 0;
+        TlStats counts = {0};
+        tl_roll(&w, g.sent.next, &g.sent, &g.iter, &counts, TL_T0, 2);
+        if (counts.lines != 14 || counts.resyncs || test_tl_visit_cnt != 14 ||
+            g.iter != &g.sent) errors++;
+    }
     test_tl_cur_grp = NULL;
     test_tl_extra_line = test_tl_unlink_target = NULL;
     for (int i = 0; i < 14; ++i) free(lines[i]);
