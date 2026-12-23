@@ -2045,6 +2045,17 @@ int fa_test_pgsp_clock(void) {
     return errs;
 }
 
+static void pgsp_test_control(void *obj, uint64_t tick, void *out) {
+    (void)obj;
+    (void)tick;
+    ++*(unsigned *)out;
+}
+
+static void pgsp_test_finish(void *out, size_t start) {
+    (void)out;
+    (void)start;
+}
+
 // Driven by tests/pgsp_pipeline.py in separate record and replay processes.
 // Exercise the real environment loader, recorder, mint, handoff and release.
 int fa_test_pgsp_pipeline(int mode) {
@@ -2075,11 +2086,39 @@ int fa_test_pgsp_pipeline(int mode) {
             tail = *tail;
         }
         *tail = &list;
+        // Put a control subobject after each list link. The detour should
+        // record the vector once even when both workers enter the update.
+        uintptr_t vt[] = { (uintptr_t)pgsp_test_control };
+        void *controls[N];
+        for (unsigned i = 0; i < N; i++) {
+            controls[i] = (uint8_t *)obj[i] + sizeof(void *);
+            *(uintptr_t **)controls[i] = vt;
+        }
+        unsigned visits[2] = {0};
+        struct Manager {
+            void **begin, **end;
+            uint64_t tick;
+            unsigned *out;
+            size_t next;
+        } manager = {controls, controls + N, 0, visits, 0};
+        fa_cbm = (FaCbmInfo){
+            .begin_off = offsetof(struct Manager, begin), .end_off = offsetof(struct Manager, end),
+            .tick_off = offsetof(struct Manager, tick), .mt_out_off = offsetof(struct Manager, out),
+            .atomic_off = offsetof(struct Manager, next), .mt_stride = sizeof(unsigned),
+            .finish_addr = (uintptr_t)pgsp_test_finish
+        };
         for (unsigned i = 0; i < 3; i++) {
             pgsp_record_eol_common(&list);
-            pgsp_trace_begin(pgsp_tick, TRACE_CBM);
-            for (unsigned j = 0; j < N; j++) pgsp_record_slot(aid, j, i + 1, 3);
-            pgsp_trace.active = 0;
+            uint32_t first = pgsp_trace.count;
+            manager.next = 0;
+            manager.tick++;
+            fa_cbm_update(&manager, 0);
+            fa_cbm_update(&manager, 1);
+            if (pgsp_trace.count != first + N || visits[0] != (i + 1) * N || visits[1]) return 15;
+            for (unsigned j = 0; j < N; j++) {
+                PgspVisit v = pgsp_trace.events[first + j];
+                if (v.consumer != TRACE_CBM || v.wave != 2 || v.ord != j || v.entry != aid) return 16;
+            }
         }
         pgsp_write_profile();
     } else {

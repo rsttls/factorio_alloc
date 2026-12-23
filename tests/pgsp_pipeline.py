@@ -27,7 +27,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "train.pgsp"
         plan = Path(tmp) / "plan"
-        fixture(0, FA_PGSP_RECORD=str(path), FA_PGSP_START="1", FA_PGSP_END="3",
+        fixture(0, FA_CB_OPT="2", FA_PGSP_RECORD=str(path), FA_PGSP_START="1", FA_PGSP_END="3",
                 FA_PGSP_CHILDREN="0", FA_PGSP_TRACE="3", FA_PGSP_STRIDE="1")
         data = path.read_bytes()
         log = Path(str(path) + ".trace").read_bytes()

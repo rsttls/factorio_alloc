@@ -541,10 +541,12 @@ static void on_load(void) {
     if (cfg_target_proc && (pgsp_rec_active || cfg_pgsp_auto > 0 || cfg_cb_opt > 0 || cfg_tl_opt > 0 || cfg_scout > 0 || cfg_pin_threads > 0)) {
         fa_factorio_discover();
     }
+    // When installed, worker zero in the replacement owns CBM recording.
+    // Otherwise install_pgsp_hooks can still wrap the original update.
+    install_cbm_detour();
     if (pgsp_rec_active) {
         install_pgsp_hooks();
     } else {
-        install_cbm_detour();
         install_tl_detour();
         install_scout_hook();
         install_auto_pgsp_hook();

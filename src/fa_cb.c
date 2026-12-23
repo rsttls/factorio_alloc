@@ -165,7 +165,7 @@ static inline void cb_stage2(size_t idx, uint8_t *const *bases, const uint8_t *f
 }
 
 static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
-    if (__builtin_expect(worker_idx == 0U && cfg_pgsp_auto > 0 &&
+    if (__builtin_expect(worker_idx == 0U &&
                          __atomic_load_n(&pgsp_rec_active, __ATOMIC_ACQUIRE), 0)) {
         pgsp_record_cbm_common(cbm_ptr);
     }
