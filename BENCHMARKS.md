@@ -6,6 +6,16 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ---
 
+## Entity update candidates
+
+**The [EOL safety audit](PREFETCHING.md#entityorderlist-safety-audit) ruled out the proposed whole-function replacement.** No new EOL benchmarks were run. The old bridge numbers below apply to the historical implementation only.
+
+- In the [contributor runs](#contributor-benchmarks-ryzen-9-9950x3d--intel-i7-12700kf-6d9b28d), the six-list T0 mask reduced tick time on the i7-12700KF by 1.4% on `prom` and 2.2% on `clux`. On the 9950X3D, `prom` improved by 1.7% and 3.1% on the two CCDs. Intel's NTA arm increased tick time by 0.5% on `prom` and 0.4% on `clux`.
+- In the [Scout comparison](#automatic-disabled-and-fixed-lead-scout-2026-12-22), auto Scout improved Ryzen UPS by 3.40% on `clux` and 3.02% on `prom`. It lost UPS on all six Intel saves. Those comparisons included PGSP replay and huge text. A future isolated experiment needs fresh same-build controls.
+- The historical `r3_all_2k` verbose tables put Inserter at 2.7593 of 9.2703 ms of `entityUpdate` on `clux` and 3.2449 of 14.2381 ms on `prom`. Native 2.1.28 already prefetches 11 lines for the next Inserter. A new hint must justify its incremental cost. The [CB state-write results](#patch-3-interleaved-comparison) were mixed by CPU, and [TL write hints](#interleaved-tl-comparison) still lost to native on average.
+
+---
+
 ## Transport line prefetching
 
 **The TL detour has been retired.** The mode and batch labels below describe historical builds. Each of the seven batch-8 configurations increased the geometric mean of `transportLinesUpdate` time on both CPUs. The clearest regression was on `ammo`, where even the worker without hints took 10.88% longer on Ryzen and 9.11% longer on Intel.

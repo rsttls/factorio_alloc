@@ -39,6 +39,49 @@ Run with `FA_STATS=1` to print the exact `[FA DISCOVER]` line verifying what was
 
 ---
 
+## EntityOrderList safety audit
+
+**Keep the native outer loop on all three builds.** A whole-function replacement would have to reproduce simulation logic even with prefetching off. A mask can suppress hints, but skipping an unsupported list would skip its updates. Calling the original function after processing a prefix would repeat that prefix. No `FA_EOL_OPT` worker is installed or available.
+
+The audit used the three installed binaries on the Ryzen server. For each matching `.symtab` symbol, including the 1.1 cold clone, it covered the complete symbol extent, branches outside the linear loop bodies, call targets and timer constants. The following numbers describe those binaries only. They are unsuitable as decoder constants.
+
+| Version | Entry arguments in SysV order | Lists | Entry stride | Main bytes | Call sites (indirect subset) | Clock calls | History calls |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2.1.28 | array, bool, iterator | 68 | `0x58` | `0x6685` | 297 (13) | 136 | 68 |
+| 2.0.77 | array, bool, iterator | 68 | `0x58` | `0x7a61` | 289 (10) | 136 | 68 |
+| 1.1.110 | array, iterator | 60 | `0x20` | `0x44f2` | 262 (11) | 120 | 0 |
+
+The supplied 2.x executables matched the server files byte for byte. The supplied 1.1 executable differs. The main and cold EOL bodies matched after masking external call, jump and RIP-relative displacements identified on the server. All 255 direct calls across those two symbols resolved to the same named callees. This comparison does not establish equivalence of the entire 1.1 binaries.
+
+The 1.1 cold clone adds four direct calls in 34 bytes. These counts describe static instructions. Some paths have separate calls for the last node and the prefetched case. The first complete instructions covering a 14-byte entry jump span 17 bytes on both 2.x builds and 15 on 1.1. A relocatable prologue alone says nothing about whether the body can be replaced.
+
+### Dispatch and simulation work
+
+- **Both 2.x builds** set and clear a LogisticRobot state flag around calls for movement, orders, conditional work and charging in the first list. HeatInterface (zero-based list 43) dispatches through a five-way jump table, does floating-point arithmetic and writes back the result. There is no update call there. Nonempty FlameThrowerExplosion and FlyingTextEntity lists take separate `Logging::logAndAbortOrThrow` paths. Exception landing pads restore temporary state before `_Unwind_Resume`.
+- **2.1.28** calls `Lab::performResearch()`, stores its returned status, conditionally deactivates the entity, then conditionally makes a five-argument virtual call on its energy source. The call uses RDI, RSI, RDX, ECX and R8D. **2.0.77** calls `Lab::update()` directly. Both versions call `InfinityInventorySettings::update` with a map, inventory, spoiling flag and an item-stack pointer. One generic `void (*)(void *)` cannot represent these bodies.
+- **1.1.110** calls `LogisticRobot::update()` directly. ArtilleryWagon and ArtilleryTurret instead contain state changes, targeting, shooting and sound logic. `Shooter::update` takes arguments in registers and on the stack. Their exception paths run separate cleanup lambdas in the cold clone. Beam performs position calculations inline. SimpleSmoke calls a helper that terminates via the logger.
+- **Ordinary calls** include Inserter with only `this` in RDI and Furnace through `CraftingMachine::update()`. AssemblingMachine uses a vtable **byte** displacement of `0x12d8`, `0x12a0` and `0xb20` in table order. Inserter's node is at `+0xb8`, `+0xb8` and `+0xb0` respectively. Projectile's node is at `+0x88`, `+0x90` and `+0x90`. Neither the node adjustment nor the virtual slot is universal.
+
+### Iterator and timing contract
+
+The array address arrives in RDI. Entry `k` starts at `array + k * stride`. Its address is the sentinel, its first word is the head and a node's first word is its successor. Empty means the head equals the sentinel. The iterator address arrives in RDX on 2.x and RSI on 1.1. Its first word holds the live node pointer. The normal call loops publish the head, publish the successor before dispatch, then resume from the iterator after the call. A callback can change the successor. The native epilogue clears the iterator once after the last list. There are compiler-specific exceptions. The inlined 2.x HeatInterface loop carries the successor in a register, and 1.1 HeatInterface carries it across `applySettings`.
+
+Each list clears its double duration and 32-bit visit count before checking for an empty list. Nonempty lists use two `std::chrono::_V2::system_clock::now()` calls. All 196 timer pairs convert the signed difference to double and divide by 1,000,000 to get milliseconds.
+
+- On 1.1 the duration lives at `+0x10` and the count at `+0x18`.
+- On 2.x the previous duration at `+0x28` enters the history at `+0x10` even for an empty list. Version 2.0 evicts the oldest entry inline when full before calling `CompactDeque<double>::emplace_back`. Version 2.1 delegates eviction to `CircularBuffer<double>::emplace_back`. The game then clears the duration at `+0x28` and the count at `+0x50`.
+- The 2.x Boolean rotates extrema. When true it copies the running maximum from `+0x38` to `+0x30` and the running minimum from `+0x48` to `+0x40`, clearing the two running slots. A completed timed list updates the maximum and the minimum, treating zero as an unset minimum. Both Boolean values run the timers. Calling this a verbose-enable flag would give misleading statistics.
+
+The normal inter-list work consists of history, timing, extrema and counts. No separate per-list verbose recorder call appeared. Keeping Factorio's complete path preserves the collection mechanism for `--benchmark-verbose all`. Actual timings and checksums still require separate validation.
+
+### Options within the patching boundary
+
+Scout already wraps EOL entry and leaves traversal to Factorio. Keep that path available. A possible in-thread experiment would wrap only independently callable, verified function entries and always forward to their original trampolines. Leave EOL and every special case under native control. Start with one direct, single-argument target such as Inserter. Require symbol and instruction agreement, a safe prologue, verified caller and live list context, and unchanged handling of nested calls, exceptions, PGSP recording and tick pinning. Decline ambiguous call sites. Do not retain node pointers across callbacks. A virtual target shared across lists cannot be inferred from its slot alone.
+
+First measure the cost of forwarding with zero hints. Native Inserter already issues 11, 10 and 10 one-ahead T0 hints respectively. A wrapper cannot remove those instructions. Additional one-ahead reads could duplicate native work. Only consider extra hints after a checksum, timing and whole-tick overhead check. A per-entity wrapper has a different cost from replacing the outer loop.
+
+---
+
 ## `FA_SCOUT` — Dedicated Self-Calibrating Scout Thread (`src/fa_scout.c`)
 
 Single-threaded `entityUpdate` is often `47%–63%` of a megabase tick while other physical cores sharing the same L3 cache sit idle. `FA_SCOUT` spawns one helper thread that walks ahead of Factorio's `EntityOrderList::update` loop using its own core's MSHRs/load buffers and **zero main-thread inner-loop instructions**.
