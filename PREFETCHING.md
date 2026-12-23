@@ -138,7 +138,7 @@ The compact profiles reduce the number of hints for GenericOnOffControlBehavior.
 **Write hints** apply only to profile 0 on CPUs advertising PRFCHW. Set `FA_CB_PREFETCHW` to `1` for behavior state, `2` for worker output, or `3` for both. Other values disable write hints.
 
 - The state hint replaces the final `+0x1c0` read hint with `prefetchw` at the state byte decoded from paired stores in `computeOnOffState`. If discovery fails, the original read hint stays in place. The decoded address is used only for prefetching.
-- The output hint targets the current worker's `mt_out` once at the start of each pipelined batch. Short batches still use plain dispatch.
+- The output hint targets the current worker's `mt_out` once per worker update, before the first batch claim.
 
 With `FA_STATS=1`, check `cb=2(b=64,16/10/4,on=1)` for the active detour and distances. The following `cbprof` and `cbw` fields show the selected profile and effective write mask. For example, `cbw=2(state=0x0)` means only the output hint is enabled and no state offset was found. An unsupported CPU reports `cbw=0`.
 

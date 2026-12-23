@@ -20,7 +20,7 @@ static int cb_write_mask(int requested, int supported, uint32_t state_off) {
 static inline void cb_prefetch_write(const void *p) {
     // The portable build can lower __builtin_prefetch(p, 1, 3) to a read.
     // Only the CPUID-gated paths may issue this instruction.
-    __asm__ volatile ("prefetchw (%0)" : : "r"(p));
+    __asm__ volatile ("prefetchw %0" : : "m"(*(const char *)p));
 }
 
 typedef void (*cb_update_fn)(void *, uint64_t, void *);
@@ -236,12 +236,13 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
     size_t count = (size_t)(end - begin);
     uint64_t map_tick = *(uint64_t *)(cbm + layout.tick_off);
     uint8_t *mt_out = *(uint8_t **)(cbm + layout.mt_out_off) + (size_t)worker_idx * layout.mt_stride;
+    const int writes = cfg_cb_prefetchw;
+    if (writes & CB_WRITE_OUTPUT) cb_prefetch_write(mt_out);
     size_t *atomic_idx = (size_t *)(cbm + layout.atomic_off);
     cb_finish_fn finish_fn = (cb_finish_fn)layout.finish_addr;
 
     const size_t batch = (size_t)cfg_cb_batch;
     const int mode = cfg_cb_opt;
-    const int writes = cfg_cb_prefetchw;
     const CbProfile profile = mode != 2 ? CB_FULL_T0 :
                               (writes & CB_WRITE_STATE) ? CB_FULL_NTA_WRITE : cfg_cb_profile;
     const size_t d1 = (size_t)cfg_cb_d1;
@@ -263,7 +264,6 @@ static void fa_cbm_update(void *cbm_ptr, uint32_t worker_idx) {
         if (mode == 3 || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            if (writes & CB_WRITE_OUTPUT) cb_prefetch_write(mt_out);
             // Pass constants even across opaque update calls in the steady loop.
             switch (profile) {
             case CB_FULL_NTA:
