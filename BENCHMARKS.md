@@ -8,9 +8,9 @@ See [README.md](README.md) for the core allocator, [PGSP.md](PGSP.md) for PGSP v
 
 ## Control behavior prefetching (2026-12-23)
 
-**Mode 2 kept full NTA coverage.** Every compact variant reduced mean UPS on both CPUs. A state-only `prefetchw` hint had mixed results, averaging +0.27% UPS on the Core i7-12700KF and -0.16% on the Ryzen 5 5500. The current [mode 2 settings](PREFETCHING.md#mode-2-prefetch-hints) also enable early wire hints, which still need an in-game comparison.
+**Early wire hints increased CB time on every save on both CPUs.** At batch 64 and `16/10/4`, adding early hints alone reduced average UPS by 1.11% on the Ryzen 5 5500 and 0.33% on the Core i7-12700KF. For these saves, start with [mode 2](PREFETCHING.md#mode-2-prefetch-hints) and `FA_CB_EARLY=0`. State-only writes showed small UPS gains on Intel and losses on Ryzen in both interleaved comparisons.
 
-The three reports below cover four unmodded saves on each CPU, with two 1,500-tick repetitions per candidate and save. CB time means `controlBehaviorUpdate` in ms/tick. Higher UPS and lower CB time are better. The reports do not establish free HugeTLB page counts before and after each run. Checksum coverage is listed separately for each comparison.
+The four reports below cover four unmodded saves on each CPU, with two 1,500-tick repetitions per candidate and save. CB time means `controlBehaviorUpdate` in ms/tick. Higher UPS and lower CB time are better. The reports do not establish free HugeTLB page counts before and after each run. Checksum coverage is listed separately for each comparison.
 
 ### Patch 1 and the hotfix
 
@@ -67,11 +67,34 @@ Control UPS is the mean of all 18 control runs per CPU and save. Each delta uses
 
 State-only writes improved UPS in both repetitions on Intel `abucnasty`, `ammo` and `clux`. They lost both repetitions on Intel `prom` and on Ryzen `ammo` and `clux`. The small changes and two repetitions per save warrant caution. All 128 candidate runs exited successfully and matched the CB-off checksum for the same host and save. The reference checksums differed between hosts.
 
-### Patch 3 validation status
+### Patch 3 interleaved comparison
 
-The cleanup at `76bd1b0` removed the compact, T1 and output variants. Mode 2 now selects the state-write worker at installation when the CPU and decoded layout allow it. Patch 3 added range-checked Stage 0 wire hints in `8e3dd3c` and simplified the bounds check in `096d5ee`. At `53f8880`, one comparison now checks the entire wire pair. Stage 1 retains its wire hints to cover behavior type changes. The planned comparison tracks cycles and L1 data loads to help assess the cost of repeating those hints.
+The cleanup at `76bd1b0` removed the compact, T1 and output variants. Patch 3 added Stage 0 wire hints in `8e3dd3c` and refined the bounds check in `096d5ee` and `53f8880`. One comparison now checks both fields. Stage 1 still prefetches them after confirming the behavior type.
 
-**Patch 3 timing and Factorio checksums are pending.** The [comparison plan](run_this.md#comparison-plan-for-separate-authorization) restores the old full NTA control with `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. It isolates each hint at those settings and tests both together at `16/10/4`, `16/10/6` and `20/12/6` with batches of 64 and 128.
+At `a03eb29`, the runner interleaved each candidate with a full NTA control using `FA_CB_OPT=2 FA_CB_EARLY=0 FA_CB_PREFETCHW=0 FA_CB_BATCH=64` and `16/10/4`. Each CPU and save had 14 control runs. The table gives equal weight to the four per-save percentage changes in `results_a03eb29.md`, each measured against neighboring controls. The mode 2 defaults correspond to **Both, 64, 16/10/4** on these hosts.
+
+| CPU | Hints | Batch | D1/D2/D3 | Δ UPS | Δ ms/tick | Δ CB time | Δ entity time | Δ cycles | Δ L1 loads |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ryzen | State only | 64 | 16/10/4 | -0.35% | +0.35% | -0.70% | +0.07% | -0.13% | +0.08% |
+| Ryzen | Early only | 64 | 16/10/4 | -1.11% | +1.13% | +4.96% | +0.57% | +1.83% | +0.38% |
+| Ryzen | Both | 64 | 16/10/4 | -0.73% | +0.74% | +5.34% | +0.06% | +1.65% | +0.33% |
+| Ryzen | Both | 64 | 16/10/6 | -1.06% | +1.10% | +5.95% | +0.51% | +2.06% | +0.32% |
+| Ryzen | Both | 64 | 20/12/6 | -0.54% | +0.54% | +5.24% | -0.23% | +1.73% | +0.37% |
+| Ryzen | Both | 128 | 16/10/4 | -0.92% | +0.93% | +5.05% | +0.29% | +1.91% | +0.39% |
+| Intel | State only | 64 | 16/10/4 | +0.16% | -0.16% | -0.66% | -0.17% | -0.35% | -0.07% |
+| Intel | Early only | 64 | 16/10/4 | -0.33% | +0.33% | +1.43% | +0.16% | +0.59% | +0.57% |
+| Intel | Both | 64 | 16/10/4 | -0.03% | +0.03% | +0.93% | -0.15% | +0.26% | +0.52% |
+| Intel | Both | 64 | 16/10/6 | -0.05% | +0.05% | +1.11% | -0.22% | +0.37% | +0.64% |
+| Intel | Both | 64 | 20/12/6 | -0.26% | +0.26% | +3.14% | -0.25% | +1.12% | +0.52% |
+| Intel | Both | 128 | 16/10/4 | +0.01% | -0.01% | +1.01% | -0.30% | +0.37% | +0.74% |
+
+- **Early hints alone** reduced UPS in all 16 repetitions. Across the five configurations with early hints, CB time and cycles rose in all 40 per-save comparisons. L1 data loads rose in 38. At `16/10/4`, Stage 1 repeats the predicted wire hints six items later on matching behaviors. The counters cover the whole run. Isolating the cost of those repeats would require a variant that skips only the hints already issued for confirmed matches.
+- **State writes alone** gave the highest mean UPS on Intel. The control led on Ryzen. Compared with state writes alone, enabling early hints at batch 64 and `16/10/4` worsened the control-relative CB time by 6.04 percentage points on Ryzen and 1.60 on Intel. The corresponding UPS changes were -0.38 and -0.19 percentage points.
+- **Longer distances and larger batches** yielded no consistent recovery. Batch 128 ran only at `16/10/4` with both hints. The report leaves batch 128 at `16/10/6` and `20/12/6` untested.
+
+The report's direct comparison of `both_d4` with `pw_only` uses raw means. On Ryzen `ammo`, that gives +1.41% UPS, but the neighboring controls rose from about 102.7 to 104.6 UPS between those runs. Against their own controls, the two candidates lost 1.28% and 0.84% respectively. The table uses the interleaved comparison throughout.
+
+All 96 candidate runs exited successfully and matched their host and save's CB-off checksum. Reference checksums differed between hosts. First-repetition logs confirmed all seven configurations on each save and CPU, including the requested batch, distances, `cbw` and `cbearly`. Both hosts reported the same Factorio build ID and wire and state offsets as in Patch 2.
 
 ---
 
