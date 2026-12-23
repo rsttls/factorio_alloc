@@ -4,7 +4,7 @@ Changes since public release `22b329b`.
 
 ## Experimental control behavior prefetching
 
-- Mode 2 now supports [compact bursts, T1 body hints and CPU-gated write hints](PREFETCHING.md#experimental-cb-profiles). The default hints and distances are unchanged. `FA_STATS=1` reports the selected profile and effective write mask. Patch 2 performance and in-game checksums remain unverified.
+- Mode 2 uses full NTA body reads and defaults to a [CPU- and layout-gated state write hint](PREFETCHING.md#mode-2-prefetch-hints). Set `FA_CB_PREFETCHW=0` to disable it. The compact profiles, T1 options and worker output hint have been removed. The Patch 2 sweep at `cafc044` matched each host's reference checksums across four saves. State-only writes averaged +0.27% UPS on the i7-12700KF and −0.16% on the Ryzen 5 5500 over two repetitions per save.
 
 ## Recording and control behavior fixes
 

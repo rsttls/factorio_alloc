@@ -40,14 +40,6 @@ typedef struct {
     int       valid;
 } FaEolInfo;
 
-typedef enum {
-    CB_FULL_NTA = 0, CB_COMPACT_NTA = 1, CB_COMPACT_T1 = 2, CB_FULL_T1 = 3,
-    CB_COMPACT_T1_4 = 4,
-    CB_FULL_T0, CB_BATCH_ONLY  // internal specializations
-} CbProfile;
-
-enum { CB_WRITE_STATE = 1, CB_WRITE_OUTPUT = 2 };
-
 typedef struct {
     uintptr_t addr;
     size_t    func_len;
@@ -562,8 +554,7 @@ static int            cfg_tier         = 0;  // 0=off, 1=load-tmp only, 2=+passi
 static int            cfg_huge_text    = 0;  // 0=off, 1=.text only, 2=.text+.rodata+.data.rel.ro
 static size_t         huge_text_bytes  = 0;
 static int            cfg_cb_opt       = 0;  // 0=off, 1=AMAC prefetcht0, 2=AMAC prefetchnta+t0, 3=batch only
-static int            cfg_cb_profile   = CB_FULL_NTA; // FA_CB_OPT=2 only
-static int            cfg_cb_prefetchw = 0; // effective CB_WRITE_* mask
+static int            cfg_cb_prefetchw = 1; // mode 2 state hint, subject to CPU and layout checks
 static int            cfg_cb_batch     = 64; // 8..128
 static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;

@@ -36,26 +36,13 @@ def main():
         fixture(0, FA_CB_OPT="0", FA_PGSP_RECORD=str(path), **recording)
         data = path.read_bytes()
         log = Path(str(path) + ".trace").read_bytes()
-        # No GOOCB symbol in this fixture. A requested state hint must drop
-        # out, and output-only hints also need CPU support.
-        cases = [  # mode, profile, write mask, effective profile, allowed effective masks
-            (1, 0, 0, 0, (0,)),
-            (2, 0, 0, 0, (0,)),
-            (3, 2, 3, 0, (0,)),
-            (2, 1, 0, 1, (0,)),
-            (2, 2, 3, 2, (0, 2)),
-            (2, 3, 0, 3, (0,)),
-            (2, 4, 2, 4, (0, 2)),
-            (2, 5, 4, 0, (0,)),
-            (2, 0, 1, 0, (0,)),
-            (2, 0, 3, 0, (0, 2)),
-        ]
-        for mode, profile, writes, expected, masks in cases:
-            candidate = Path(tmp) / f"cb{mode}-{profile}-{writes}.pgsp"
-            stats = fixture(0, FA_CB_OPT=str(mode), FA_CB_PROFILE=str(profile),
-                            FA_CB_PREFETCHW=str(writes),
+        # No GOOCB symbol in this fixture. Even the default state hint must drop out.
+        for mode, writes in [(1, None), (2, None), (2, 0), (2, 1), (3, None)]:
+            candidate = Path(tmp) / f"cb{mode}-{writes}.pgsp"
+            options = {} if writes is None else dict(FA_CB_PREFETCHW=str(writes))
+            stats = fixture(0, FA_CB_OPT=str(mode), **options,
                             FA_PGSP_RECORD=str(candidate), **recording)
-            if not any(f"cbprof={expected} cbw={mask}(" in stats for mask in masks):
+            if "cbw=0(state=0x0)" not in stats:
                 raise AssertionError(f"unexpected CB settings for {candidate.name}")
             if candidate.read_bytes() != data or Path(str(candidate) + ".trace").read_bytes() != log:
                 raise AssertionError(f"{candidate.name} changed the profile or control visits")

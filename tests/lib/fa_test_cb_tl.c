@@ -185,45 +185,27 @@ static void *cb_run_worker(void *arg) {
     return NULL;
 }
 
-int fa_test_cb_read_masks(void) {
-    const unsigned compact = CB_BASE | CB_RED | CB_GRN;
-    const unsigned full = compact | CB_100 | CB_180 | CB_1C0;
-    if (cb_profile_reads(CB_FULL_NTA) != full || cb_profile_reads(CB_FULL_T1) != full ||
-        cb_profile_reads(CB_COMPACT_NTA) != compact || cb_profile_reads(CB_COMPACT_T1) != compact ||
-        cb_profile_reads(CB_COMPACT_T1_4) != (compact | CB_180)) return -1;
-
-    // Include synthetic state offsets on every target, between targets,
-    // beyond the final target, and on either side of a cache-line boundary.
-    const unsigned states[] = {1, 0x40, 0xb8, 0x100, 0x140, 0x180, 0x1bf, 0x1c0, 0x1d8, 0x200};
-    const unsigned fields[][2] = {{0xb8, 0x140}, {0xc8, 0x150}, {0x90, 0x98}};
-    const unsigned bits[] = {CB_BASE, CB_RED, CB_GRN, CB_100, CB_180, CB_1C0};
-    uint8_t storage[640] __attribute__((aligned(64)));
-    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++) {
-        const unsigned targets[] = {0, fields[f][0], fields[f][1], 0x100, 0x180, 0x1c0};
-        for (size_t i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
-            FaCbmInfo layout = {.goocb_red_off = fields[f][0], .goocb_grn_off = fields[f][1],
-                                .goocb_state_off = states[i]};
-            uint8_t masks[64];
-            cb_build_read_masks(masks, &layout);
-            for (unsigned a = 0; a < 64; a++) {
-                uintptr_t base = (uintptr_t)(storage + a);
-                for (unsigned j = 0; j < sizeof(bits) / sizeof(bits[0]); j++) {
-                    uintptr_t line = (base + targets[j]) / 64;
-                    int keep = line != (base + states[i]) / 64;
-                    if (bits[j] == CB_GRN && line == (base + fields[f][0]) / 64) keep = 0;
-                    if (!!(masks[a] & bits[j]) != keep) return -2;
-                }
-            }
-        }
+int fa_test_cb_write_gate(void) {
+    FaCbmInfo layout = {.goocb_valid = 1, .goocb_red_off = 0xb8, .goocb_grn_off = 0x140};
+    for (unsigned off = 0; off <= 0x210; off++) {
+        layout.goocb_state_off = off;
+        if (cb_can_write_state(&layout, 0) ||
+            cb_can_write_state(&layout, 1) != (off >= 0x1c0 && off <= 0x1ff)) return -1;
     }
-    return 0;
+    layout.goocb_state_off = 0x1d8;
+    layout.goocb_valid = 0;
+    if (cb_can_write_state(&layout, 1)) return -2;
+    layout.goocb_valid = 1;
+    layout.goocb_red_off = 0x1c0;
+    if (cb_can_write_state(&layout, 1)) return -3;
+    layout.goocb_red_off = 0xb8;
+    layout.goocb_grn_off = 0x1b8; // shares a line with state for some base alignments
+    if (cb_can_write_state(&layout, 1)) return -4;
+    layout.goocb_grn_off = 0x198;
+    return cb_can_write_state(&layout, 1) ? 0 : -5;
 }
 
-int fa_test_cb_write_mask(int requested, int supported, uint32_t state_off) {
-    return cb_write_mask(requested, supported, state_off);
-}
-
-int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, int d2, int d3,
+int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d3,
                           int n_items, int n_workers,
                           int *out_visits, int *out_finishes, int *out_errors) {
     ensure_init();
@@ -316,7 +298,7 @@ int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, 
     cbm.atomic_idx = 0;
 
     FaCbmInfo saved_cbm = fa_cbm;
-    int s_opt = cfg_cb_opt, s_profile = cfg_cb_profile, s_batch = cfg_cb_batch;
+    int s_opt = cfg_cb_opt, s_batch = cfg_cb_batch;
     int s_writes = cfg_cb_prefetchw;
     int s_d1 = cfg_cb_d1, s_d2 = cfg_cb_d2, s_d3 = cfg_cb_d3;
 
@@ -336,8 +318,7 @@ int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, 
     fa_cbm.goocb_valid   = 1;
     fa_cbm.valid         = 1;
 
-    cfg_cb_prefetchw = cb_write_mask(writes, cb_has_prefetchw(), fa_cbm.goocb_state_off);
-    cfg_cb_profile = profile;
+    cfg_cb_prefetchw = writes;
     cfg_cb_opt   = mode;
     cfg_cb_batch = batch;
     cfg_cb_d1    = d1;
@@ -354,6 +335,8 @@ int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, 
     g_cb_errs      = 0;
 
     cb_worker_fn update = cb_select_update();
+    if ((update == fa_cbm_update_full_nta_write) != (mode == 2 && writes && cb_has_prefetchw()))
+        g_cb_errs++;
     if (n_workers == 1) {
         memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
         update(&cbm, 0);
@@ -380,7 +363,6 @@ int fa_test_cb_detour_run(int mode, int profile, int writes, int batch, int d1, 
 
     fa_cbm       = saved_cbm;
     cfg_cb_prefetchw = s_writes;
-    cfg_cb_profile = s_profile;
     cfg_cb_opt   = s_opt;
     cfg_cb_batch = s_batch;
     cfg_cb_d1    = s_d1;

@@ -58,7 +58,7 @@ static void test_cb_detour_runtime(void) {
     int lengths[] = { 0, 8, 16, 17 };
     for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
         int n = lengths[i];
-        CHECK(fa_test_cb_detour_run(1, 0, 0, 64, 16, 10, 4, n, 1, &visits, &finishes, &errs) == 0 &&
+        CHECK(fa_test_cb_detour_run(1, 0, 64, 16, 10, 4, n, 1, &visits, &finishes, &errs) == 0 &&
               visits == n && finishes >= 1 && errs == 0,
               "cb detour mode 1 n=%d visits=%d finishes=%d errs=%d", n, visits, finishes, errs);
     }
@@ -72,44 +72,18 @@ static void test_cb_detour_runtime(void) {
     for (int mode = 1; mode <= 2; mode++) {
         for (size_t i = 0; i < sizeof(distances) / sizeof(distances[0]); i++) {
             const int *d = distances[i];
-            CHECK(fa_test_cb_detour_run(mode, 0, 0, 128, d[0], d[1], d[2], 203, 1,
+            CHECK(fa_test_cb_detour_run(mode, 0, 128, d[0], d[1], d[2], 203, 1,
                                         &visits, &finishes, &errs) == 0 &&
                   visits == 203 && finishes == 3 && errs == 0,
                   "cb ring mode %d distances %d/%d/%d", mode, d[0], d[1], d[2]);
         }
     }
 
-    // A full pipeline and an eight-item tail at each experimental distance.
-    const int windows[][3] = { {16, 10, 4}, {10, 6, 3}, {8, 5, 2} };
-    for (int profile = 0; profile <= 4; profile++) {
-        for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); i++) {
-            const int *d = windows[i];
-            CHECK(fa_test_cb_detour_run(2, profile, 0, 64, d[0], d[1], d[2], 200, 4,
-                                        &visits, &finishes, &errs) == 0 &&
-                  visits == 200 && finishes == 8 && errs == 0,
-                  "cb profile %d distances %d/%d/%d", profile, d[0], d[1], d[2]);
-        }
-    }
-
-    CHECK(fa_test_cb_read_masks() == 0, "CB state and read hints across all base alignments");
-    CHECK(fa_test_cb_write_mask(3, 0, 0x1d8) == 0 &&
-          fa_test_cb_write_mask(1, 1, 0) == 0 &&
-          fa_test_cb_write_mask(3, 1, 0) == 2 &&
-          fa_test_cb_write_mask(4, 1, 0x1d8) == 0 &&
-          fa_test_cb_write_mask(-1, 1, 0x1d8) == 0, "CB write hint fallback");
-    for (int mask = 1; mask <= 3; mask++) {
-        CHECK(fa_test_cb_write_mask(mask, 1, 0x1d8) == mask, "CB write mask %d", mask);
-        for (int profile = 0; profile <= 4; profile++) {
-            CHECK(fa_test_cb_detour_run(2, profile, mask, 64, 16, 10, 4, 203, 4,
-                                        &visits, &finishes, &errs) == 0 &&
-                  visits == 203 && finishes == 8 && errs == 0,
-                  "CB profile %d write hints %d", profile, mask);
-        }
-    }
+    CHECK(fa_test_cb_write_gate() == 0, "CB state hint CPU, offset and wire guards");
 
     // Full 512 item multi worker run across modes 1, 2 (NTA), and 3 (bypass)
     for (int mode = 1; mode <= 3; mode++) {
-        CHECK(fa_test_cb_detour_run(mode, 0, 0, 64, 16, 10, 4, 512, 4, &visits, &finishes, &errs) == 0 &&
+        CHECK(fa_test_cb_detour_run(mode, 1, 64, 16, 10, 4, 512, 4, &visits, &finishes, &errs) == 0 &&
               visits == 512 && finishes >= 8 && errs == 0,
               "cb detour mode %d 4 workers 512 items visits=%d finishes=%d errs=%d",
               mode, visits, finishes, errs);
