@@ -182,7 +182,8 @@ static int ensure_init(void) {
             }
         }
 
-        // Build exact-fit + Zen 3 cache-colored size-class table (strictly ascending, 16B multiples)
+        // Build exact-fit + Zen 3 cache-colored size-class table (strictly ascending, 16B multiples).
+        // FA_ALIGN64 and FA_ODD64 round every entry below except the ones with SLOT_EXACT.
         uint32_t raw_slots[] = {
             16,
             32,
@@ -211,7 +212,7 @@ static int ensure_init(void) {
             480,                 // exact fit: Sprite (480 B)
             496,                 // exact fit: Loader (496 B)
             cfg_color ? 576 : 512, // odd-64B (9*64): colors 512B deques AND 64B-aligns Assembler (536B) & Splitter (552B)!
-            cfg_a600 ? 640 : 608,  // Inserter (600 B), 4*152B FluidBox vector (608 B)
+            cfg_a600 ? 640 : (608 | SLOT_EXACT),  // Inserter (600 B), 4*152B FluidBox vector (608 B)
             640,                 // Unit (632 B), Sprite (640 B)
             704,
             768,                 // MiningDrill (768 B)
@@ -225,14 +226,14 @@ static int ensure_init(void) {
             1792,                // Lua (1792 B)
             1920,                // exact fit: 47,016 FluidBoxPrototypeCompound & Sprite (1920 B -> saves 8.6 MiB!)
             cfg_color ? 2112 : 2048, // odd-64B (33*64): 2048B CompactDeque<float> (43.3 MiB)
-            cfg_tight_big ? 2128 : (cfg_color ? 2240 : 2176), // SubChartSprite (2120 B, 181.6 MiB; 35*64 = 2240)
+            cfg_tight_big ? (2128 | SLOT_EXACT) : (cfg_color ? 2240 : 2176), // SubChartSprite (2120 B, 181.6 MiB; 35*64 = 2240)
             2432,                // exact fit: 16*152B std::vector<FluidBox>
             cfg_color ? 2624 : 2560, // odd-64B (41*64): Sprite (2560 B)
             2880,                // FactorioMultioctaveNoise / BasisNoise (2856..2864 B, 22.5 MiB)
             3136,
             cfg_color ? 3648 : 3584, // odd-64B (57*64): Lua (3584 B)
             cfg_color ? 4160 : 4096, // odd-64B (65*64): 4096B CompactDeque
-            cfg_tight_big ? 4640 : 4672, // Surface::Chunk (4640 B, 885.2 MiB; prime 73*64 = 4672)
+            cfg_tight_big ? (4640 | SLOT_EXACT) : 4672, // Surface::Chunk (4640 B, 885.2 MiB; prime 73*64 = 4672)
             4864,                // exact fit: 32*152B std::vector<FluidBox>
             cfg_color ? 5184 : 5120, // odd-64B (81*64): FrameStyleSpecification (5072 B) & Sprite (5120 B)
             5696,                // exact prime-64B (89*64): Factorio 2.0 Surface::Chunk (5688 B, saves ~100 MiB!)
@@ -256,19 +257,21 @@ static int ensure_init(void) {
 
         // Deduplicate, apply optional 64B alignment / odd-64B anti-aliasing, and enforce strictly ascending order
         for (uint32_t i = 0; i < nraw; i++) {
-            uint32_t s = raw_slots[i];
-            if (cfg_align64 >= 2 && s >= 192U && (s & 63U) != 0) {
-                s = (s + 63U) & ~63U;
-            } else if (cfg_align64 >= 1 && s >= 240U && (s & 63U) != 0) {
-                s = (s + 63U) & ~63U;
-            }
-            if (cfg_color && (s == 512U || s == 1024U || s == 2048U || s == 4096U)) {
-                s += 64U;
-            }
-            if (cfg_odd64 >= 2 && s >= 256U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
-                s += 64U;
-            } else if (cfg_odd64 >= 1 && s >= 512U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
-                s += 64U;
+            uint32_t s = raw_slots[i] & ~SLOT_EXACT;
+            if (!(raw_slots[i] & SLOT_EXACT)) {
+                if (cfg_align64 >= 2 && s >= 192U && (s & 63U) != 0) {
+                    s = (s + 63U) & ~63U;
+                } else if (cfg_align64 >= 1 && s >= 240U && (s & 63U) != 0) {
+                    s = (s + 63U) & ~63U;
+                }
+                if (cfg_color && (s == 512U || s == 1024U || s == 2048U || s == 4096U)) {
+                    s += 64U;
+                }
+                if (cfg_odd64 >= 2 && s >= 256U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
+                    s += 64U;
+                } else if (cfg_odd64 >= 1 && s >= 512U && (s & 63U) == 0 && ((s >> 6) & 1U) == 0) {
+                    s += 64U;
+                }
             }
             if (num_classes > 0 && s <= class_slots[num_classes - 1]) continue;
             class_slots[num_classes++] = s;

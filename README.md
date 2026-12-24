@@ -157,14 +157,14 @@ Prefetch effectiveness depends on the CPU and the distribution of behaviors in t
 | `FA_NEXT_FIT` | `1` | Fill the previous slab in slot order (`0` starts with the lowest slab and free slot). |
 | `FA_ALIGN64` | `1` | 64-byte alignment for size classes at least 240 bytes (`2` starts at 192 bytes, `0` disables). |
 | `FA_ODD64` | `1` | Odd-64-byte strides for classes at least 512 bytes (`2` starts at 256 bytes, `0` keeps power-of-two coloring only). |
-| `FA_COLOR` | `1` | Add a cache line to selected power-of-two slots. |
+| `FA_COLOR` | `1` | Add a cache line to selected power-of-two slots. `FA_ODD64` covers the same slots, so this only matters with `FA_ODD64=0`. |
 | `FA_SLACK_COLOR` | `1` | Stagger slab and span bases within natural tail slack. |
 | `FA_COLOR_KB` | `4` | Reserve coloring slack in KiB (`0`–`60`) for slabs at least 512 KiB. |
 | `FA_EVEN_COLOR` | `1` | Apply reserved coloring slack to even-64-byte and small (up to 160-byte) classes. |
 | `FA_A48` | `0` | Round the 48-byte class up to 64 bytes when enabled. |
-| `FA_A600` | `1` | Round the 577–608-byte class to 640 or 704 bytes depending on `FA_ODD64`. |
+| `FA_A600` | `1` | Round the 577–608-byte class to 640 or 704 bytes depending on `FA_ODD64`. `0` uses 608-byte slots. |
 | `FA_ALLOW_8B` | `0` | Pack allocations of 1–8 bytes into 8-byte slots when enabled. |
-| `FA_TIGHT` | `0` | Use tight slots for the 2120-byte and 4640-byte classes when enabled. |
+| `FA_TIGHT` | `0` | Use 2128-byte and 4640-byte slots for the 2120-byte and 4640-byte classes when enabled. |
 
 ### Optional features
 

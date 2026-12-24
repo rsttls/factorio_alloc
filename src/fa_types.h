@@ -35,6 +35,7 @@
 #define PAGE_BM_L1_WORDS  (PAGE_BM_WORDS / 64)         // 512 words
 
 #define MAX_CLASSES       128
+#define SLOT_EXACT        0x80000000U                  // size class entry that keeps its size
 #define MAX_LUT_IDX       2053                         // (32832 + 15) >> 4
 #define MAX_ARENAS        8192
 #define ALIGNED_ARENAS    9                            // 128 B .. 32 KiB power-of-two slots

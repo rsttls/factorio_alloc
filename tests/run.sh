@@ -76,6 +76,18 @@ suite_quick() {
     run "callsite_promotion"                  600 libfa_test.so $T -- $B/callsite_promotion
     run "next_fit"                            300 libfa_test.so $T -- $B/next_fit
     run "next_fit FA_NEXT_FIT=0"              300 libfa_test.so $T FA_NEXT_FIT=0 -- $B/next_fit
+    run "size_classes default"                300 libfa_test.so $T -- $B/size_classes \
+        48=48 512=576 600=704 2048=2112 2120=2240 4096=4160 4640=4672 32768=32832
+    run "size_classes FA_TIGHT=1"             300 libfa_test.so $T FA_TIGHT=1 -- $B/size_classes \
+        600=704 2112=2112 2120=2128 2129=2496 4640=4640 4641=4928
+    run "size_classes FA_A600=0"              300 libfa_test.so $T FA_A600=0 -- $B/size_classes \
+        576=576 577=608 600=608 609=704 2120=2240
+    run "size_classes FA_ODD64=0"             300 libfa_test.so $T FA_ODD64=0 -- $B/size_classes \
+        512=576 600=640 1280=1280 2048=2112 4096=4160
+    run "size_classes FA_ODD64=0 FA_COLOR=0"  300 libfa_test.so $T FA_ODD64=0 FA_COLOR=0 -- $B/size_classes \
+        512=512 1024=1024 2048=2048 2120=2176 4096=4096 32768=32832
+    run "size_classes no rounding"            300 libfa_test.so $T FA_ALIGN64=0 FA_ODD64=0 FA_COLOR=0 FA_TIGHT=1 FA_A600=0 \
+        FA_A48=1 FA_ALLOW_8B=1 -- $B/size_classes 8=8 9=16 48=64 304=304 600=608 2120=2128 4640=4640
     run "stack_realign"                       300 libfa_test.so $T -- $B/stack_realign
     run "pool_exhaustion 64 MiB pool"         600 libfa_test.so $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
     run "hugepage simulated failure"          300 libfa_test.so $T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_TEST_FAIL_HUGE=1 -- $B/hugepage fail

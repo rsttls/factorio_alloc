@@ -62,6 +62,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas, aligned requests must still pack into slabs afterwards |
 | `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled. Disabled and stripped executables are checked for PC-bucket fallback |
 | `next_fit` | slot order in a dedicated arena with `FA_NEXT_FIT` on and off, wrap around inside the current slab, moving to the lowest slab with room, an emptied slab restarting at slot 0 |
+| `size_classes` | slot sizes with `FA_TIGHT`, `FA_A600`, `FA_ODD64`, `FA_COLOR`, `FA_ALIGN64`, `FA_A48` and `FA_ALLOW_8B` |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |
 | `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries |
 | `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |
