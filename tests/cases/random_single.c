@@ -175,6 +175,7 @@ int main(int argc, char **argv) {
     if (fa_test_class_slots) nclasses = fa_test_class_slots(classes, 256);
     long check_every = env_long("FA_TEST_CHECK_EVERY", 20000);
 
+    uint64_t blocks = test_info().live_blocks;
     double t0 = now_sec();
     for (long i = 0; i < ops && !test_failures; i++) {
         uint64_t r = rng_below(&rng, 1000);
@@ -199,6 +200,7 @@ int main(int argc, char **argv) {
     heap_check("before final free");
     model_free_all(&live, "final free");
     heap_check("after final free");
+    leak_check(blocks, 0);
     printf("random_single seed=%" PRIu64 " ops=%ld allocs=%lu frees=%lu reallocs=%lu time=%.1fs\n",
            seed, ops, stat_ops[0], stat_ops[1], stat_ops[2], now_sec() - t0);
     if (test_failures) fprintf(stderr, "reproduce with: random_single %" PRIu64 " %ld\n", seed, ops);

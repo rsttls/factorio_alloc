@@ -75,10 +75,11 @@ suite_quick() {
     run "overlay"                             60 libfa_test.so $T -- $B/overlay
     run "thread_churn"                        600 libfa_test.so $T -- $B/thread_churn 20000
     run "callsite_promotion"                  600 libfa_test.so $T -- $B/callsite_promotion
+    run "callsite_promotion FA_PROMOTE=0"     600 libfa_test.so $T FA_PROMOTE=0 -- $B/callsite_promotion
     run "next_fit"                            300 libfa_test.so $T -- $B/next_fit
     run "next_fit FA_NEXT_FIT=0"              300 libfa_test.so $T FA_NEXT_FIT=0 -- $B/next_fit
     run "size_classes default"                300 libfa_test.so $T -- $B/size_classes \
-        48=48 512=576 600=704 2048=2112 2120=2240 4096=4160 4640=4672 32768=32832
+        48=48 300=320 512=576 600=704 2048=2112 2120=2240 4096=4160 4640=4672 32768=32832
     run "size_classes FA_TIGHT=1"             300 libfa_test.so $T FA_TIGHT=1 -- $B/size_classes \
         600=704 2112=2112 2120=2128 2129=2496 4640=4640 4641=4928
     run "size_classes FA_A600=0"              300 libfa_test.so $T FA_A600=0 -- $B/size_classes \
@@ -87,10 +88,15 @@ suite_quick() {
         512=576 600=640 1280=1280 2048=2112 4096=4160
     run "size_classes FA_ODD64=0 FA_COLOR=0"  300 libfa_test.so $T FA_ODD64=0 FA_COLOR=0 -- $B/size_classes \
         512=512 1024=1024 2048=2048 2120=2176 4096=4096 32768=32832
+    run "size_classes FA_ALIGN64=2 FA_ODD64=2" 300 libfa_test.so $T FA_ALIGN64=2 FA_ODD64=2 -- $B/size_classes \
+        192=192 193=320 257=320 321=448 512=576 32768=32832
     run "size_classes no rounding"            300 libfa_test.so $T FA_ALIGN64=0 FA_ODD64=0 FA_COLOR=0 FA_TIGHT=1 FA_A600=0 \
         FA_A48=1 FA_ALLOW_8B=1 -- $B/size_classes 8=8 9=16 48=64 304=304 600=608 2120=2128 4640=4640
+    run "api no rounding"                     300 libfa_test.so $T FA_ALIGN64=0 FA_ODD64=0 FA_COLOR=0 FA_TIGHT=1 FA_A600=0 \
+        FA_A48=1 FA_ALLOW_8B=1 -- $B/api
     run "stack_realign"                       300 libfa_test.so $T -- $B/stack_realign
     run "pool_exhaustion 64 MiB pool"         600 libfa_test.so $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
+    run "random_threads 64 MiB pool"          600 libfa_test.so $T FA_TEST_POOL_MB=64 -- $B/random_threads 6 4 8 10000
     run "reserve"                             300 libfa_test.so $T -- $B/reserve
     run "trim"                                300 libfa_test.so $T -- $B/trim
     run "unmap_failure"                       300 libfa_test.so $T -- $B/unmap_failure
@@ -103,7 +109,10 @@ suite_quick() {
         run "huge_refused lost slice FA_LAZY=$lazy"         300 libfa_test.so $H HUGE_SLICE=lost -- $B/huge_refused
         run "huge_refused empty slice FA_LAZY=$lazy"        300 libfa_test.so $H HUGE_SLICE=empty -- $B/huge_refused
         run "huge_refused slice lost in fork FA_LAZY=$lazy" 300 libfa_test.so $H HUGE_SLICE=fork -- $B/huge_refused
+        run "huge_refused working slice FA_LAZY=$lazy"      300 libfa_test.so $H HUGE_SLICE=works -- $B/huge_refused
+        run "huge_refused not wanted FA_LAZY=$lazy"         300 libfa_test.so $H FA_POOL_GB=-1 -- $B/huge_refused
     done
+    run "huge_text"                           300 libfa_test.so $T -- $B/huge_text
     run "cxx_dyn"                             300 libfa_test.so $T -- $B/cxx_dyn
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
     run "universal"                           300 libfa_test.so $T -- $B/universal
@@ -128,6 +137,7 @@ suite_quick() {
     for mode in 1 2 3; do
         run "CB startup mode $mode"          300 libfa_release.so $T FA_CB_OPT=$mode -- $B/cb_startup 1
     done
+    run "CB startup distances out of order"   300 libfa_release.so $T FA_CB_OPT=2 FA_CB_D1=4 FA_CB_D2=10 FA_CB_D3=20 -- $B/cb_startup 1
     run "CB startup FA_SYM=0"                 300 libfa_release.so $T FA_SYM=0 FA_CB_OPT=2 -- $B/cb_startup 1
     run "CB startup non-target"               300 libfa_release.so FA_CB_OPT=2 -- $B/cb_startup 0
     run "release api"                         300 libfa_release.so $T -- $B/api
@@ -164,6 +174,7 @@ suite_full() {
         run "$lib reserve"                        300 $lib $T -- $B/reserve
         run "$lib trim"                           300 $lib $T -- $B/trim
         run "$lib unmap_failure"                  300 $lib $T -- $B/unmap_failure
+        run "$lib huge_text"                      300 $lib $T -- $B/huge_text
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
         run "$lib universal"                      300 $lib $T -- $B/universal
         run "$lib features"                       300 $lib $T -- $B/features
@@ -198,7 +209,7 @@ MATRIX=(
     "FA_UNWRAP=0"
     "FA_STATS=1"
     "FA_NEXT_FIT=0"
-    "FA_WTLS=0 FA_PROMOTE=0 FA_GEOM_SLAB=0 FA_COLOR=0 FA_ODD64=0 FA_ALIGN64=0"
+    "FA_WTLS=0 FA_PROMOTE=0 FA_GEOM_SLAB=0 FA_COLOR=0 FA_ODD64=0 FA_ALIGN64=0 FA_A600=0 FA_TIGHT=1"
 )
 
 suite_matrix() {

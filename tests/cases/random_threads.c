@@ -189,6 +189,7 @@ int main(int argc, char **argv) {
         slots[t].rng = seed * 1000003ULL + (uint64_t)t;
     }
 
+    uint64_t blocks = test_info().live_blocks;
     double t0 = now_sec();
     for (int round = 0; round < rounds && !test_failures; round++) {
         // Vary the thread count so the set of live WTLS caches changes
@@ -216,6 +217,7 @@ int main(int argc, char **argv) {
     }
     CHECK(registry.len == 0, "%u blocks left in the registry", registry.len);
     heap_check("after drain");
+    leak_check(blocks, MAX_THREADS); // glibc keeps one block for the stack of each finished thread
     printf("random_threads seed=%" PRIu64 " rounds=%d threads=%d ops=%ld time=%.1fs\n",
            seed, rounds, nthreads, ops_per_round, now_sec() - t0);
     if (test_failures) fprintf(stderr, "reproduce with: random_threads %" PRIu64 " %d %d %ld\n", seed, rounds, nthreads, ops_per_round);

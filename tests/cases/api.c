@@ -3,6 +3,9 @@
 
 #include <dlfcn.h>
 
+// Exported for old programs, newer headers do not declare it
+extern void cfree(void *p) __attribute__((weak));
+
 static BlockSet live;
 static uint64_t seed_counter = 1;
 static uint32_t classes[256];
@@ -52,6 +55,7 @@ static void test_basics(void) {
     add_or_leak(c, 0, malloc_align_for(0), ORIGIN_CALLOC);
     add_or_leak(d, 0, malloc_align_for(0), ORIGIN_CALLOC);
     free_all();
+    for (int i = 0; i < 20 && cfree; i++) cfree(malloc(100));
     (void)malloc_trim(0);
     (void)mallopt(M_TRIM_THRESHOLD, 1 << 20);
 }
@@ -282,7 +286,7 @@ static void test_alignment(void) {
         free_all();
     }
     // memalign accepts any alignment and rounds it up to a power of two
-    static const size_t odd_aligns[] = { 1, 2, 3, 24, 48, 100, 1000, 3000, 5000 };
+    static const size_t odd_aligns[] = { 0, 1, 2, 3, 24, 48, 100, 1000, 3000, 5000 };
     for (size_t i = 0; i < sizeof(odd_aligns) / sizeof(odd_aligns[0]); i++) {
         size_t al = odd_aligns[i], want = 1;
         while (want < al) want <<= 1;
@@ -304,6 +308,10 @@ static void test_alignment(void) {
     rc = posix_memalign(&p, (size_t)1 << 31, 16);
     CHECK(rc == EINVAL || rc == ENOMEM || rc == 0, "posix_memalign 2 GiB alignment = %d", rc);
     if (rc == 0) free(p);
+    errno = 0;
+    p = memalign(((size_t)1 << 30) + 1, 16);
+    CHECK(p ? malloc_from_libc() : errno == ENOMEM, "memalign with 2 GiB alignment must fail with ENOMEM");
+    free(p);
     errno = 0;
     // Pass invalid alignments at runtime to exercise the allocator's checks.
     volatile size_t invalid_align = 3;
@@ -359,8 +367,10 @@ static void test_huge_requests(void) {
         CHECK(p ? may_fit : errno == ENOMEM, "calloc(1, %#zx) must fail with ENOMEM", n);
         free(p);
         p = NULL;
+        errno = 77;
         int rc = posix_memalign(&p, 64, n);
         CHECK(rc == 0 ? may_fit : rc == ENOMEM, "posix_memalign(%#zx) must be ENOMEM, got %d", n, rc);
+        CHECK(errno == 77 || malloc_from_libc(), "posix_memalign(%#zx) changed errno", n);
         if (rc == 0) free(p);
         p = aligned_alloc(4096, n);
         CHECK(!p || may_fit, "aligned_alloc(%#zx) must fail", n);
@@ -447,6 +457,7 @@ int main(void) {
     test_allow_8b = env_int("FA_ALLOW_8B", 0) == 1;
     bs_init(&live, 1U << 20);
     load_classes();
+    uint64_t blocks = test_info().live_blocks;
     test_basics();
     test_size_sweep();
     test_calloc_zeroing();
@@ -458,5 +469,6 @@ int main(void) {
     test_reuse();
     free_all();
     heap_check("end");
+    leak_check(blocks, 4); // output buffers
     return test_finish("api");
 }

@@ -157,6 +157,97 @@ static void test_x86_decoder(void) {
     CHECK(fa_test_decode_insn(over15_call, 17, &ins) == 0, "17 byte call rejected");
 }
 
+// The assembler writes down the length of every instruction, none of them runs
+extern const uint8_t insn_code[], insn_code_end[], insn_lens[], insn_lens_end[];
+#define I(text) "insn " text "\n"
+__asm__(
+    ".pushsection .rodata.insn_lens,\"a\"\n"
+    "insn_lens:\n"
+    ".popsection\n"
+    ".macro insn text:vararg\n"
+    "881: \\text\n"
+    "882: .pushsection .rodata.insn_lens,\"a\"\n"
+    ".byte 882b - 881b\n"
+    ".popsection\n"
+    ".endm\n"
+    ".pushsection .rodata\n"
+    "insn_code:\n"
+    // One byte opcodes with and without immediates. As a ModRM byte 0x44 would be longer.
+    I("add $0x44, %al") I("or $0x44, %al") I("adc $0x44, %al") I("sbb $0x44, %al") I("and $0x44, %al") I("sub $0x44, %al")
+    I("xor $0x44, %al") I("cmp $0x44, %al") I("test $0x44, %al") I("push $0x44") I("in $0x44, %al") I("out %eax, $0x44") I("int $0x44")
+    I("add $0x12345678, %eax") I("or $0x12345678, %eax") I("adc $0x12345678, %eax") I("sbb $0x12345678, %eax")
+    I("and $0x12345678, %eax") I("sub $0x12345678, %eax") I("xor $0x12345678, %eax") I("cmp $0x12345678, %eax")
+    I("test $0x12345678, %eax") I("push $0x12345678") I("add $0x1234, %ax") I("test $0x1234, %ax") I("cmp $0x12345678, %rax")
+    I("mov $0x44, %al") I("mov $0x44, %cl") I("mov $0x44, %bh") I("mov $0x44, %r15b") I("mov $0x1234, %bx") I("mov $1, %ecx")
+    I("mov $1, %r8d") I("movabs $0x123456789abcdef0, %rdx") I("movabs $0x123456789abcdef0, %r9")
+    I("push %rax") I("push %r12") I("pop %rdi") I("pop %r15") I("push 8(%rbx)") I("pop 8(%rbx)") I("nop") I("xchg %eax, %ebx")
+    I("cltq") I("cqto") I("cwtl") I("leave") I("ret") I("ret $16") I("enter $32, $1") I("int3") I("hlt") I("pushf") I("popf")
+    I("rep movsb") I("rep movsq") I("rep stosq") I("repne scasb") I("lodsb") I("cmpsb") I("cld") I("stc") I("xlat")
+    I("movabs 0x123456789abcdef0, %al") I("movabs %eax, 0x123456789abcdef0") I("fwait")
+    // One byte opcodes with ModRM
+    I("add %eax, %ebx") I("add 8(%rax), %bl") I("xor %r8, %r9") I("cmp %al, 0x1000(%rdi)") I("movslq %eax, %rdx")
+    I("imul $5, %rax, %rbx") I("imul $0x12345678, %rax, %rbx") I("imul $0x1234, %ax, %bx") I("test %rdi, %rdi")
+    I("addb $1, (%rdi)") I("addl $0x12345678, (%rdi)") I("addw $0x1234, (%rdi)") I("addq $1, 8(%r13)") I("subq $0x1000, %rsp")
+    I("shl $3, %eax") I("shlb $3, (%rdi)") I("sar %eax") I("shr %cl, %rdx") I("rorb %cl, (%rsi)")
+    I("movb $1, (%rdi)") I("movw $0x1234, 8(%rdi)") I("movl $1, 0x1000(%rdi)") I("movq $1, (%rdi,%rcx,8)")
+    I("testb $1, (%rdi)") I("testb $1, %r9b") I("testw $0x1234, (%rdi)") I("testl $1, (%rdi)") I("testq $1, %rbx")
+    I("not %rax") I("negl (%rdi)") I("mul %rcx") I("idivl 4(%rsi)") I("incq (%rdi)") I("decb 1(%rdi)") I("lea (%rax,%rax,2), %rdx")
+    I("fldl (%rdi)") I("fstpt 16(%rsp)") I("fxch %st(1)") I("xchg %rax, (%rdi)") I("mov %fs:0x28, %rax") I("mov %cl, (%r12)")
+    // Every form of memory operand
+    I("mov (%rbx), %rax") I("mov (%rbp), %rax") I("mov (%rsp), %rax") I("mov (%r12), %rax") I("mov (%r13), %rax")
+    I("mov 0x7f(%rsp), %rax") I("mov 0x80(%rsp), %rax") I("mov -0x81(%r13), %rax") I("mov (%rbp,%rbx), %rax")
+    I("mov 0x1000(%r13,%r12,4), %r11") I("mov 0x1000(,%r14,8), %rax") I("mov 0x1000, %eax") I("mov 0x1000(%rip), %rax")
+    I("movl $1, 0x1000(%rip)") I("mov (%eax), %ebx") I("mov %gs:(%rax,%rcx), %edx")
+    // Branches
+    I("jmp .") I("jmp .+0x1000") I("je .") I("jg .+0x1000") I("call .+0x1000") I("jrcxz .") I("loop .") I("call *%rax")
+    I("call *8(%rax)") I("jmp *(%rdi)") I("jmp *0x1000(%rip)") I("jmp *(%r13,%rax,8)") I("notrack jmp *%rax")
+    // Two byte opcodes
+    I("push %fs") I("pop %gs") I("sysenter") I("wbinvd") I("syscall") I("ud2") I("cpuid") I("rdtsc") I("emms") I("bswap %eax") I("bswap %r9") I("mfence") I("ldmxcsr (%rsp)")
+    I("nopw 0(%rax,%rax)") I("nopl 0x200(%rax,%rax)") I("endbr64") I("prefetcht0 (%rdi)") I("prefetchw 64(%rdi)")
+    I("cmovne %rax, %rbx") I("cmovb (%rdi), %ecx") I("sete %al") I("setb 8(%rdi)") I("movzbl %al, %eax") I("movswq (%rdi), %rax")
+    I("bsr %rax, %rbx") I("tzcnt %eax, %ebx") I("popcnt (%rdi), %rax") I("bt $5, %rax") I("btsq $5, (%rdi)") I("bt %rax, %rbx")
+    I("shld $4, %rax, %rbx") I("shrd $4, %eax, (%rdi)") I("shld %cl, %rax, %rbx") I("shrd %cl, %rax, %rbx") I("imul %rax, %rbx")
+    I("lock xadd %rax, 0x58(%rbx)") I("lock cmpxchg %ecx, (%rdi)") I("lock cmpxchg16b (%rdi)") I("lock orl $0, (%rsp)")
+    I("movups (%rdi), %xmm0") I("movaps %xmm9, 16(%rsp)") I("movss 4(%rdi), %xmm1") I("movdqu %xmm0, (%rsi)") I("movq %xmm0, %rax")
+    I("cvtsi2sd %rax, %xmm0") I("addsd (%rdi), %xmm2") I("ucomiss %xmm1, %xmm0") I("pxor %xmm0, %xmm0") I("movmskps %xmm0, %eax")
+    I("pshufd $0x1b, %xmm0, %xmm1") I("pshufhw $1, (%rdi), %xmm1") I("psrlw $1, %xmm0") I("pslld $1, %xmm0") I("psrldq $8, %xmm0")
+    I("cmpps $1, %xmm0, %xmm1") I("cmpltsd (%rdi), %xmm1") I("shufps $1, %xmm0, %xmm1") I("pinsrw $1, %eax, %xmm0")
+    I("pextrw $1, %xmm0, %eax")
+    // Three byte opcodes
+    I("pshufb %xmm1, %xmm0") I("crc32q (%rdi), %rax") I("movbe (%rdi), %eax") I("ptest %xmm0, %xmm1") I("aesenc (%rdi), %xmm9")
+    I("pinsrd $1, %eax, %xmm0") I("pextrq $1, %xmm0, (%rdi)") I("roundsd $1, %xmm0, %xmm1") I("palignr $8, (%rdi), %xmm8")
+    // VEX in both lengths and all maps
+    I("vzeroupper") I("vzeroall") I("vmovaps %ymm0, %ymm1") I("vmovups 32(%rdi), %ymm9") I("vmovsd %xmm0, 8(%r12)")
+    I("vaddpd (%rdi,%rcx,8), %ymm1, %ymm2") I("vaddpd (%r8,%r9,8), %ymm11, %ymm12") I("vxorps %xmm0, %xmm0, %xmm0") I("vldmxcsr (%rsp)")
+    I("vpshufd $1, %ymm0, %ymm1") I("vpsrlw $1, %ymm8, %ymm9") I("vpslld $1, %ymm0, %ymm1") I("vpsrldq $8, %ymm0, %ymm1")
+    I("vcmpltpd (%rdi), %ymm0, %ymm1") I("vpinsrw $1, %eax, %xmm0, %xmm1") I("vpextrw $1, %xmm0, %eax") I("vshufps $1, %xmm8, %xmm0, %xmm1")
+    I("vpshufb %ymm0, %ymm1, %ymm2") I("vfmadd231pd (%rdi), %ymm1, %ymm2") I("vbroadcastss (%rdi), %ymm0") I("vpgatherdd %ymm2, (%rdi,%ymm1,4), %ymm0")
+    I("andn %eax, %ebx, %ecx") I("shlx %rax, (%rdi), %rbx") I("mulx %rax, %rbx, %rcx") I("rorx $5, %rax, %rbx")
+    I("vextracti128 $1, %ymm0, (%rdi)") I("vperm2i128 $0x20, %ymm0, %ymm1, %ymm2") I("vblendvps %xmm3, (%rdi), %xmm1, %xmm2")
+    // EVEX in all maps
+    I("vaddps %zmm0, %zmm1, %zmm2") I("vmovups 64(%rdi), %zmm17") I("vmovdqu64 0x1234(%rsp), %zmm0") I("vcmpps $1, (%rdi), %zmm0, %k1")
+    I("vpsrld $1, %zmm0, %zmm1") I("vpshufd $1, (%rdi), %zmm1") I("vpermd (%rdi), %zmm0, %zmm1{%k1}{z}") I("vpternlogd $1, %zmm0, %zmm1, %zmm2")
+    I("vpcmpud $1, (%rdi){1to16}, %zmm1, %k2")
+    "insn_code_end:\n"
+    ".popsection\n"
+    ".pushsection .rodata.insn_lens,\"a\"\n"
+    "insn_lens_end:\n"
+    ".popsection\n");
+
+static void test_assembled_lengths(void) {
+    const uint8_t *code = insn_code;
+    for (const uint8_t *len = insn_lens; len < insn_lens_end; len++) {
+        uint8_t buf[32];
+        char name[32] = "";
+        memset(buf, 0x90, sizeof(buf));
+        memcpy(buf, code, *len);
+        for (int i = 0; i < *len && i < 10; i++) snprintf(name + 3 * i, 4, "%02x ", code[i]);
+        check_truncated_fail(buf, *len, name, NULL);
+        code += *len;
+    }
+    CHECK(code == insn_code_end && insn_lens_end - insn_lens > 200, "%d instructions", (int)(insn_lens_end - insn_lens));
+}
+
 static void dummy_hook_fn(void) {}
 
 static void test_prologue_and_patching(void) {
@@ -440,6 +531,7 @@ int main(void) {
     }
 
     test_x86_decoder();
+    test_assembled_lengths();
     test_prologue_and_patching();
     test_factorio_decoders();
     test_cbm_other_work();

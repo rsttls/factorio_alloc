@@ -77,6 +77,65 @@ static void test_shrink_without_memory(unsigned char *old) {
     heap_check("shrink without memory");
 }
 
+// Blocks that come and go leave tombstones until the fallback table is rebuilt.
+// Alignments above 64 KiB always use the fallback, the memory stays untouched.
+static void test_table_rebuild(void) {
+    enum { SLOTS = 4000, OPS = 60000, MAX_OPS = 1000000 };
+    static void *p[SLOTS];
+    REQUIRE(posix_memalign(&p[0], (size_t)128 << 10, 1) == 0, "posix_memalign failed");
+    long mapped = statm_kb(0);
+    FaTestInfo first = test_info(), last = first;
+    int rebuilds = 0;
+    for (int i = 0; i < OPS || (has_test_hooks() && rebuilds < 3 && i < MAX_OPS); i++) {
+        uint64_t k = rng_below(&rng, SLOTS);
+        if (p[k]) {
+            free(p[k]);
+            p[k] = NULL;
+        } else {
+            int rc = posix_memalign(&p[k], (size_t)128 << 10, 1 + rng_below(&rng, 4 << 20));
+            REQUIRE(rc == 0, "posix_memalign returned %d", rc);
+        }
+        if (i % 1000 == 0) heap_check("fallback blocks come and go");
+        FaTestInfo now = test_info();
+        rebuilds += now.os_used < last.os_used;
+        last = now;
+    }
+    for (int k = 0; k < SLOTS; k++) free(p[k]);
+    heap_check("fallback blocks freed");
+    mapped = statm_kb(0) - mapped;
+    CHECK(mapped < 256 || !malloc_library(), "the fallback table grew by %ld KiB", mapped);
+    if (has_test_hooks()) {
+        CHECK(rebuilds >= 3 && last.os_cap == first.os_cap, "%d rebuilds, %lu entries", rebuilds, (unsigned long)last.os_cap);
+        CHECK(test_info().os_count == 0, "%lu fallback blocks left", (unsigned long)test_info().os_count);
+    }
+}
+
+// With only single pages left the slabs of a busy call site have to become that small
+static void test_fragmented_pool(const FaTestInfo *info) {
+    enum { PAGE = 65536 };
+    size_t pages = info->pool_size / PAGE, n = 0;
+    void **span = (void **)test_mmap((pages + 1) * sizeof(void *));
+    for (; n <= pages; n++) {
+        span[n] = malloc(PAGE - 64);
+        REQUIRE(span[n], "malloc(%d)", PAGE - 64);
+        if ((uintptr_t)span[n] - info->pool_base >= info->pool_size) break;
+    }
+    for (size_t i = 0; i <= n; i += 2) free(span[i]);
+    uint64_t os_count = test_info().os_count;
+    size_t count = n / 4 * 100;
+    void **small = (void **)test_mmap(count * sizeof(void *));
+    for (size_t i = 0; i < count; i++) {
+        small[i] = malloc(500);
+        REQUIRE(small[i], "malloc(500)");
+    }
+    CHECK(test_info().os_count == os_count, "small blocks came from the OS while the pool had room");
+    for (size_t i = 0; i < count; i++) free(small[i]);
+    for (size_t i = 1; i <= n; i += 2) free(span[i]);
+    munmap(small, count * sizeof(void *));
+    munmap(span, (pages + 1) * sizeof(void *));
+    heap_check("fragmented pool");
+}
+
 int main(void) {
     test_allow_8b = env_int("FA_ALLOW_8B", 0) == 1;
     bs_init(&live, 1U << 20);
@@ -90,6 +149,8 @@ int main(void) {
         }
     }
 
+    test_table_rebuild();
+    if (has_test_hooks()) test_fragmented_pool(&info);
     unsigned char *pool_block = (unsigned char *)malloc(POOL_BLOCK);
     REQUIRE(pool_block, "malloc(%d)", POOL_BLOCK);
 
@@ -100,7 +161,10 @@ int main(void) {
         alloc_one(r < 80 ? 16 + rng_below(&rng, 2000) : 32833 + rng_below(&rng, 500000));
     }
     info = test_info();
-    if (has_test_hooks()) CHECK(info.os_count > 0, "expected blocks in the OS fallback after exhausting the pool");
+    if (has_test_hooks()) {
+        CHECK(info.os_count > 0, "expected blocks in the OS fallback after exhausting the pool");
+        CHECK((size_t)info.pool_live_pages << 16 > pool / 10 * 9, "only %lu pages of the pool are used", (unsigned long)info.pool_live_pages);
+    }
 
     // Push the fallback table past 16384 live entries
     for (int i = 0; i < 40000; i++) alloc_one(64);

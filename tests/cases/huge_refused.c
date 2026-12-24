@@ -7,12 +7,15 @@
 //   empty  The huge page is mapped, but every access raises SIGBUS. A cgroup with a
 //          limit of zero 1 GiB pages does that.
 //   fork   The huge page works, but a child reads zeros there. Linux 6.17 can do that.
+//   works  The huge page works, also in a child.
+// With FA_POOL_GB=-1 the allocator must not ask for a huge page at all.
 #include "model.h"
 
 #include <sys/syscall.h>
 
 static int asked, holes, empty;
 static char *hole;
+static void *answer; // the mapping that the question for a huge page left behind
 
 static int slice_is(const char *name) {
     const char *v = getenv("HUGE_SLICE");
@@ -26,16 +29,17 @@ static void *map(void *addr, size_t len, int prot, int flags, int fd) {
 static void *map_huge(void *addr, size_t len, int prot, int flags) {
     if (!(flags & MAP_FIXED)) {
         asked++;
-        if (!slice_is("")) return map(addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1);
+        if (!slice_is("")) return answer = map(addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1);
     } else if (slice_is("empty")) {
         int file = (int)syscall(SYS_memfd_create, "empty", 0);
         void *p = map(addr, len, prot, MAP_PRIVATE | MAP_FIXED, file);
         close(file);
         empty++;
         return p;
-    } else if (slice_is("fork")) {
+    } else if (slice_is("fork") || slice_is("works")) {
         char *p = (char *)map(addr, len, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1);
-        if (p != MAP_FAILED && madvise(p, len, MADV_WIPEONFORK) == 0) *(volatile char *)p = 0;
+        if (p != MAP_FAILED) *(volatile char *)p = 0;
+        if (p != MAP_FAILED && slice_is("fork")) madvise(p, len, MADV_WIPEONFORK);
         return p;
     } else {
         holes++;
@@ -57,17 +61,27 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     return (void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off);
 }
 
-static void refused(void) {
+int munmap(void *addr, size_t len) {
+    if (addr == answer) answer = NULL;
+    return (int)syscall(SYS_munmap, addr, len);
+}
+
+static void large_blocks(void) {
     const size_t size = (size_t)700 << 20;
     char *p[3];
-    // The second block lies in both slices that wanted a huge page
+    if (slice_is("works") && malloc_library()) {
+        CHECK(asked == (env_int("FA_LAZY", 1) ? 1 : 2), "asked for %d huge pages before they were needed", asked);
+    }
+    // The second block lies in both slices that want a huge page and must not touch the first
     for (int i = 0; i < 3; i++) {
         p[i] = (char *)malloc(size);
         REQUIRE(p[i] != NULL, "block %d failed", i);
         for (size_t off = 0; off < size; off += (size_t)50 << 20) p[i][off] = (char)(i + 1);
     }
     if (malloc_library()) {
-        CHECK(asked == 1, "asked for a huge page %d times", asked);
+        int want = env_int("FA_POOL_GB", 0) <= 0 ? 0 : slice_is("works") ? 2 : 1;
+        CHECK(asked == want, "asked for a huge page %d times", asked);
+        CHECK(answer == NULL, "the huge page of the question stays mapped");
         CHECK(holes == 0, "%d refused calls left a hole in the pool", holes);
         CHECK(empty == slice_is("empty"), "%d empty slices were mapped", empty);
     }
@@ -106,7 +120,7 @@ static void *wait_for_stop(void *stop) {
 }
 
 // The child has to end before it works with zeros, a save would be broken then
-static void lost_in_child(void) {
+static void fork_with_slice(void) {
     static int stop;
     pthread_t th;
     char *p = (char *)malloc(100);
@@ -118,7 +132,7 @@ static void lost_in_child(void) {
         pid_t pid = fork();
         if (pid == 0) _exit(strcmp(p, "kept") ? 2 : 0);
         while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-        CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == (malloc_library() ? 1 : 0),
+        CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == (malloc_library() && slice_is("fork")),
               "child of %d threads ended with status 0x%x", threads, st);
     }
     __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
@@ -128,9 +142,9 @@ static void lost_in_child(void) {
 }
 
 int main(void) {
+    if (slice_is("fork") || slice_is("works")) fork_with_slice();
     if (slice_is("lost")) lost();
-    else if (slice_is("fork")) lost_in_child();
-    else refused();
+    else if (!slice_is("fork")) large_blocks();
     heap_check("huge_refused end");
     return test_finish("huge_refused");
 }

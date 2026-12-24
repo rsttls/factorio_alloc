@@ -68,13 +68,13 @@ int main(void) {
             CHECK(info.next_arena == 8192, "expected all 8192 arenas used, got %lu", (unsigned long)info.next_arena);
             // The last block of an early site must sit in that site's own dedicated arena
             int dedicated = 0, shared = 0;
-            for (int s = 0; s < 100; s++) {
+            for (int s = 0; s < 8000; s++) {
                 int a = fa_test_arena_of((void *)ptrs[(size_t)s * PER_SITE + PER_SITE - 1]);
                 int b = fa_test_arena_of((void *)ptrs[(size_t)(s + 4) * PER_SITE + PER_SITE - 1]);
                 if (fa_test_arena_dedicated(a)) dedicated++;
                 if (a == b) shared++;
             }
-            CHECK(dedicated == 100, "only %d of 100 hot sites were promoted", dedicated);
+            CHECK(dedicated == 8000, "only %d of 8000 hot sites were promoted", dedicated);
             CHECK(shared == 0, "%d site pairs share an arena", shared);
         }
         // Aligned requests must not fall back to whole pages once the ids are used up

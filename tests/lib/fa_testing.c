@@ -150,14 +150,21 @@ static void test_check_lists(void) {
             test_report("[fa-check] WtlsCache free list looks cyclic\n");
             break;
         }
+        for (int i = 0; i < WTLS_BUCKETS; i++) {
+            if (c->b[i].count != 0) test_report("[fa-check] a WtlsCache without a thread holds %u blocks\n", c->b[i].count);
+        }
     }
-    uint32_t live = 0;
+    uint32_t live = 0, used = 0;
     for (uint32_t i = 0; os_table && i < os_cap; i++) {
         void *up = os_table[i].user_ptr;
-        if (up && up != OS_TOMBSTONE) live++;
+        if (up) used++;
+        if (!up || up == OS_TOMBSTONE) continue;
+        live++;
+        if (os_table_find(up) != &os_table[i]) test_report("[fa-check] os table entry %u is not found\n", i);
     }
-    if (live != os_count) {
-        test_report("[fa-check] os table holds %u entries, os_count says %u\n", live, os_count);
+    if (live != os_count || used != os_used) {
+        test_report("[fa-check] os table holds %u entries and uses %u, os_count says %u, os_used %u\n",
+                    live, used, os_count, os_used);
     }
 }
 
@@ -271,6 +278,12 @@ int fa_test_arena_dedicated(int aid) {
     return !arenas[aid].is_nursery;
 }
 
+// Pages of the slab that holds the block p
+int fa_test_slab_pages(const void *p) {
+    uint32_t pidx = (uint32_t)(((uintptr_t)p - (uintptr_t)pool_base) >> PAGE_SHIFT);
+    return fa_test_arena_of(p) < 0 ? 0 : page_metas[page_metas[pidx].head_page].slab_pages;
+}
+
 int fa_test_class_slots(uint32_t *out, int max) {
     ensure_init();
     int n = (int)num_classes;
@@ -292,8 +305,16 @@ void fa_test_info(FaTestInfo *out) {
     out->next_arena         = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
     out->num_classes        = num_classes;
     out->os_count           = __atomic_load_n(&os_count, __ATOMIC_RELAXED);
+    out->os_used            = os_used;
+    out->os_cap             = os_cap;
     for (uint32_t s = 0; s < MAX_POOL_GB; s++) {
         if (__atomic_load_n(&slice_state[s], __ATOMIC_ACQUIRE) == 3) out->quarantined_slices++;
+    }
+    out->live_blocks = out->os_count;
+    for (uint32_t p = 0; p < out->pool_high_water; p++) {
+        const PageMeta *pm = &page_metas[p];
+        if (pm->kind == KIND_LARGE_HEAD) out->live_blocks++;
+        if (pm->kind == KIND_SLAB_HEAD) out->live_blocks += pm->num_slots - pm->free_count;
     }
 }
 

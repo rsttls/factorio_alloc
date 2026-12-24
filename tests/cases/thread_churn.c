@@ -30,6 +30,14 @@ static void *short_worker(void *arg) {
     return NULL;
 }
 
+static pthread_barrier_t together;
+
+static void *parallel_worker(void *arg) {
+    short_worker(arg);
+    pthread_barrier_wait(&together);
+    return NULL;
+}
+
 static void late_destructor(void *p) {
     // Runs after the allocator's own key destructor flushed this thread's cache
     free(p);
@@ -42,6 +50,22 @@ static void *worker_with_late_free(void *arg) {
     void *a = malloc(64);
     free(malloc(64));
     pthread_setspecific(late_key, a);
+    return NULL;
+}
+
+// A worker thread gets the block back that it freed last, once its call site has an arena.
+// The compiler could split the loop into two call sites, volatile prevents that.
+static void *reuse_worker(void *arg) {
+    (void)arg;
+    void *last = NULL, *kept = NULL;
+    for (volatile int i = 0; i < 200; i++) {
+        void *p = malloc(100);
+        CHECK(p == last || i < 100 || i == 101, "malloc returned %p after free of %p", p, last);
+        if (i == 100) kept = p; // an empty slab would start with the same slot again
+        else free(p);
+        last = p;
+    }
+    free(kept);
     return NULL;
 }
 
@@ -72,6 +96,10 @@ int main(int argc, char **argv) {
     int threads_before = thread_count();
     REQUIRE(threads_before > 0, "cannot read the thread count from /proc/self/status");
 
+    pthread_t reuse;
+    REQUIRE(pthread_create(&reuse, NULL, reuse_worker, NULL) == 0, "pthread_create");
+    pthread_join(reuse, NULL);
+
     // Warm up, then measure growth over many sequential threads
     for (int i = 0; i < 200; i++) {
         pthread_t t;
@@ -97,13 +125,21 @@ int main(int argc, char **argv) {
               (unsigned long)(after.meta_bump - before.meta_bump), threads);
     }
 
+    // Threads that ran at the same time all give their cache back
+    pthread_barrier_init(&together, NULL, 64);
     for (int round = 0; round < 50; round++) {
         pthread_t th[64];
         for (int t = 0; t < 64; t++) {
-            REQUIRE(pthread_create(&th[t], NULL, short_worker, (void *)(uintptr_t)(round * 64 + t + 7)) == 0,
+            REQUIRE(pthread_create(&th[t], NULL, parallel_worker, (void *)(uintptr_t)(round * 64 + t + 7)) == 0,
                     "pthread_create");
         }
         for (int t = 0; t < 64; t++) pthread_join(th[t], NULL);
+        if (round == 0) before = test_info();
+    }
+    after = test_info();
+    if (has_test_hooks()) {
+        CHECK(after.meta_bump - before.meta_bump < (1U << 20), "allocator metadata grew by %lu bytes over parallel threads",
+              (unsigned long)(after.meta_bump - before.meta_bump));
     }
 
     // Created after the allocator is warm, so a lazily created allocator key still runs first

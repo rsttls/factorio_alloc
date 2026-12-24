@@ -1,6 +1,75 @@
 // Core feature tests using weak typed hooks from common.h
 #include "common.h"
 
+// True when the mapping of p asks the kernel for huge pages
+static int wants_huge_pages(const void *p) {
+    char line[512];
+    int inside = 0, wants = 0;
+    FILE *f = fopen("/proc/self/smaps", "r");
+    REQUIRE(f, "cannot read /proc/self/smaps");
+    while (fgets(line, sizeof(line), f)) {
+        uintptr_t lo, hi;
+        if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR " ", &lo, &hi) == 2) inside = (uintptr_t)p >= lo && (uintptr_t)p < hi;
+        if (inside && strncmp(line, "VmFlags:", 8) == 0) wants = strstr(line, " hg") != NULL;
+    }
+    fclose(f);
+    return wants;
+}
+
+// Slabs of a busy call site grow up to 2 MiB
+static void test_slab_growth(size_t size, int smallest) {
+    enum { COUNT = 20000 };
+    static void *p[COUNT];
+    unsigned long live = (unsigned long)test_info().pool_live_pages;
+    int largest = 0, first = 0;
+    for (int i = 0; i < COUNT; i++) {
+        p[i] = malloc(size);
+        REQUIRE(p[i], "malloc %d", i);
+        int pages = fa_test_slab_pages(p[i]);
+        if (i == 0) first = pages;
+        if (pages > largest) largest = pages;
+    }
+    CHECK(first == smallest && largest == 32, "slabs for %zu bytes have %d to %d pages", size, first, largest);
+    for (int i = 0; i < COUNT; i++) free(p[i]);
+    // Only the first slab stays, it belongs to the arena that all call sites share
+    unsigned long left = (unsigned long)test_info().pool_live_pages - live;
+    CHECK(left <= (unsigned long)smallest, "%lu pages stay after all blocks were freed", left);
+}
+
+// The list of slabs with free slots grows past 64 KiB here and then comes from mmap
+static void test_many_slabs(void) {
+    enum { COUNT = 40000, SIZE = 32768 };
+    static void *p[COUNT];
+    unsigned long live = (unsigned long)test_info().pool_live_pages;
+    for (int i = 0; i < COUNT; i++) {
+        p[i] = aligned_alloc(SIZE, SIZE);
+        REQUIRE(p[i], "aligned_alloc %d", i);
+    }
+    unsigned long used = (unsigned long)test_info().pool_high_water;
+    for (int i = 0; i < COUNT; i += 2) free(p[i]);
+    heap_check("half of the blocks freed");
+    for (int i = 0; i < COUNT; i += 2) {
+        p[i] = aligned_alloc(SIZE, SIZE);
+        REQUIRE(p[i], "aligned_alloc %d", i);
+    }
+    CHECK(test_info().pool_high_water == used, "free slots were not reused");
+    for (int i = 0; i < COUNT; i++) free(p[i]);
+    // One empty slab stays with the arena
+    unsigned long left = (unsigned long)test_info().pool_live_pages - live;
+    CHECK(left <= 1, "%lu pages of empty slabs did not go back to the pool", left);
+}
+
+// Requests with a small alignment use the normal slabs
+static void test_small_alignments(void) {
+    for (size_t align = 32; align <= 64; align *= 2) {
+        for (size_t size = 1; size <= 32768; size = size * 3 + 1) {
+            void *p = aligned_alloc(align, size);
+            CHECK(fa_test_arena_of(p) >= 0, "aligned_alloc(%zu, %zu) is not in an arena", align, size);
+            free(p);
+        }
+    }
+}
+
 int main(void) {
     if (!has_test_hooks()) {
         printf("features: needs an FA_TESTING build, skipping\n");
@@ -39,6 +108,13 @@ int main(void) {
     CHECK(intact, "remap_range_2m preserves full 2 MiB");
     munmap(mem, 4UL << 20);
 
+    void *block = malloc(100);
+    CHECK(wants_huge_pages(block) || !thp_collapse_works(), "the pool does not ask for huge pages");
+    free(block);
+    test_slab_growth(500, 1);
+    test_slab_growth(2000, 4);
+    test_many_slabs();
+    test_small_alignments();
     heap_check("end");
     return test_finish("features");
 }

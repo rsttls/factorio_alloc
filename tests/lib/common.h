@@ -78,6 +78,12 @@ static inline FaTestInfo test_info(void) {
     return info;
 }
 
+// Fails when more than the allowed number of blocks is left since the first value
+static inline void leak_check(uint64_t before, long allowed) {
+    long leaked = (long)(test_info().live_blocks - before);
+    CHECK(leaked <= allowed, "%ld blocks leaked", leaked);
+}
+
 // Path of the preloaded allocator, NULL when malloc comes from libc
 static inline const char *malloc_library(void) {
     Dl_info info;
@@ -188,7 +194,8 @@ static inline size_t remap_with_retry(uintptr_t start, uintptr_t end, int prot) 
     return n;
 }
 
-static inline long rss_kb(void) {
+// Address space or resident memory of this process
+static inline long statm_kb(int resident) {
     char buf[256];
     int fd = open("/proc/self/statm", O_RDONLY);
     if (fd < 0) return -1;
@@ -196,9 +203,13 @@ static inline long rss_kb(void) {
     close(fd);
     if (n <= 0) return -1;
     buf[n] = 0;
-    long size = 0, resident = 0;
-    if (sscanf(buf, "%ld %ld", &size, &resident) != 2) return -1;
-    return resident * (sysconf(_SC_PAGESIZE) / 1024);
+    long pages[2];
+    if (sscanf(buf, "%ld %ld", &pages[0], &pages[1]) != 2) return -1;
+    return pages[resident] * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static inline long rss_kb(void) {
+    return statm_kb(1);
 }
 
 static inline double now_sec(void) {

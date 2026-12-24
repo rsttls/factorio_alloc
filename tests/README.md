@@ -52,30 +52,31 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | Test | What it covers |
 | :--- | :--- |
 | `api` | every exported function, all sizes up to 4 KiB, every size class boundary, calloc zeroing of reused memory, a realloc matrix, memory released by a shrinking realloc, an alignment matrix up to 1 GiB, errno, overflow, a million small objects |
-| `random_single` | randomized single thread run against a shadow model, see below |
-| `random_threads` | randomized run on many threads, blocks move between threads, threads are recreated every round |
-| `invalid_free` | double free, interior pointers, realloc after free and similar misuse must abort, known gaps are listed but do not fail |
-| `fork` | `fork()` while six threads allocate, like a non-blocking save, children must not hang and their heap must be consistent |
+| `random_single` | randomized single thread run against a shadow model, see below. No block may be left in the end |
+| `random_threads` | randomized run on many threads, blocks move between threads, threads are recreated every round, also with a 64 MiB pool that runs out |
+| `invalid_free` | double free, interior pointers, realloc after free and similar misuse must abort, also on a worker thread, known gaps are listed and may only be ignored, not hang or crash |
+| `fork` | `fork()` while six threads allocate, like a non-blocking save, children must not hang and their heap must be consistent, the signal mask stays the same |
 | `fork_handlers` | `fork()` next to a library whose own fork handlers allocate or take a lock held by allocating threads, `fork()` while `getline` and `fflush` run, `fork()` in a signal handler that interrupts `malloc`, a signal handler that allocates during `fork()`, a signal that stops all threads during `fork()`, a child that lost the memory of its streams must end, a first `malloc` that comes from `setenv` |
 | `overlay` | a program that replaces `dlsym` and `open` like overlays do, `pthread_atfork` and nothrow `new` must still reach the functions behind the allocator, memory allocated while the allocator starts must work |
-| `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, frees from TLS destructors, detached threads |
+| `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, also when 64 threads run together, frees from TLS destructors, detached threads, a worker gets its last freed block back |
 | `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas, aligned requests must still pack into slabs afterwards |
-| `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled. Disabled and stripped executables are checked for PC-bucket fallback |
+| `sym_grouping` | real allocation calls within one ELF function share arenas by size class when enabled, also between threads. Disabled and stripped executables are checked for PC-bucket fallback. Every symbol is found by its address, the executable does not stay open |
 | `next_fit` | slot order in a dedicated arena with `FA_NEXT_FIT` on and off, wrap around inside the current slab, moving to the lowest slab with room, an emptied slab restarting at slot 0 |
 | `size_classes` | slot sizes with `FA_TIGHT`, `FA_A600`, `FA_ODD64`, `FA_COLOR`, `FA_ALIGN64`, `FA_A48` and `FA_ALLOW_8B` |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |
-| `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries, a shrinking realloc must not fail without memory |
+| `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries and is rebuilt without a leak when many entries were freed, small blocks still use the pool when only single pages are free, a shrinking realloc must not fail without memory |
 | `reserve` | only the used part of the pool is writable, so core dumps stay small and `fork()` works with strict overcommit, `malloc` recovers after the kernel refused memory for a while |
 | `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
 | `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
 | `hugepage` | real 1 GiB page and spill into THP, a forked child sees the whole page or ends at once, simulated mapping failures and quarantine |
-| `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced, a child that finds its page empty ends at once |
+| `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced, a child that finds its page empty ends at once. A block that reaches into the next page leaves the data in the first one alone. `FA_POOL_GB=-1` never asks for a page |
+| `huge_text` | `FA_HUGE_TEXT` at startup of an executable with 5 MiB of code, constants and RELRO data, segments keep their contents and permissions, also when the kernel refuses the remap |
 | `check_prologue.sh` | no allocation entry point that finds its caller through the frame pointer may realign its stack. Static, so it catches the problem on any CPU |
-| `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |
+| `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites, also through nothrow `new` |
 | `universal` | Factorio 2.0.77 and 2.1.28 CB and GOOCB code snippets, x86 instruction decoding, and actual function replacement |
-| `features` | 2 MiB remapping preserves bytes, thunk rejection guards and vtable cache stress |
-| `layout` | executable segment bounds, caller unwrapper patterns A/B/C and rejection guards, huge text remap edges, `FA_INHERIT` and `FA_INHERIT_STATS` |
-| `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, prologue patching guards and CB/GOOCB decoder checks, an update function with any other call, jump or memory access is refused |
+| `features` | 2 MiB remapping preserves bytes, thunk rejection guards and vtable cache stress, slabs grow up to 2 MiB and go back when they are empty, 20000 slabs with room in one arena and all of them recycled, small alignments use slabs |
+| `layout` | executable segment bounds, caller unwrapper patterns A/B/C and rejection guards, huge text remap edges, `FA_INHERIT` and `FA_INHERIT_STATS`, the game is recognised by its name, other programs keep their environment, a smaller pool or none when the address space is limited |
+| `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks, an update function with any other call, jump or memory access is refused |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
 

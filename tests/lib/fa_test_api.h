@@ -26,13 +26,17 @@ typedef struct {
     uint64_t next_arena;
     uint64_t num_classes;
     uint64_t os_count;
+    uint64_t os_used; // entries of the fallback table with freed ones
+    uint64_t os_cap;
     uint64_t quarantined_slices;
+    uint64_t live_blocks; // includes blocks in the cache of a running worker thread
 } FaTestInfo;
 
 FA_TEST_HOOK int  fa_test_check_heap(void);
 FA_TEST_HOOK int  fa_test_check_heap_after_fork(void);
 FA_TEST_HOOK int  fa_test_arena_of(const void *p);
 FA_TEST_HOOK int  fa_test_arena_dedicated(int aid);
+FA_TEST_HOOK int  fa_test_slab_pages(const void *p);
 FA_TEST_HOOK int  fa_test_class_slots(uint32_t *out, int max);
 FA_TEST_HOOK void fa_test_info(FaTestInfo *out);
 FA_TEST_HOOK size_t fa_test_prologue_len(const uint8_t *code, size_t max_len);
@@ -48,6 +52,8 @@ FA_TEST_HOOK size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot);
 FA_TEST_HOOK int    fa_test_exe_segments(uintptr_t *out_x_start, uintptr_t *out_x_end);
 FA_TEST_HOOK int    fa_test_unwrap_check(uintptr_t pc);
 FA_TEST_HOOK int32_t fa_test_unwrap_decode_buf(const uint8_t *buf, size_t len, size_t pc_off);
+FA_TEST_HOOK int    fa_test_sort_errors(uint32_t n);
+FA_TEST_HOOK int    fa_test_sym_errors(void);
 
 typedef struct {
     uint8_t len;

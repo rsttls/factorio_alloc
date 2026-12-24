@@ -43,6 +43,19 @@ __attribute__((noinline, aligned(256))) static Other48 *make_other() {
     return o;
 }
 
+// The nothrow form of libstdc++ calls the throwing one, so two wrappers are on the way
+__attribute__((noinline, aligned(256))) static Entity48 *make_entity_nothrow() {
+    Entity48 *e = new (std::nothrow) Entity48();
+    sink = (uintptr_t)e ^ 3;
+    return e;
+}
+
+__attribute__((noinline, aligned(256))) static Other48 *make_other_nothrow() {
+    Other48 *o = new (std::nothrow) Other48();
+    sink = (uintptr_t)o ^ 4;
+    return o;
+}
+
 template <class T> static bool p_ok(const T *p, size_t i) {
     const unsigned char *b = (const unsigned char *)p->data;
     for (size_t k = 0; k < sizeof(p->data); k++) {
@@ -121,8 +134,9 @@ static void containers(uint64_t seed) {
     }
 }
 
-// The size goes through a volatile so the compiler cannot elide the allocation
+// The arguments go through a volatile so the compiler cannot elide the allocation
 static volatile size_t huge_size = (size_t)1 << 50;
+static volatile size_t odd_align = 24;
 
 static void out_of_memory() {
     bool threw = false;
@@ -144,6 +158,17 @@ static void out_of_memory() {
         threw = true;
     }
     CHECK(threw, "aligned operator new of 2^50 must throw");
+    threw = false;
+    try {
+        void *p = ::operator new(100, std::align_val_t(odd_align));
+        sink = (uintptr_t)p;
+    } catch (const std::bad_alloc &) {
+        threw = true;
+    }
+    CHECK(threw, "operator new with an alignment of 24 must throw");
+    void *n = ::operator new(100, std::align_val_t(odd_align), std::nothrow);
+    sink = (uintptr_t)n;
+    CHECK(n == nullptr, "nothrow new with an alignment of 24 must return nullptr");
 }
 
 static int handler_calls;
@@ -209,13 +234,13 @@ static bool new_returns_through_leave() {
 
 // Objects of two types with the same size but different construction sites
 // must land in different dedicated arenas once both sites are hot
-static void promotion() {
+static void promotion(Entity48 *(*entity)(), Other48 *(*other)()) {
     if (!fa_test_arena_of) return;
     std::vector<Entity48 *> es;
     std::vector<Other48 *> os;
     for (int i = 0; i < 300; i++) {
-        es.push_back(make_entity());
-        os.push_back(make_other());
+        es.push_back(entity());
+        os.push_back(other());
     }
     int ae = fa_test_arena_of(es.back());
     int ao = fa_test_arena_of(os.back());
@@ -249,14 +274,17 @@ static void sized_delete() {
 }
 
 int main() {
+    uint64_t blocks = test_info().live_blocks;
     check_aligned_new<Line64>(5000);
     check_aligned_new<Wide128>(5000);
     check_aligned_new<Page4096>(300);
     containers(5);
     out_of_memory();
     new_handler();
-    promotion();
+    promotion(make_entity, make_other);
+    promotion(make_entity_nothrow, make_other_nothrow);
     sized_delete();
     heap_check("cxx end");
+    leak_check(blocks, 4); // output buffers
     return test_finish("cxx");
 }

@@ -9,6 +9,15 @@
 static int stop_workers;
 static void *main_blocks[MAIN_BLOCKS];
 static size_t main_sizes[MAIN_BLOCKS];
+static sigset_t main_mask;
+
+// All signals are blocked while fork holds the locks
+static int mask_changed(void) {
+    sigset_t now;
+    memset(&now, 0, sizeof(now));
+    pthread_sigmask(SIG_SETMASK, NULL, &now);
+    return memcmp(&now, &main_mask, sizeof(now)) != 0;
+}
 
 static void *worker(void *arg) {
     uint64_t rng = (uint64_t)(uintptr_t)arg;
@@ -37,8 +46,20 @@ static void *worker(void *arg) {
     return NULL;
 }
 
+// Without other threads fork takes no locks, but the mask has to stay there as well
+static int fork_works(void) {
+    int st = 0;
+    sigaddset(&main_mask, SIGUSR1);
+    pthread_sigmask(SIG_SETMASK, &main_mask, NULL);
+    pid_t pid = fork();
+    if (pid == 0) _exit(mask_changed() || !malloc(100));
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return pid > 0 && st == 0 && !mask_changed();
+}
+
 // Runs in the forked child, which has only the forking thread
 static int child_work(uint64_t seed) {
+    if (mask_changed()) return 13;
     for (int i = 0; i < MAIN_BLOCKS; i++) {
         if (check_pattern(main_blocks[i], main_sizes[i], (uint64_t)i + 1) != SIZE_MAX) return 10;
     }
@@ -78,7 +99,7 @@ static int child_work(uint64_t seed) {
         // Pages another thread was handing over at fork time are allowed to leak
         if (fa_test_check_heap_after_fork() != 0) return 12;
     }
-    return 0;
+    return fork_works() ? 0 : 14; // daemons fork twice
 }
 
 // Waits up to 5 s for a child, kills it and returns 0 when it hangs
@@ -103,6 +124,7 @@ static void *forker_thread(void *arg) {
         _exit(child_work(99));
     }
     REQUIRE(pid > 0, "fork from a worker thread failed: %s", strerror(errno));
+    CHECK(!mask_changed(), "fork from a worker thread changed the signal mask");
     int st = 0;
     if (!wait_child(pid, &st)) *result = CHILD_HUNG;
     else *result = WIFEXITED(st) ? WEXITSTATUS(st) : 100 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
@@ -111,6 +133,10 @@ static void *forker_thread(void *arg) {
 
 int main(int argc, char **argv) {
     int forks = argc > 1 ? atoi(argv[1]) : env_int("FA_TEST_FORKS", 300);
+    sigaddset(&main_mask, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &main_mask, NULL);
+    pthread_sigmask(SIG_SETMASK, NULL, &main_mask);
+    CHECK(fork_works(), "fork of a single thread");
     for (int i = 0; i < MAIN_BLOCKS; i++) {
         main_sizes[i] = 1 + (size_t)i * 97;
         main_blocks[i] = malloc(main_sizes[i]);
@@ -132,6 +158,7 @@ int main(int argc, char **argv) {
             _exit(child_work((uint64_t)i + 1));
         }
         REQUIRE(pid > 0, "fork %d failed: %s", i, strerror(errno));
+        CHECK(!mask_changed(), "fork %d changed the signal mask", i);
         int st = 0;
         if (!wait_child(pid, &st)) {
             hung++;

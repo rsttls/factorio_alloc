@@ -61,6 +61,17 @@ static void realloc_after_free(void) {
     keep = realloc(p, 128);
 }
 
+// Both sizes fit into the block, so realloc could keep it without a look at the pointer
+static void realloc_interior_small(void) {
+    char *p = (char *)malloc(256);
+    keep = realloc(p + 16, 200);
+}
+
+static void realloc_interior_large(void) {
+    char *p = (char *)malloc(1 << 20);
+    keep = realloc(p + 4096, 1000000);
+}
+
 // Alignments above 64 KiB come from the OS fallback
 static void *os_block(void) {
     void *p = NULL;
@@ -92,12 +103,13 @@ static void realloc_foreign_stack(void) {
     keep = realloc(buf, 128);
 }
 
+// The flush at thread exit would notice as well, but by then the block has two owners
 static void *worker_double_free(void *arg) {
     (void)arg;
     void *p = malloc(100);
     free(p);
     free(p);
-    return NULL;
+    _exit(9);
 }
 
 static void double_free_on_worker(void) {
@@ -120,7 +132,6 @@ static void double_free_two_workers(void) {
     pthread_join(t, NULL);
 }
 
-// The flush at thread exit would notice as well, but by then the block has two owners
 static void *worker_free_and_exit(void *arg) {
     free(arg);
     _exit(9);
@@ -131,6 +142,13 @@ static void double_free_main_then_worker(void) {
     free(p);
     pthread_t t;
     if (pthread_create(&t, NULL, worker_free_and_exit, p) != 0) _exit(2);
+    pthread_join(t, NULL);
+}
+
+static void free_interior_on_worker(void) {
+    char *p = (char *)malloc(256);
+    pthread_t t;
+    if (pthread_create(&t, NULL, worker_free_and_exit, p + 16) != 0) _exit(2);
     pthread_join(t, NULL);
 }
 
@@ -160,9 +178,12 @@ static void double_free_worker_then_main(void) {
     if (m == keep) _exit(9);
 }
 
+// Must not block the next free of a fallback block
 static void free_foreign_stack(void) {
     char buf[64];
+    void *p = os_block();
     free(buf + 8);
+    free(p);
 }
 
 typedef struct {
@@ -181,10 +202,13 @@ static const Case cases[] = {
     { "free of an interior pointer in a large span",  free_interior_large,         0 },
     { "free of a pool page never allocated",          free_unallocated_pool_page,  0 },
     { "realloc after free",                           realloc_after_free,          0 },
+    { "realloc of an interior pointer in a slab",     realloc_interior_small,      0 },
+    { "realloc of an interior pointer in a span",     realloc_interior_large,      0 },
     { "realloc of a stack pointer",                   realloc_foreign_stack,       0 },
     { "double free on one worker thread",             double_free_on_worker,       0 },
     { "double free from two worker threads",          double_free_two_workers,     0 },
     { "double free, main thread then worker",         double_free_main_then_worker, 0 },
+    { "free of an interior pointer on a worker",      free_interior_on_worker,     0 },
     { "double free, worker cache then main thread",   double_free_worker_then_main, 1 },
     { "free of a stack pointer",                      free_foreign_stack,          1 },
     { "double free of an OS fallback block",          double_free_os,              1 },
@@ -197,6 +221,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         int r = run_in_child(cases[i].fn, 20);
         if (cases[i].known_gap) {
+            CHECK(r != CHILD_TIMEOUT && r != CHILD_OTHER_SIGNAL, "%s: child %s", cases[i].name, child_result_name(r));
             if (r == CHILD_ABORTED) {
                 printf("  detected now:   %s\n", cases[i].name);
             } else {
