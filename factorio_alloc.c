@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <elf.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

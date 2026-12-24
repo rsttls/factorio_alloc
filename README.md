@@ -37,7 +37,7 @@ cat /sys/kernel/mm/hugepages/hugepages-1048576kB/{nr,free}_hugepages
 
 If fragmentation prevents allocating enough pages at runtime, reserve them at boot by adding `hugepagesz=1G hugepages=8` to the kernel command line. Choose a reservation that fits your save and leaves RAM for the operating system and other applications. `FA_POOL_GB=-1` forces the THP fallback.
 
-When using 1 GiB HugeTLB pages, disable Factorio's non-blocking autosaves (`non-blocking-saving=false` in `config/config.ini`). The private huge-page mappings can require additional reserved pages when Factorio forks for a save.
+When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false` in `config/config.ini`, `"non_blocking_saving": false` in the server settings). The game forks for such a save. Every 1 GiB page that it changes during the save then needs a second free page, and without one the kernel ends the saving process. Linux 6.17 to 7.3.4 can also lose the pages in the forked process, a bug that is fixed in 6.18.64, 7.3.5 and 7.4. The allocator ends a process that lost them, so it cannot write a broken save. In both cases the game reports that the saving process crashed, and a headless server stops.
 
 ## Usage
 

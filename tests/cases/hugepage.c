@@ -2,11 +2,12 @@
 //   real        FA_POOL_GB=1, the pool front must be a real 1 GiB page and
 //               allocations must spill past it into THP memory
 //   lazy0       FA_POOL_GB=1 FA_LAZY=0, the page is mapped at startup
+//   fork        FA_POOL_GB=1, a child sees the whole page or ends at once
 //   fail        FA_POOL_GB=2 FA_TEST_FAIL_HUGE=1, simulated HugeTLB failure
 //   quarantine  FA_POOL_GB=2 FA_TEST_FAIL_HUGE=2, simulated failure of the
 //               THP restore, slice 0 must be fenced off
 //   quarantine_span  same, but the first block covers slices 0 and 1
-// Uses at most one 1 GiB page, never forks.
+// Uses at most one 1 GiB page, children never write to it.
 #include "model.h"
 
 static BlockSet live;
@@ -62,6 +63,31 @@ static void trim_most(void) {
     workload((size_t)300 << 20);
 }
 
+// Linux 6.17 to 7.3.4 can lose the page in the child because of a value that freed
+// file pages leave behind in new page tables. The child must not work with zeros.
+static void fork_children(void) {
+    int ended = 0;
+    workload((size_t)50 << 20);
+    for (int i = 0; i < 100; i++) {
+        static char buf[1 << 20];
+        FILE *f = tmpfile();
+        REQUIRE(f, "tmpfile: %s", strerror(errno));
+        for (int k = 0; k < 16; k++) REQUIRE(fwrite(buf, sizeof(buf), 1, f) == 1, "fwrite: %s", strerror(errno));
+        fclose(f);
+        pid_t pid = fork();
+        if (pid == 0) {
+            test_failures = 0;
+            bs_verify_all(&live, "child");
+            _exit(test_failures ? 2 : 0);
+        }
+        int st = 0;
+        while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) != 2, "fork %d, status 0x%x", i, st);
+        ended += st != 0;
+    }
+    printf("hugepage: the kernel lost the page in %d of 100 children\n", ended);
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "real";
     bs_init(&live, 1U << 20);
@@ -96,6 +122,9 @@ int main(int argc, char **argv) {
         CHECK(info.pool_high_water > (1U << 14), "pool never grew past the 1 GiB slice (high water %lu pages)",
               (unsigned long)info.pool_high_water);
         CHECK(info.pool_huge_bytes == ((uint64_t)1 << 30), "more than one huge page was mapped");
+    } else if (!strcmp(mode, "fork")) {
+        CHECK(info.pool_is_1gb == 1, "pool is not backed by a 1 GiB page");
+        fork_children();
     } else if (!strcmp(mode, "fail")) {
         CHECK(info.pool_is_1gb == 0, "simulated failure still reports a 1 GiB pool");
         CHECK(info.quarantined_slices == 0, "nothing should be quarantined");

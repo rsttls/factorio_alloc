@@ -315,49 +315,93 @@ static int single_threaded(void) {
     return multiple_threads == 0;
 }
 
+// A 1 GiB page that changes while the child runs needs a second free page
+static void warn_huge_fork(void) {
+    static const char msg[] = "[FA] warn: fork with 1 GiB pages can fail, set non-blocking-saving=false\n";
+    static int warned;
+    if (!__atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED)) return;
+    if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED)) fa_write_stderr(msg, sizeof(msg) - 1);
+}
+
+// All locks in the order they are taken, NULL after the last one. The number of
+// arenas only changes under the first lock.
+static int *fork_lock(uint32_t k) {
+    static int *const last[] = { &huge_lock, &pool_lock, &meta_lock, &os_lock, NULL };
+    uint32_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+    if (k == 0) return &pc_lock;
+    return (k <= n) ? &arenas[k - 1U].lock : last[k - n - 1U];
+}
+
+// Returns 0 when nobody releases the lock within the limit
+static int futex_lock_limit(int *lk, const struct timespec *limit) {
+    int unlocked = 0;
+    if (__atomic_compare_exchange_n(lk, &unlocked, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+    int saved_errno = errno;
+    int waiting = 1;
+    while (waiting && __atomic_exchange_n(lk, 2, __ATOMIC_ACQUIRE) != 0) {
+        waiting = syscall(SYS_futex, lk, FUTEX_WAIT_PRIVATE, 2, limit, NULL, 0) == 0 || errno != ETIMEDOUT;
+    }
+    errno = saved_errno;
+    return waiting;
+}
+
 static void atfork_prepare(void) {
+    warn_huge_fork();
     if (single_threaded()) return;
     if (_IO_list_lock) _IO_list_lock();
-    futex_lock(&pc_lock);
-    uint16_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
-    atfork_arena_count = n;
-    for (uint16_t i = 0; i < n; i++) {
-        futex_lock(&arenas[i].lock);
+    sigset_t all, old;
+    sigfillset(&all);
+    for (long ms = 100;; ms *= 2) {
+        const struct timespec limit = { ms / 1000, (ms % 1000) * 1000000L };
+        uint32_t held = 0;
+        int *lk;
+        // A signal handler that allocates would wait for the locks of its own thread
+        sigprocmask(SIG_SETMASK, &all, &old);
+        while ((lk = fork_lock(held)) != NULL && futex_lock_limit(lk, &limit)) held++;
+        if (!lk) {
+            atfork_held = held;
+            atfork_signals = old;
+            return;
+        }
+        // Some garbage collectors stop the owner of a lock in a signal handler until this
+        // thread answers its signal too. So release everything, let it in and start again.
+        while (held > 0) futex_unlock(fork_lock(--held));
+        sigprocmask(SIG_SETMASK, &old, NULL);
     }
-    futex_lock(&huge_lock);
-    futex_lock(&pool_lock);
-    futex_lock(&meta_lock);
-    futex_lock(&os_lock);
 }
 
 static void atfork_parent(void) {
-    uint16_t n = atfork_arena_count;
-    if (n == 0) return;
-    atfork_arena_count = 0;
-    futex_unlock(&os_lock);
-    futex_unlock(&meta_lock);
-    futex_unlock(&pool_lock);
-    futex_unlock(&huge_lock);
-    for (uint16_t i = n; i > 0; i--) {
-        futex_unlock(&arenas[i - 1U].lock);
-    }
-    futex_unlock(&pc_lock);
+    uint32_t held = atfork_held;
+    if (held == 0) return;
+    sigset_t old = atfork_signals;
+    atfork_held = 0;
+    while (held > 0) futex_unlock(fork_lock(--held));
     if (_IO_list_unlock) _IO_list_unlock();
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
+// Linux 6.17 to 7.3.4 can lose private 1 GiB pages in the child. It would read zeros
+// and write a broken save, so it ends here. When glibc already needs that memory in
+// fork, the child crashes with all signals blocked, which ends it as well.
+static void require_huge_slices(void) {
+    static const char msg[] = "[FA] error: the kernel lost a 1 GiB page in fork, this child ends\n";
+    if (!__atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED)) return;
+    for (uint32_t s = 0; s < MAX_POOL_GB; s++) {
+        if (!slice_hugetlb[s] || huge_1g_present(pool_base + ((size_t)s << 30))) continue;
+        fa_write_stderr(msg, sizeof(msg) - 1);
+        _exit(1);
+    }
 }
 
 static void atfork_child(void) {
-    uint16_t n = atfork_arena_count;
-    if (n == 0) return;
-    atfork_arena_count = 0;
-    __atomic_store_n(&os_lock, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&meta_lock, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&pool_lock, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&huge_lock, 0, __ATOMIC_RELEASE);
-    for (uint16_t i = n; i > 0; i--) {
-        __atomic_store_n(&arenas[i - 1U].lock, 0, __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&pc_lock, 0, __ATOMIC_RELEASE);
+    require_huge_slices();
+    uint32_t held = atfork_held;
+    if (held == 0) return;
+    sigset_t old = atfork_signals;
+    atfork_held = 0;
+    while (held > 0) __atomic_store_n(fork_lock(--held), 0, __ATOMIC_RELEASE);
     if (_IO_list_resetlock) _IO_list_resetlock();
+    sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
 typedef int (*RegisterAtforkFn)(void (*)(void), void (*)(void), void (*)(void), void *);

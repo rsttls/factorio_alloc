@@ -56,7 +56,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `random_threads` | randomized run on many threads, blocks move between threads, threads are recreated every round |
 | `invalid_free` | double free, interior pointers, realloc after free and similar misuse must abort, known gaps are listed but do not fail |
 | `fork` | `fork()` while six threads allocate, like a non-blocking save, children must not hang and their heap must be consistent |
-| `fork_handlers` | `fork()` next to a library whose own fork handlers allocate or take a lock held by allocating threads, `fork()` while `getline` and `fflush` run, `fork()` in a signal handler that interrupts `malloc`, a first `malloc` that comes from `setenv` |
+| `fork_handlers` | `fork()` next to a library whose own fork handlers allocate or take a lock held by allocating threads, `fork()` while `getline` and `fflush` run, `fork()` in a signal handler that interrupts `malloc`, a signal handler that allocates during `fork()`, a signal that stops all threads during `fork()`, a child that lost the memory of its streams must end, a first `malloc` that comes from `setenv` |
 | `overlay` | a program that replaces `dlsym` and `open` like overlays do, `pthread_atfork` and nothrow `new` must still reach the functions behind the allocator, memory allocated while the allocator starts must work |
 | `thread_churn` | 20000 short lived threads, metadata and RSS must not grow, frees from TLS destructors, detached threads |
 | `callsite_promotion` | 10000 distinct call sites, more than `MAX_ARENAS`, hot sites must get their own arenas, aligned requests must still pack into slabs afterwards |
@@ -68,8 +68,8 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `reserve` | only the used part of the pool is writable, so core dumps stay small and `fork()` works with strict overcommit, `malloc` recovers after the kernel refused memory for a while |
 | `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
 | `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
-| `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |
-| `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced |
+| `hugepage` | real 1 GiB page and spill into THP, a forked child sees the whole page or ends at once, simulated mapping failures and quarantine |
+| `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced, a child that finds its page empty ends at once |
 | `check_prologue.sh` | no allocation entry point that finds its caller through the frame pointer may realign its stack. Static, so it catches the problem on any CPU |
 | `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |
 | `universal` | Factorio 2.0.77 and 2.1.28 CB and GOOCB code snippets, x86 instruction decoding, and actual function replacement |

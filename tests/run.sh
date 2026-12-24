@@ -102,6 +102,7 @@ suite_quick() {
         run "huge_refused FA_LAZY=$lazy"                    300 libfa_test.so $H -- $B/huge_refused
         run "huge_refused lost slice FA_LAZY=$lazy"         300 libfa_test.so $H HUGE_SLICE=lost -- $B/huge_refused
         run "huge_refused empty slice FA_LAZY=$lazy"        300 libfa_test.so $H HUGE_SLICE=empty -- $B/huge_refused
+        run "huge_refused slice lost in fork FA_LAZY=$lazy" 300 libfa_test.so $H HUGE_SLICE=fork -- $B/huge_refused
     done
     run "cxx_dyn"                             300 libfa_test.so $T -- $B/cxx_dyn
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
@@ -303,11 +304,12 @@ suite_huge() {
     resv_pages=$(cat "$dir/resv_hugepages" 2>/dev/null || echo 0)
     if [ $((free_pages - resv_pages)) -lt 1 ]; then
         echo "  SKIP  no unreserved 1 GiB huge page ($free_pages free, $resv_pages reserved)"
-        skip=$((skip + 3))
+        skip=$((skip + 4))
         return
     fi
     run "hugepage real 1 GiB page"            600 libfa_test.so $T FA_POOL_GB=1 -- $B/hugepage real
     run "hugepage FA_LAZY=0"                  600 libfa_test.so $T FA_POOL_GB=1 FA_LAZY=0 -- $B/hugepage lazy0
+    run "hugepage after fork"                 600 libfa_test.so $T FA_POOL_GB=1 -- $B/hugepage fork
     run "release random_single on 1 GiB page" 900 libfa_release.so $T FA_POOL_GB=1 -- $B/random_single 8 300000
 }
 

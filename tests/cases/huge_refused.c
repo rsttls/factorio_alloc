@@ -6,6 +6,7 @@
 //          mapping are refused after that. Fallback blocks then land in the hole.
 //   empty  The huge page is mapped, but every access raises SIGBUS. A cgroup with a
 //          limit of zero 1 GiB pages does that.
+//   fork   The huge page works, but a child reads zeros there. Linux 6.17 can do that.
 #include "model.h"
 
 #include <sys/syscall.h>
@@ -31,6 +32,10 @@ static void *map_huge(void *addr, size_t len, int prot, int flags) {
         void *p = map(addr, len, prot, MAP_PRIVATE | MAP_FIXED, file);
         close(file);
         empty++;
+        return p;
+    } else if (slice_is("fork")) {
+        char *p = (char *)map(addr, len, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1);
+        if (p != MAP_FAILED && madvise(p, len, MADV_WIPEONFORK) == 0) *(volatile char *)p = 0;
         return p;
     } else {
         holes++;
@@ -95,8 +100,36 @@ static void lost(void) {
     if (has_test_hooks()) CHECK(test_info().quarantined_slices == 1, "the slice is still in use");
 }
 
+static void *wait_for_stop(void *stop) {
+    while (!__atomic_load_n((int *)stop, __ATOMIC_ACQUIRE)) usleep(1000);
+    return NULL;
+}
+
+// The child has to end before it works with zeros, a save would be broken then
+static void lost_in_child(void) {
+    static int stop;
+    pthread_t th;
+    char *p = (char *)malloc(100);
+    REQUIRE(p != NULL, "malloc failed");
+    strcpy(p, "kept");
+    for (int threads = 1; threads <= 2; threads++) {
+        if (threads == 2) REQUIRE(pthread_create(&th, NULL, wait_for_stop, &stop) == 0, "pthread_create");
+        int st = 0;
+        pid_t pid = fork();
+        if (pid == 0) _exit(strcmp(p, "kept") ? 2 : 0);
+        while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == (malloc_library() ? 1 : 0),
+              "child of %d threads ended with status 0x%x", threads, st);
+    }
+    __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
+    pthread_join(th, NULL);
+    CHECK(strcmp(p, "kept") == 0, "the parent lost its memory");
+    free(p);
+}
+
 int main(void) {
     if (slice_is("lost")) lost();
+    else if (slice_is("fork")) lost_in_child();
     else refused();
     heap_check("huge_refused end");
     return test_finish("huge_refused");
