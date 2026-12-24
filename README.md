@@ -101,7 +101,7 @@ On Factorio 1.1, the executable and some read-only data can share a segment. Bot
 
 ## Control behavior prefetching (`FA_CB_OPT`)
 
-This optional accelerator replaces `ControlBehaviorManager::update` with a batched, three-stage AMAC (Asynchronous Memory Access Chaining) prefetch pipeline. It is designed for Factorio 2.x. The installer uses the executable's ELF `.symtab` to discover the manager and its finish function, and decodes the machine code to recover the relevant field offsets and virtual-table index. Installation requires a recognized layout and a patchable function prologue. A stripped binary or an unsupported version leaves the native update function active. Factorio 1.1 has no matching manager update function.
+This optional accelerator replaces `ControlBehaviorManager::update` with a batched, three-stage AMAC (Asynchronous Memory Access Chaining) prefetch pipeline. It is designed for Factorio 2.x. The installer uses the executable's ELF `.symtab` to discover the manager and its finish function, and decodes the machine code to recover the relevant field offsets and virtual-table index. Installation requires a recognized layout and a patchable function prologue. The native function must also do nothing besides the behavior updates and the finish calls, so a game version that adds other work to it is not replaced. A stripped binary or an unsupported version leaves the native update function active. Factorio 1.1 has no matching manager update function.
 
 ### Pipeline and dispatch
 

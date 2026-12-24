@@ -53,11 +53,35 @@ static void test_x86_decoder(void) {
     CHECK(fa_test_decode_insn(ins_ijmp, sizeof(ins_ijmp), &ins) == 1 &&
           ins.is_branch == 1 && ins.mem_base == 0, "ff /4 indirect jmp");
 
-    // Invalid legacy 1 byte opcodes rejected
-    const uint8_t bad_ops[] = { 0x06, 0x1e, 0x27, 0x60, 0x9a, 0xea, 0xce };
+    // Opcodes the decoder has no length for are rejected with enough bytes after them
+    const uint8_t bad_ops[] = { 0x06, 0x1e, 0x27, 0x60, 0x9a, 0xea, 0xce, 0xcf, 0xd4, 0xd5, 0xd6 };
     for (size_t i = 0; i < sizeof(bad_ops); i++) {
-        CHECK(fa_test_decode_insn(&bad_ops[i], 1, &ins) == 0, "legacy bad op 0x%02x rejected", bad_ops[i]);
+        const uint8_t code[16] = { bad_ops[i], 0xc0 };
+        CHECK(fa_test_decode_insn(code, sizeof(code), &ins) == 0, "legacy bad op 0x%02x rejected", bad_ops[i]);
     }
+    const uint8_t bad_ops2[] = { 0x06, 0x07, 0x0e, 0x0f, 0x30, 0x32, 0x33, 0x37, 0xaa };
+    for (size_t i = 0; i < sizeof(bad_ops2); i++) {
+        const uint8_t code[16] = { 0x0f, bad_ops2[i], 0xc0 };
+        CHECK(fa_test_decode_insn(code, sizeof(code), &ins) == 0, "bad op 0f %02x rejected", bad_ops2[i]);
+    }
+    static const struct { const char *name; uint8_t code[16]; } bad_seq[] = {
+        { "XOP vprotd",       { 0x8f, 0xe8, 0x78, 0xc2, 0xc1, 0x0a } },
+        { "SSE4a insertq",    { 0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x08 } },
+        { "SSE4a extrq",      { 0x66, 0x0f, 0x78, 0xc0, 0x10, 0x08 } },
+        { "REX before 66",    { 0x48, 0x66, 0x89, 0xc0 } },
+        { "REX before VEX",   { 0x48, 0xc5, 0xf8, 0x77 } },
+        { "66 before jmp",    { 0x66, 0xe9, 0x10, 0x00 } },
+        { "66 before jcc",    { 0x66, 0x0f, 0x84, 0x10, 0x00 } },
+    };
+    for (size_t i = 0; i < sizeof(bad_seq) / sizeof(bad_seq[0]); i++) {
+        CHECK(fa_test_decode_insn(bad_seq[i].code, 16, &ins) == 0, "%s rejected", bad_seq[i].name);
+    }
+    // The neighbours of the rejected encodings stay valid
+    const uint8_t ins_pop[] = { 0x8f, 0x43, 0x08 };
+    check_truncated_fail(ins_pop, sizeof(ins_pop), "pop 8(rbx)", &ins);
+    const uint8_t ins_tls_call[] = { 0x66, 0x66, 0x48, 0xe8, 0x10, 0x00, 0x00, 0x00 };
+    check_truncated_fail(ins_tls_call, sizeof(ins_tls_call), "data16 rex.W call", &ins);
+    CHECK(ins.is_branch == 1 && ins.imm == 0x10, "data16 rex.W call target");
 
     // Two byte 0f 84 rel32, 0f 38, 0f 3a imm8
     const uint8_t ins_je32[] = { 0x0f, 0x84, 0x10, 0x00, 0x00, 0x00 };
@@ -316,6 +340,99 @@ static void test_factorio_decoders(void) {
 
 }
 
+// An update function shaped like 2.1 with room for one more instruction. The
+// address right behind it stands for finish.
+extern const uint8_t cbm_shape[], cbm_shape_slot[], cbm_shape_end[];
+__asm__(
+    ".pushsection .rodata\n"
+    "cbm_shape:\n"
+    "push %rbp\n mov %rsp, %rbp\n push %r15\n push %r14\n push %r13\n push %r12\n push %rbx\n"
+    "sub $24, %rsp\n"
+    "mov %esi, %eax\n"
+    "imul $56, %rax, %rbx\n"
+    "add 0x30(%rdi), %rbx\n"
+    "mov 0x28(%rdi), %r14\n"
+    "mov 0x10(%rdi), %r13\n"
+    "mov 0x18(%rdi), %rax\n"
+    "mov $8, %ecx\n"
+    "mov %rdi, -64(%rbp)\n"
+    "lock xadd %rcx, 0x80(%rdi)\n"
+    "sub %r13, %rax\n"
+    "1: mov %rcx, %r15\n"
+    "2: mov (%r13,%r15,8), %rdi\n"
+    "cbm_shape_slot:\n"
+    ".byte 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0\n"
+    "mov (%rdi), %rax\n"
+    "mov %r14, %rsi\n"
+    "mov %rbx, %rdx\n"
+    "call *8(%rax)\n"
+    "inc %r15\n"
+    "cmp %r15, %r12\n"
+    "jne 2b\n"
+    "mov %rbx, %rdi\n"
+    "jb 3f\n"
+    "add $24, %rsp\n"
+    "pop %rbx\n pop %r12\n pop %r13\n pop %r14\n pop %r15\n pop %rbp\n"
+    "jmp cbm_shape_end\n"
+    "3: call cbm_shape_end\n"
+    "mov $8, %ecx\n"
+    "mov -64(%rbp), %rax\n"
+    "lock xadd %rcx, 0x80(%rax)\n"
+    "jmp 1b\n"
+    "cbm_shape_end:\n"
+    ".popsection\n");
+
+static int decode_shape(const uint8_t *add, size_t add_len, size_t pad, const uint8_t *tail, size_t tail_len) {
+    static uint8_t code[8192];
+    size_t len = (size_t)(cbm_shape_end - cbm_shape);
+    memset(code, 0x90, sizeof(code));
+    memcpy(code, cbm_shape, len);
+    if (add_len) {
+        memset(code + (cbm_shape_slot - cbm_shape), 0x90, 8);
+        memcpy(code + (cbm_shape_slot - cbm_shape), add, add_len);
+    }
+    if (tail_len) memcpy(code + len + pad, tail, tail_len);
+    uint32_t f[7] = {0};
+    int ok = fa_test_decode_cbm_fin(code, len + pad + tail_len, (uintptr_t)code + len, f);
+    CHECK(!ok || (f[0] == 0x10 && f[1] == 0x18 && f[2] == 0x28 && f[3] == 0x30 &&
+                  f[4] == 56 && f[5] == 0x80 && f[6] == 1), "shape layout");
+    return ok;
+}
+
+// The replacement knows nothing about other work, so the original has to stay
+static void test_cbm_other_work(void) {
+    const struct { const char *name; int ok; size_t len; uint8_t code[8]; } cases[] = {
+        { "nothing",                1, 0, { 0 } },
+        { "spill to the stack",     1, 4, { 0x4c, 0x89, 0x65, 0xd0 } },
+        { "address computation",    1, 4, { 0x48, 0x8d, 0x47, 0x58 } },
+        { "jump inside",            1, 2, { 0x74, 0x00 } },
+        { "direct call",            0, 5, { 0xe8, 0, 0, 0, 0 } },
+        { "call of another slot",   0, 3, { 0xff, 0x50, 0x10 } },
+        { "call of a register",     0, 2, { 0xff, 0xd0 } },
+        { "call through the GOT",   0, 6, { 0xff, 0x15, 0, 0, 0, 0 } },
+        { "jump out",               0, 5, { 0xe9, 0, 0x10, 0, 0 } },
+        { "conditional jump out",   0, 6, { 0x0f, 0x84, 0, 0x10, 0, 0 } },
+        { "indirect jump",          0, 2, { 0xff, 0xe0 } },
+        { "flag check",             0, 4, { 0x80, 0x7f, 0x58, 0x00 } },
+        { "null check",             0, 3, { 0x48, 0x85, 0xff } },
+        { "read of a behavior",     0, 4, { 0x48, 0x8b, 0x4f, 0x28 } },
+        { "read of a global",       0, 7, { 0x48, 0x8b, 0x0d, 0, 0, 0, 0 } },
+        { "write to a behavior",    0, 4, { 0xc6, 0x47, 0x58, 0x01 } },
+        { "counter",                0, 3, { 0xff, 0x47, 0x58 } },
+        { "vector store",           0, 4, { 0x0f, 0x11, 0x47, 0x10 } },
+        { "string store",           0, 2, { 0x48, 0xab } },
+        { "unknown instruction",    0, 1, { 0x06 } },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK(decode_shape(cases[i].code, cases[i].len, 0, NULL, 0) == cases[i].ok,
+              "update function with %s", cases[i].name);
+    }
+    const uint8_t call[] = { 0xe8, 0, 0, 0, 0 };
+    CHECK(decode_shape(NULL, 0, 600, NULL, 0) == 1, "padding is no other work");
+    CHECK(decode_shape(NULL, 0, 600, call, sizeof(call)) == 0, "call far behind the loop");
+    CHECK(decode_shape(NULL, 0, 5000, NULL, 0) == 0, "too long function");
+}
+
 int main(void) {
     if (!has_test_hooks()) {
         printf("decoder_patch: needs an FA_TESTING build, skipping\n");
@@ -325,6 +442,7 @@ int main(void) {
     test_x86_decoder();
     test_prologue_and_patching();
     test_factorio_decoders();
+    test_cbm_other_work();
 
     heap_check("end");
     return test_finish("decoder_patch");

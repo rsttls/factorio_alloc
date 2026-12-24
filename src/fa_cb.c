@@ -66,7 +66,9 @@ static __attribute__((noinline)) int32_t cb_decode_thunk(const uint8_t *fn, uint
     } else {
         return 0;
     }
-    if (has_fp && (p[0] == 0x5d || p[0] == 0xc9)) {
+    // A function that jumps with its frame still set up is not a thunk
+    if (has_fp) {
+        if (p[0] != 0x5d && p[0] != 0xc9) return 0;
         p++;
     }
     if (p[0] == 0xe9) {

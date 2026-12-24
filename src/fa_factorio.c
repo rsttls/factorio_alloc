@@ -152,6 +152,7 @@ static int x86_decode_insn(const uint8_t *code, size_t max_len, X86Insn *out) {
         out->op = op2;
         // 0f 80..8f: Jcc rel32
         if (op2 >= 0x80 && op2 <= 0x8f) {
+            if (out->pfx66) return 0; // rel16 on AMD, rel32 on Intel
             int32_t rel = 0;
             if (!x86_read_i32(code, max_len, &pos, &rel)) return 0;
             out->is_branch = 1;
@@ -167,6 +168,11 @@ static int x86_decode_insn(const uint8_t *code, size_t max_len, X86Insn *out) {
             if (op2 == 0xae) { out->has_modrm = 1; goto decode_modrm; }
             out->len = (uint8_t)pos;
             return (pos <= 15U);
+        }
+        // Reject privileged opcodes without ModRM, 3DNow, and SSE4a with two immediates
+        if (op2 == 0x06 || op2 == 0x07 || op2 == 0x0e || op2 == 0x0f || op2 == 0x30 || op2 == 0x32 ||
+            op2 == 0x33 || op2 == 0x37 || op2 == 0xaa || (op2 == 0x78 && (out->pfx66 || out->pfx_rep))) {
+            return 0;
         }
         // 0f 1e fa (endbr64) / 0f 1f (multi-byte nop) / 0f 18 (prefetch) / most 0f xx have modrm
         out->has_modrm = 1;
@@ -228,6 +234,7 @@ static int x86_decode_insn(const uint8_t *code, size_t max_len, X86Insn *out) {
     }
     // call rel32 / jmp rel32
     if (b == 0xe8 || b == 0xe9) {
+        if (out->pfx66 && !(out->rex & 8U)) return 0;
         int32_t rel = 0;
         if (!x86_read_i32(code, max_len, &pos, &rel)) return 0;
         out->is_branch = 1;
@@ -305,7 +312,12 @@ static int x86_decode_insn(const uint8_t *code, size_t max_len, X86Insn *out) {
     // Reject unknown/rare legacy 1-byte opcodes cleanly
     if (b == 0x06 || b == 0x07 || b == 0x0e || b == 0x16 || b == 0x17 || b == 0x1e || b == 0x1f ||
         b == 0x27 || b == 0x2f || b == 0x37 || b == 0x3f || b == 0x60 || b == 0x61 || b == 0x9a ||
-        b == 0xea || b == 0xce) {
+        b == 0xea || b == 0xce || b == 0xcf || (b >= 0xd4 && b <= 0xd6)) {
+        return 0;
+    }
+    // A REX only counts right before the opcode, reject one before another prefix
+    if ((b & 0xf0) == 0x40 || (b & 0xe7) == 0x26 || (b >= 0x64 && b <= 0x67) || b == 0x62 ||
+        b == 0xc4 || b == 0xc5 || b == 0xf0 || b == 0xf2 || b == 0xf3) {
         return 0;
     }
 
@@ -318,6 +330,7 @@ decode_modrm:
     uint8_t mod = (uint8_t)(modrm >> 6);
     uint8_t reg_raw = (uint8_t)((modrm >> 3) & 7U);
     uint8_t rm_raw  = (uint8_t)(modrm & 7U);
+    if (out->op_class == 1 && b == 0x8f && reg_raw != 0U) return 0; // XOP prefix
     out->mod = mod;
     out->reg = (uint8_t)(reg_raw | ((out->rex & 4U) ? 8U : 0U));
     out->rm  = (uint8_t)(rm_raw  | ((out->rex & 1U) ? 8U : 0U));
@@ -530,9 +543,68 @@ static inline int x86_written_gpr(const X86Insn *ins) {
     return -1;
 }
 
+// The replacement only runs the updates and finish. Refuse a function with any
+// other call, jump or memory access, its work would be lost without a notice.
+static int fa_cbm_has_other_work(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                 uintptr_t finish_addr, const FaCbmInfo *cbm) {
+    uint32_t manager = 1U << 7; // registers that hold the manager, first %rdi
+    uint32_t frame   = 1U << 4; // %rsp and later %rbp
+
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 1;
+        pos += ins.len;
+        if (ins.is_ret) continue;
+        int op  = (ins.op_class == 1) ? ins.op : -1;
+        int w64 = (ins.rex & 8U) != 0;
+        int32_t disp = ins.has_disp ? ins.disp : 0;
+
+        if (ins.is_branch && ins.has_imm) {
+            size_t target = pos + (size_t)ins.imm;
+            if ((op == 0xe8 || target >= len) && base_addr + target != finish_addr) return 1;
+            continue;
+        }
+        // String instructions and absolute addresses have no ModRM
+        if (op >= 0xa0 && op <= 0xaf && op != 0xa8 && op != 0xa9) return 1;
+        // A null check of the behavior
+        if (op == 0x85 && ins.mod == 3 && ins.rm == 7) return 1;
+
+        if (op == 0xff && (ins.reg & 7U) >= 2U && (ins.reg & 7U) <= 5U) {
+            if ((ins.reg & 7U) != 2U || ins.mod == 3 || ins.mem_base != 0 ||
+                disp != (int32_t)cbm->vt_idx * 8) return 1;
+        } else if (ins.has_modrm && ins.mod != 3 && op != 0x8d &&
+                   !(ins.op_class == 2 && ins.op == 0x1f) &&
+                   !(ins.mem_base >= 0 && ((frame >> ins.mem_base) & 1U))) {
+            uint32_t off = (uint32_t)disp;
+            int field = w64 && (op == 0x8b || op == 0x03 || op == 0x2b) &&
+                        ins.mem_base >= 0 && ((manager >> ins.mem_base) & 1U) &&
+                        (off == cbm->begin_off || off == cbm->end_off ||
+                         off == cbm->tick_off || off == cbm->mt_out_off);
+            int behavior = w64 && op == 0x8b && ins.reg == 7 && ins.sib_scale == 8 && disp == 0;
+            int vtable   = w64 && op == 0x8b && ins.reg == 0 && ins.mem_base == 7 && disp == 0;
+            int claim    = w64 && ins.op_class == 2 && ins.op == 0xc1 && ins.has_lock &&
+                           off == cbm->atomic_off;
+            if (!field && !behavior && !vtable && !claim) return 1;
+        }
+
+        if (op == 0x89 && ins.mod == 3 && w64) {
+            if (ins.reg == 4 && ins.rm == 5) frame |= 1U << 5;
+            if (ins.reg == 7 && ((manager >> 7) & 1U)) {
+                manager |= 1U << ins.rm;
+                continue;
+            }
+        }
+        // Code after an epilogue still has the registers from before it
+        int dst = x86_written_gpr(&ins);
+        if (dst >= 0 && !(op >= 0x58 && op <= 0x5f)) manager &= ~(1U << dst);
+    }
+    return 0;
+}
+
 static int fa_decode_cbm_code(const uint8_t *code, size_t len, uintptr_t base_addr,
                               uintptr_t finish_addr, FaCbmInfo *out) {
-    if (!code || len < 64U || !out) return 0;
+    if (!code || len < 64U || len > 4096U || !out) return 0;
     size_t scan = (len < 512U) ? len : 512U;
 
     uint32_t cbm_mask = (1U << 7); // %rdi
@@ -640,7 +712,8 @@ static int fa_decode_cbm_code(const uint8_t *code, size_t len, uintptr_t base_ad
     }
 
     if (got_begin && got_tick && got_mt && got_stride && got_atomic && got_vt &&
-        (finish_addr == 0 || saw_finish)) {
+        (finish_addr == 0 || saw_finish) &&
+        !fa_cbm_has_other_work(code, len, base_addr, finish_addr, out)) {
         out->finish_addr = finish_addr;
         out->valid = 1;
         return 1;

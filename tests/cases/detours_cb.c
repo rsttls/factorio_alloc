@@ -30,6 +30,11 @@ static void test_cb_thunks_and_collisions(void) {
     const uint8_t fp_leave[] = { 0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xef, 0x40, 0xc9, 0xe9, 0,0,0,0 };
     CHECK(fa_test_cb_decode_thunk(fp_thunk) == -64, "cb thunk frame pointer pop rbp");
     CHECK(fa_test_cb_decode_thunk(fp_leave) == -64, "cb thunk frame pointer leave");
+    // The jump of a function that keeps its frame must not become a call target
+    const uint8_t fp_kept[] = { 0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xc7, 0x40, 0xeb, 0x10 };
+    uintptr_t kept_tgt = 0;
+    CHECK(fa_test_cb_decode_thunk_target(fp_kept, &kept_tgt) == 0 && kept_tgt == 0,
+          "function with a frame taken for a thunk");
 
     // Target resolution for jmp rel32 (0xe9), jmp rel8 (0xeb), and indirect (0xff 0x25)
     uintptr_t tgt = 0;
