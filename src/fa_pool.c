@@ -48,6 +48,22 @@ static void page_bm_clear_range(uint32_t p, uint32_t npages) {
     }
 }
 
+// True when the kernel can reserve a 1 GiB page. A failed MAP_FIXED call leaves a hole
+// in the pool, another thread can map into it and would lose that memory.
+static int huge_1g_available(void) {
+    void *p = mmap(NULL, 1ULL << 30, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    munmap(p, 1ULL << 30);
+    return 1;
+}
+
+// A slice can be mapped without a page, every access raises SIGBUS or reads zeros then
+static int huge_1g_present(uint8_t *slice) {
+    unsigned char state = 1;
+    return mincore(slice, 4096, &state) != 0 || (state & 1);
+}
+
 // Opens the 1 GiB slices [s0 .. s1] for use, backed by a HugeTLB page where possible.
 // Runs outside pool_lock so other threads never stall on it while the kernel zeroes
 // a 1 GiB page. A slice stays closed when the kernel refuses more memory.
@@ -75,18 +91,19 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
         size_t off = (size_t)s << 30;
         uint8_t *cur = pool_base + off;
         if (!__atomic_load_n(&pool_huge_failed, __ATOMIC_RELAXED) && off < pool_huge_budget) {
-            void *hp = TEST_FAIL_HUGE ? MAP_FAILED :
+            void *hp = (TEST_FAIL_HUGE || !huge_1g_available()) ? MAP_FAILED :
                        mmap(cur, slice_1g, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED,
                             -1, 0);
-            if (hp != MAP_FAILED) {
+            if (hp != MAP_FAILED && huge_1g_present(cur)) {
                 __atomic_store_n(&pool_is_1gb, 1, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&pool_huge_bytes, slice_1g, __ATOMIC_RELAXED);
                 slice_hugetlb[s] = 1;
                 __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
                 continue;
             }
-            // The failed call can have removed the reservation
+            // Another process can take the page in between and a cgroup limit applies
+            // only after the mapping succeeded, so restore the reservation
             __atomic_store_n(&pool_huge_failed, 1, __ATOMIC_RELAXED);
             void *rp = TEST_FAIL_RESTORE ? MAP_FAILED :
                        mmap(cur, slice_1g, PROT_NONE,

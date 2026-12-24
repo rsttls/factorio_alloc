@@ -94,8 +94,15 @@ suite_quick() {
     run "reserve"                             300 libfa_test.so $T -- $B/reserve
     run "trim"                                300 libfa_test.so $T -- $B/trim
     run "unmap_failure"                       300 libfa_test.so $T -- $B/unmap_failure
-    run "hugepage simulated failure"          300 libfa_test.so $T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_TEST_FAIL_HUGE=1 -- $B/hugepage fail
-    run "hugepage simulated quarantine"       300 libfa_test.so $T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_TEST_FAIL_HUGE=2 -- $B/hugepage quarantine
+    for lazy in 1 0; do
+        local H="$T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_LAZY=$lazy"
+        run "hugepage simulated failure FA_LAZY=$lazy"      300 libfa_test.so $H FA_TEST_FAIL_HUGE=1 -- $B/hugepage fail
+        run "hugepage simulated quarantine FA_LAZY=$lazy"   300 libfa_test.so $H FA_TEST_FAIL_HUGE=2 -- $B/hugepage quarantine
+        run "hugepage quarantine of a span FA_LAZY=$lazy"   300 libfa_test.so $H FA_TEST_FAIL_HUGE=2 -- $B/hugepage quarantine_span
+        run "huge_refused FA_LAZY=$lazy"                    300 libfa_test.so $H -- $B/huge_refused
+        run "huge_refused lost slice FA_LAZY=$lazy"         300 libfa_test.so $H HUGE_SLICE=lost -- $B/huge_refused
+        run "huge_refused empty slice FA_LAZY=$lazy"        300 libfa_test.so $H HUGE_SLICE=empty -- $B/huge_refused
+    done
     run "cxx_dyn"                             300 libfa_test.so $T -- $B/cxx_dyn
     run "cxx_static"                          300 libfa_test.so $T -- $B/cxx_static
     run "universal"                           300 libfa_test.so $T -- $B/universal

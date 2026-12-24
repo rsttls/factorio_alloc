@@ -69,6 +69,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
 | `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
 | `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |
+| `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced |
 | `check_prologue.sh` | no allocation entry point that finds its caller through the frame pointer may realign its stack. Static, so it catches the problem on any CPU |
 | `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |
 | `universal` | Factorio 2.0.77 and 2.1.28 CB and GOOCB code snippets, x86 instruction decoding, and actual function replacement |

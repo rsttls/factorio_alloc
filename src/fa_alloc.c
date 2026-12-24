@@ -930,7 +930,9 @@ static inline void dispatch_free(void *p) {
             pool_free_large(pidx);
             return;
         }
-        abort();
+        // The kernel can place a fallback block in the hole of a quarantined slice
+        if (!os_fallback_free(p)) abort();
+        return;
     }
     (void)os_fallback_free(p);
 }
@@ -965,7 +967,6 @@ static inline size_t query_usable_size(void *p) {
             if (off != expected_off) return 0;
             return ((size_t)pm->free_count << PAGE_SHIFT) - pm->base_bias;
         }
-        return 0;
     }
     return os_fallback_usable(p);
 }
@@ -1017,13 +1018,18 @@ int mallopt(int param, int value) {
 // Returns 1 when the block stays, 0 when a smaller one should replace it.
 static int shrink_in_place(void *p, size_t size, size_t cap) {
     uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
-    if (off >= __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE)) {
+    PageMeta *pm = NULL;
+    uint8_t kind = KIND_FREE;
+    if (off < __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE)) {
+        pm = &page_metas[off >> PAGE_SHIFT];
+        kind = __atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE);
+    }
+    if (kind == KIND_FREE) {
         os_fallback_shrink(p, size);
         return 1;
     }
     int bclass = pick_base_class(size);
-    PageMeta *pm = &page_metas[off >> PAGE_SHIFT];
-    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) == KIND_LARGE_HEAD) {
+    if (kind == KIND_LARGE_HEAD) {
         if (bclass >= 0) return 0;
         pool_shrink_large((uint32_t)(off >> PAGE_SHIFT), size);
         return 1;

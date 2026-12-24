@@ -5,6 +5,7 @@
 //   fail        FA_POOL_GB=2 FA_TEST_FAIL_HUGE=1, simulated HugeTLB failure
 //   quarantine  FA_POOL_GB=2 FA_TEST_FAIL_HUGE=2, simulated failure of the
 //               THP restore, slice 0 must be fenced off
+//   quarantine_span  same, but the first block covers slices 0 and 1
 // Uses at most one 1 GiB page, never forks.
 #include "model.h"
 
@@ -70,8 +71,10 @@ int main(int argc, char **argv) {
     }
     // Read before the first allocation, so lazy0 proves the page was mapped at startup
     FaTestInfo early = test_info();
-    void *first = malloc(100);
-    REQUIRE(first, "malloc(100)");
+    int big_span = !strcmp(mode, "quarantine_span");
+    size_t first_size = big_span ? (size_t)1536 << 20 : 100;
+    void *first = malloc(first_size);
+    REQUIRE(first, "malloc(%zu)", first_size);
     FaTestInfo info = test_info();
     uintptr_t base = (uintptr_t)info.pool_base;
 
@@ -99,10 +102,18 @@ int main(int argc, char **argv) {
         workload((size_t)300 << 20);
         info = test_info();
         CHECK(info.pool_live_pages > 0, "workload never used the pool");
-    } else if (!strcmp(mode, "quarantine")) {
+    } else if (!strcmp(mode, "quarantine") || big_span) {
         CHECK(info.pool_is_1gb == 0, "simulated failure still reports a 1 GiB pool");
         CHECK(info.quarantined_slices == 1, "expected slice 0 quarantined, got %lu", (unsigned long)info.quarantined_slices);
         CHECK((uintptr_t)first - base >= ((uintptr_t)1 << 30), "block %p placed in the quarantined slice", first);
+        if (big_span) {
+            // The failed span has to return the pages of slice 1, so the next one starts there
+            heap_check("after the failed span");
+            free(first);
+            first = malloc(first_size);
+            CHECK(((uintptr_t)first - base) >> 30 == 1, "block %p does not start in slice 1 of pool %#lx",
+                  first, (unsigned long)base);
+        }
         workload((size_t)300 << 20);
         for (uint32_t i = 0; i < live.len; i++) {
             uintptr_t a = bs_get(&live, live.dense[i])->addr;
