@@ -65,6 +65,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `size_classes` | slot sizes with `FA_TIGHT`, `FA_A600`, `FA_ODD64`, `FA_COLOR`, `FA_ALIGN64`, `FA_A48` and `FA_ALLOW_8B` |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |
 | `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries, a shrinking realloc must not fail without memory |
+| `reserve` | only the used part of the pool is writable, so core dumps stay small and `fork()` works with strict overcommit, `malloc` recovers after the kernel refused memory for a while |
 | `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
 | `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
 | `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |

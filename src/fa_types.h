@@ -139,7 +139,7 @@ static uint8_t       *pool_base;
 static size_t         pool_size;
 static size_t         pool_huge_bytes;
 static size_t         pool_huge_budget;
-static int            slice_state[MAX_POOL_GB]; // 0=1GiB candidate, 2=ready (1GiB/THP), 3=quarantined
+static int            slice_state[MAX_POOL_GB]; // 0=reserved without access, 2=ready (1GiB/THP), 3=quarantined
 static uint8_t        slice_hugetlb[MAX_POOL_GB]; // set before slice_state becomes ready
 static int            pool_huge_failed;
 static int            huge_lock;
@@ -410,20 +410,23 @@ static inline void fa_prefetch_write(const void *p) {
     __asm__ volatile ("prefetchw %0" : : "m"(*(const char *)p));
 }
 
-static void *mmap_2m_aligned(size_t size, int use_thp) {
-    const size_t align_2m = 2ULL << 20;
-    size_t rsz = (size + align_2m - 1ULL) & ~(align_2m - 1ULL);
-    void *raw = mmap(NULL, rsz + align_2m, PROT_READ | PROT_WRITE,
+static void *mmap_aligned(size_t size, size_t align, int prot, int use_thp) {
+    size_t rsz = (size + align - 1ULL) & ~(align - 1ULL);
+    void *raw = mmap(NULL, rsz + align, prot,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (raw == MAP_FAILED) return NULL;
     uintptr_t raw_addr = (uintptr_t)raw;
-    uintptr_t aligned  = (raw_addr + align_2m - 1ULL) & ~(align_2m - 1ULL);
+    uintptr_t aligned  = (raw_addr + align - 1ULL) & ~(align - 1ULL);
     size_t lead_trim   = aligned - raw_addr;
-    size_t trail_trim  = align_2m - lead_trim;
+    size_t trail_trim  = align - lead_trim;
     if (lead_trim > 0)  munmap((void *)raw_addr, lead_trim);
     if (trail_trim > 0) munmap((void *)(aligned + rsz), trail_trim);
     if (use_thp) madvise((void *)aligned, rsz, MADV_HUGEPAGE);
     return (void *)aligned;
+}
+
+static void *mmap_2m_aligned(size_t size, int use_thp) {
+    return mmap_aligned(size, 2ULL << 20, PROT_READ | PROT_WRITE, use_thp);
 }
 
 static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageMeta *pm);

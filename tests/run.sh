@@ -10,7 +10,7 @@ mkdir -p "$LOG"
 # Never claim 1 GiB pages unless a test asks for them explicitly
 export FA_POOL_GB=-1
 
-# Dumping a process with a reserved pool takes minutes
+# Some tests abort on purpose
 ulimit -c 0
 
 pass=0
@@ -60,6 +60,7 @@ suite_quick() {
     run "glibc cxx_static"                    300 none -- $B/cxx_static
     run "glibc fork_handlers"                 300 none -- $B/fork_handlers
     run "glibc overlay"                       60 none -- $B/overlay
+    run "glibc reserve"                       300 none -- $B/reserve
 
     echo "== test build, target process"
     run "api"                                 300 libfa_test.so $T -- $B/api
@@ -90,6 +91,7 @@ suite_quick() {
         FA_A48=1 FA_ALLOW_8B=1 -- $B/size_classes 8=8 9=16 48=64 304=304 600=608 2120=2128 4640=4640
     run "stack_realign"                       300 libfa_test.so $T -- $B/stack_realign
     run "pool_exhaustion 64 MiB pool"         600 libfa_test.so $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
+    run "reserve"                             300 libfa_test.so $T -- $B/reserve
     run "trim"                                300 libfa_test.so $T -- $B/trim
     run "unmap_failure"                       300 libfa_test.so $T -- $B/unmap_failure
     run "hugepage simulated failure"          300 libfa_test.so $T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_TEST_FAIL_HUGE=1 -- $B/hugepage fail
@@ -111,6 +113,7 @@ suite_quick() {
     run "non-target random_threads seed 3"    600 libfa_test.so -- $B/random_threads 3 6 8 20000
     run "non-target fork_handlers"            300 libfa_test.so -- $B/fork_handlers
     run "non-target overlay"                  60 libfa_test.so -- $B/overlay
+    run "non-target reserve"                  300 libfa_test.so -- $B/reserve
 
     echo "== release build without test hooks"
     run "CB startup disabled"                 300 libfa_release.so $T FA_CB_OPT=0 -- $B/cb_startup 0
@@ -150,6 +153,7 @@ suite_full() {
         run "$lib callsite_promotion"             900 $lib $T -- $B/callsite_promotion
         run "$lib stack_realign"                  300 $lib $T -- $B/stack_realign
         run "$lib pool_exhaustion"                900 $lib $T FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
+        run "$lib reserve"                        300 $lib $T -- $B/reserve
         run "$lib trim"                           300 $lib $T -- $B/trim
         run "$lib unmap_failure"                  300 $lib $T -- $B/unmap_failure
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static

@@ -110,39 +110,24 @@ static int ensure_init(void) {
         if (test_pool_mb > 0) test_pool_bytes = (size_t)test_pool_mb << 20;
 #endif
 
+        // Only reserved here, materialize_1g_slices opens it slice by slice. Core dumps
+        // contain writable memory and strict overcommit charges for it, used or not.
         uint8_t *base = NULL;
         size_t mapped_sz = 0;
         if (target_proc) {
             static const uint64_t try_gb[] = { MAX_POOL_GB, 64ULL, 32ULL, 16ULL, 8ULL, 4ULL, 1ULL };
-            size_t align_1g = 1ULL << 30;
-            for (size_t i = 0; i < sizeof(try_gb) / sizeof(try_gb[0]); i++) {
-                size_t total_sz = test_pool_bytes ? test_pool_bytes : (size_t)try_gb[i] << 30;
-                void *raw = mmap(NULL, total_sz + align_1g, PROT_READ | PROT_WRITE,
-                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-                if (raw != MAP_FAILED) {
-                    uintptr_t raw_addr = (uintptr_t)raw;
-                    uintptr_t aligned  = (raw_addr + align_1g - 1ULL) & ~(align_1g - 1ULL);
-                    size_t lead_trim   = aligned - raw_addr;
-                    size_t trail_trim  = align_1g - lead_trim;
-                    if (lead_trim > 0)  munmap((void *)raw_addr, lead_trim);
-                    if (trail_trim > 0) munmap((void *)(aligned + total_sz), trail_trim);
-                    base = (uint8_t *)aligned;
-                    mapped_sz = total_sz;
-                    madvise(base, mapped_sz, MADV_HUGEPAGE);
-                    break;
-                }
+            for (size_t i = 0; i < sizeof(try_gb) / sizeof(try_gb[0]) && !base; i++) {
+                mapped_sz = test_pool_bytes ? test_pool_bytes : (size_t)try_gb[i] << 30;
+                base = (uint8_t *)mmap_aligned(mapped_sz, 1ULL << 30, PROT_NONE, 1);
             }
         }
         if (!base) {
             static const size_t try_sz[] = { 4ULL << 30, 1ULL << 30, 256ULL << 20, 64ULL << 20 };
-            for (size_t i = 0; i < sizeof(try_sz) / sizeof(try_sz[0]); i++) {
-                void *p = mmap_2m_aligned(try_sz[i], target_proc);
-                if (p) {
-                    base = (uint8_t *)p;
-                    mapped_sz = try_sz[i];
-                    break;
-                }
+            for (size_t i = 0; i < sizeof(try_sz) / sizeof(try_sz[0]) && !base; i++) {
+                mapped_sz = try_sz[i];
+                base = (uint8_t *)mmap_aligned(mapped_sz, 2ULL << 20, PROT_NONE, target_proc);
             }
+            if (!base) mapped_sz = 0;
             cfg_pool_gb = 0;
         }
 
@@ -158,9 +143,6 @@ static int ensure_init(void) {
         uint32_t mapped_gb = (uint32_t)(mapped_sz >> 30);
         if ((uint32_t)cfg_pool_gb > mapped_gb) cfg_pool_gb = (int)mapped_gb;
 
-        for (uint32_t s = 0; s < MAX_POOL_GB; s++) {
-            slice_state[s] = (s < (uint32_t)cfg_pool_gb) ? 0 : 2;
-        }
         pool_huge_budget = (size_t)cfg_pool_gb << 30;
         pool_huge_failed = (cfg_pool_gb <= 0) ? 1 : 0;
 

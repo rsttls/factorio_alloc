@@ -48,8 +48,9 @@ static void page_bm_clear_range(uint32_t p, uint32_t npages) {
     }
 }
 
-// Materialize 1 GiB HugeTLB slices [s0 .. s1] outside pool_lock so other threads
-// never stall on pool_lock while the kernel zeroes a 1 GiB page.
+// Opens the 1 GiB slices [s0 .. s1] for use, backed by a HugeTLB page where possible.
+// Runs outside pool_lock so other threads never stall on it while the kernel zeroes
+// a 1 GiB page. A slice stays closed when the kernel refuses more memory.
 static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
     int need_work = 0;
     for (uint32_t s = s0; s <= s1; s++) {
@@ -60,6 +61,8 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
     if (!need_work) return 0;
 
     const size_t slice_1g = 1ULL << 30;
+    const size_t pool_bytes = (size_t)pool_total_pages << PAGE_SHIFT;
+    int saved_errno = errno;
     int ok = 0;
     futex_lock(&huge_lock);
     for (uint32_t s = s0; s <= s1; s++) {
@@ -69,37 +72,42 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
             ok = -1;
             break;
         }
-        if (__atomic_load_n(&pool_huge_failed, __ATOMIC_RELAXED) ||
-            ((size_t)s << 30) >= pool_huge_budget) {
-            __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
-            continue;
-        }
-        uint8_t *cur = pool_base + ((size_t)s << 30);
-        void *hp = TEST_FAIL_HUGE ? MAP_FAILED :
-                   mmap(cur, slice_1g, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED,
-                        -1, 0);
-        if (hp == MAP_FAILED) {
+        size_t off = (size_t)s << 30;
+        uint8_t *cur = pool_base + off;
+        if (!__atomic_load_n(&pool_huge_failed, __ATOMIC_RELAXED) && off < pool_huge_budget) {
+            void *hp = TEST_FAIL_HUGE ? MAP_FAILED :
+                       mmap(cur, slice_1g, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE | MAP_FIXED,
+                            -1, 0);
+            if (hp != MAP_FAILED) {
+                __atomic_store_n(&pool_is_1gb, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&pool_huge_bytes, slice_1g, __ATOMIC_RELAXED);
+                slice_hugetlb[s] = 1;
+                __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
+                continue;
+            }
+            // The failed call can have removed the reservation
             __atomic_store_n(&pool_huge_failed, 1, __ATOMIC_RELAXED);
             void *rp = TEST_FAIL_RESTORE ? MAP_FAILED :
-                       mmap(cur, slice_1g, PROT_READ | PROT_WRITE,
+                       mmap(cur, slice_1g, PROT_NONE,
                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-            if (rp != MAP_FAILED) {
-                madvise(cur, slice_1g, MADV_HUGEPAGE);
-                __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
-            } else {
+            if (rp == MAP_FAILED) {
                 __atomic_store_n(&slice_state[s], 3, __ATOMIC_RELEASE);
                 ok = -1;
                 break;
             }
-        } else {
-            __atomic_store_n(&pool_is_1gb, 1, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&pool_huge_bytes, slice_1g, __ATOMIC_RELAXED);
-            slice_hugetlb[s] = 1;
-            __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
+            madvise(cur, slice_1g, MADV_HUGEPAGE);
         }
+        size_t bytes = pool_bytes - off;
+        if (bytes > slice_1g) bytes = slice_1g;
+        if (mprotect(cur, bytes, PROT_READ | PROT_WRITE) != 0) {
+            ok = -1;
+            break;
+        }
+        __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
     }
     futex_unlock(&huge_lock);
+    errno = saved_errno;
     return ok;
 }
 
