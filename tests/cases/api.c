@@ -135,7 +135,9 @@ static void test_realloc(void) {
             CHECK(check_pattern(q, keep, s) == SIZE_MAX, "realloc(%zu -> %zu) lost data", a, b);
             CHECK(malloc_usable_size(q) >= b, "realloc(%zu -> %zu) usable %zu", a, b, malloc_usable_size(q));
             CHECK(((uintptr_t)q & (malloc_align_for(b) - 1)) == 0, "realloc result %p misaligned", q);
-            if (b <= cap) CHECK(q == p, "realloc(%zu -> %zu) within capacity %zu moved the block", a, b, cap);
+            if (b <= cap && b >= cap / 2) CHECK(q == p, "realloc(%zu -> %zu) within capacity %zu moved the block", a, b, cap);
+            // With less than half in use the rest has to go back, glibc cannot split small blocks
+            if (b < cap / 2 && cap >= 256) CHECK(malloc_usable_size(q) < cap, "realloc(%zu -> %zu) kept all %zu bytes", a, b, cap);
             add_or_leak(q, b, malloc_align_for(b), ORIGIN_REALLOC);
         }
         free_all();
@@ -192,6 +194,69 @@ static void test_realloc(void) {
     }
     free(p);
     heap_check("realloc");
+}
+
+// Blocks that shrink a lot must not keep their memory for the rest of their life
+static void test_realloc_shrink(void) {
+    enum { N = 200, BIG = 1 << 20 };
+    static unsigned char *v[N];
+    static uint64_t seeds[N];
+    FaTestInfo before = test_info();
+    for (int i = 0; i < N; i++) {
+        seeds[i] = next_seed();
+        v[i] = (unsigned char *)malloc(BIG);
+        REQUIRE(v[i], "malloc(%d)", BIG);
+        fill_pattern(v[i], BIG, seeds[i]);
+        // Every other block stays above the largest slab class and is cut in place
+        size_t n = i & 1 ? 200000 : 104;
+        unsigned char *q = (unsigned char *)realloc(v[i], n);
+        REQUIRE(q, "shrink to %zu", n);
+        if (i & 1) CHECK(q == v[i], "shrink to %zu moved the block", n);
+        CHECK(check_pattern(q, n & ~(size_t)7, seeds[i]) == SIZE_MAX, "shrink to %zu lost data", n);
+        v[i] = q;
+    }
+    FaTestInfo after = test_info();
+    if (has_test_hooks()) {
+        uint64_t pages = after.pool_live_pages - before.pool_live_pages;
+        CHECK(pages <= N / 2 * 4 + 16, "%d shrunk blocks still hold %lu pages", N, (unsigned long)pages);
+    }
+    heap_check("shrunk");
+    // The tails are free again, so new blocks land there and must not overlap
+    for (int i = 0; i < N; i++) {
+        add_or_leak(malloc(300000), 300000, malloc_align_for(300000), ORIGIN_MALLOC);
+    }
+    for (int i = 0; i < N; i++) {
+        size_t n = i & 1 ? 200000 : 104;
+        CHECK(check_pattern(v[i], n & ~(size_t)7, seeds[i]) == SIZE_MAX, "shrunk block %d was overwritten", i);
+        free(v[i]);
+    }
+    free_all();
+
+    // Aligned slots stay where they are
+    for (size_t al = 128; al <= 32768; al *= 2) {
+        void *p = NULL;
+        REQUIRE(posix_memalign(&p, al, al) == 0, "posix_memalign(%zu)", al);
+        void *q = realloc(p, 1);
+        CHECK(q == p || malloc_from_libc(), "shrink of a %zu aligned block moved it", al);
+        free(q);
+    }
+
+    // An OS mapping gives its tail back and keeps the address
+    void *p = NULL;
+    REQUIRE(posix_memalign(&p, 1 << 20, 8 << 20) == 0, "posix_memalign 1 MiB alignment");
+    uint64_t s = next_seed();
+    fill_pattern(p, 8 << 20, s);
+    void *q = realloc(p, 1000000);
+    REQUIRE(q, "shrink of an aligned mapping");
+    CHECK(check_pattern(q, 1000000, s) == SIZE_MAX, "shrink of an aligned mapping lost data");
+    if (!malloc_from_libc()) {
+        CHECK(q == p, "shrink of an aligned mapping moved it");
+        CHECK(malloc_usable_size(q) < 1000000 + 4096, "%zu bytes usable after the shrink", malloc_usable_size(q));
+        CHECK(msync((char *)q + (4 << 20), 4096, MS_ASYNC) != 0 && errno == ENOMEM, "the tail is still mapped");
+        fill_pattern(q, malloc_usable_size(q), s);
+    }
+    free(q);
+    heap_check("realloc shrink");
 }
 
 static void test_alignment(void) {
@@ -386,6 +451,7 @@ int main(void) {
     test_size_sweep();
     test_calloc_zeroing();
     test_realloc();
+    test_realloc_shrink();
     test_alignment();
     test_huge_requests();
     test_bulk();

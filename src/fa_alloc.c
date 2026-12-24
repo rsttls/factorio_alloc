@@ -1022,13 +1022,33 @@ size_t malloc_usable_size(void *p) {
 
 int malloc_trim(size_t pad) {
     (void)pad;
-    return 0;
+    return ensure_init() ? pool_trim() : 0;
 }
 
 int mallopt(int param, int value) {
     (void)param;
     (void)value;
     return 1;
+}
+
+// Handles a realloc to less than half of the block.
+// Returns 1 when the block stays, 0 when a smaller one should replace it.
+static int shrink_in_place(void *p, size_t size, size_t cap) {
+    uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
+    if (off >= __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE)) {
+        os_fallback_shrink(p, size);
+        return 1;
+    }
+    int bclass = pick_base_class(size);
+    PageMeta *pm = &page_metas[off >> PAGE_SHIFT];
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) == KIND_LARGE_HEAD) {
+        if (bclass >= 0) return 0;
+        pool_shrink_large((uint32_t)(off >> PAGE_SHIFT), size);
+        return 1;
+    }
+    // Slots of the aligned arenas stay, a new block would lose the alignment
+    const Arena *a = &arenas[page_metas[pm->head_page].arena_id];
+    return a->base_class == 0xFF || class_slots[bclass] >= cap;
 }
 
 __attribute__((noinline))
@@ -1040,12 +1060,16 @@ static void *realloc_impl(void *p, size_t size, uintptr_t caller) {
         dispatch_free(p);
         return NULL;
     }
-    if (size <= cap) return p;
+    if (size <= cap && (size >= cap / 2U || shrink_in_place(p, size, cap))) return p;
+    int saved_errno = errno;
     void *np = dispatch_alloc(size, 0, caller);
-    if (np) {
-        memcpy(np, p, cap);
-        dispatch_free(p);
+    if (!np) {
+        if (size > cap) return NULL;
+        errno = saved_errno;
+        return p; // shrinking never fails
     }
+    memcpy(np, p, size < cap ? size : cap);
+    dispatch_free(p);
     return np;
 }
 

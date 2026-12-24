@@ -11,16 +11,23 @@
 static BlockSet live;
 static uint64_t rng = 3;
 
-static int smaps_has_1g_page(void) {
+// Number of 1 GiB pages that back this process right now.
+// The kernel can list a private page as shared.
+static int smaps_1g_pages(void) {
     FILE *f = fopen("/proc/self/smaps", "r");
     if (!f) return 0;
     char line[512];
-    int found = 0;
+    int is_1g = 0;
+    long kb = 0, total_kb = 0;
     while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "KernelPageSize:", 15) == 0 && strstr(line, "1048576 kB")) found = 1;
+        if (sscanf(line, "KernelPageSize: %ld kB", &kb) == 1) is_1g = kb == 1L << 20;
+        if (is_1g && (sscanf(line, "Private_Hugetlb: %ld kB", &kb) == 1 ||
+                      sscanf(line, "Shared_Hugetlb: %ld kB", &kb) == 1)) {
+            total_kb += kb;
+        }
     }
     fclose(f);
-    return found;
+    return (int)(total_kb >> 20);
 }
 
 static void workload(size_t target_bytes) {
@@ -37,6 +44,21 @@ static void workload(size_t target_bytes) {
 
 static void free_all(void) {
     model_free_all(&live, "free");
+}
+
+// malloc_trim must leave live blocks, the 1 GiB page and a quarantined slice alone
+static void trim_most(void) {
+    while (live.len > 200) {
+        Block b = *bs_get(&live, bs_random(&live, &rng));
+        bs_remove(&live, bs_find(&live, b.addr));
+        free((void *)b.addr);
+    }
+    int pages = smaps_1g_pages();
+    malloc_trim(0);
+    CHECK(smaps_1g_pages() == pages, "malloc_trim left %d of %d huge pages", smaps_1g_pages(), pages);
+    bs_verify_all(&live, "after malloc_trim");
+    heap_check("after malloc_trim");
+    workload((size_t)300 << 20);
 }
 
 int main(int argc, char **argv) {
@@ -56,7 +78,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "real") || !strcmp(mode, "lazy0")) {
         CHECK(info.pool_is_1gb == 1, "pool is not backed by a 1 GiB page");
         CHECK(info.pool_huge_bytes == ((uint64_t)1 << 30), "huge bytes %lu", (unsigned long)info.pool_huge_bytes);
-        CHECK(smaps_has_1g_page(), "no 1 GiB mapping in /proc/self/smaps");
+        CHECK(smaps_1g_pages() == 1, "%d huge pages in /proc/self/smaps", smaps_1g_pages());
         CHECK((uintptr_t)first - base < ((uintptr_t)1 << 30), "first block outside the 1 GiB slice");
         if (!strcmp(mode, "lazy0")) {
             CHECK(early.pool_huge_bytes == ((uint64_t)1 << 30), "FA_LAZY=0 mapped %lu huge bytes before the first malloc",
@@ -98,6 +120,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "unknown mode %s\n", mode);
         return 2;
     }
+    trim_most();
     free(first);
     free_all();
     heap_check("end");

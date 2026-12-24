@@ -140,6 +140,7 @@ static size_t         pool_size;
 static size_t         pool_huge_bytes;
 static size_t         pool_huge_budget;
 static int            slice_state[MAX_POOL_GB]; // 0=1GiB candidate, 2=ready (1GiB/THP), 3=quarantined
+static uint8_t        slice_hugetlb[MAX_POOL_GB]; // set before slice_state becomes ready
 static int            pool_huge_failed;
 static int            huge_lock;
 static uint32_t       pool_total_pages;
@@ -289,6 +290,14 @@ static inline int meta_bucket(size_t bytes) {
     return (lg <= 6U) ? 0 : (int)(lg - 6U);
 }
 
+// Unmapping the middle of a merged mapping fails at vm.max_map_count, then the
+// memory goes back without the address range. free must not change errno.
+static void unmap_or_drop(void *p, size_t bytes) {
+    int saved_errno = errno;
+    if (munmap(p, bytes) != 0) madvise(p, bytes, MADV_DONTNEED);
+    errno = saved_errno;
+}
+
 static void *meta_alloc(size_t bytes, size_t *actual_bytes) {
     if (bytes > (64ULL << 10)) {
         size_t rsz = (bytes + 4095ULL) & ~4095ULL;
@@ -325,8 +334,7 @@ static void *meta_alloc(size_t bytes, size_t *actual_bytes) {
 static void meta_free(void *p, size_t bytes) {
     if (!p || bytes == 0) return;
     if (bytes > (64ULL << 10)) {
-        size_t rsz = (bytes + 4095ULL) & ~4095ULL;
-        munmap(p, rsz);
+        unmap_or_drop(p, (bytes + 4095ULL) & ~4095ULL);
         return;
     }
     int bk = meta_bucket(bytes);

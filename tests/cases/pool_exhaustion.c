@@ -4,8 +4,13 @@
 // realloc between pool and fallback blocks.
 #include "model.h"
 
+#include <sys/resource.h>
+
 static BlockSet live;
 static uint64_t rng = 7;
+static volatile uintptr_t resize_sink;
+
+#define POOL_BLOCK 20000
 
 static void alloc_one(size_t n) {
     void *p = malloc(n);
@@ -26,6 +31,52 @@ static void free_all(void) {
     while (live.len) free_random();
 }
 
+// One call site for every request. The store keeps it from looking like a malloc wrapper.
+__attribute__((noinline))
+static void *resize(void *p, size_t n) {
+    void *q = realloc(p, n);
+    resize_sink = (uintptr_t)q;
+    return q;
+}
+
+// RLIMIT_AS also stops the stack from growing, so its pages are touched before
+__attribute__((noinline))
+static void grow_stack(void) {
+    volatile char pages[128 << 10];
+    for (size_t i = 0; i < sizeof(pages); i += 1024) pages[i] = 1;
+}
+
+// With no memory left a shrink has to keep the old block, callers do not expect it to fail
+static void test_shrink_without_memory(unsigned char *old) {
+    enum { SMALL = 16 };
+    fill_pattern(old, POOL_BLOCK, 77);
+    grow_stack();
+    struct rlimit saved, none;
+    REQUIRE(getrlimit(RLIMIT_AS, &saved) == 0, "getrlimit");
+    none = saved;
+    none.rlim_cur = 1 << 20;
+    REQUIRE(setrlimit(RLIMIT_AS, &none) == 0, "setrlimit");
+    void **list = NULL, **p;
+    while ((p = (void **)resize(NULL, SMALL))) {
+        *p = (void *)list;
+        list = p;
+    }
+    CHECK(errno == ENOMEM, "malloc without memory left errno %d", errno);
+    errno = 5;
+    unsigned char *q = (unsigned char *)resize(old, SMALL);
+    int err = errno;
+    setrlimit(RLIMIT_AS, &saved);
+    CHECK(q == old && err == 5, "shrink without memory returned %p for %p, errno %d", (void *)q, (void *)old, err);
+    CHECK(check_pattern(old, POOL_BLOCK, 77) == SIZE_MAX, "failed shrink changed the block");
+    free(q ? q : old);
+    while (list) {
+        void **next = (void **)*list;
+        free(list);
+        list = next;
+    }
+    heap_check("shrink without memory");
+}
+
 int main(void) {
     test_allow_8b = env_int("FA_ALLOW_8B", 0) == 1;
     bs_init(&live, 1U << 20);
@@ -38,6 +89,9 @@ int main(void) {
             return test_finish("pool_exhaustion");
         }
     }
+
+    unsigned char *pool_block = (unsigned char *)malloc(POOL_BLOCK);
+    REQUIRE(pool_block, "malloc(%d)", POOL_BLOCK);
 
     // Fill the pool with a mix, then keep going into the fallback
     size_t pool = has_test_hooks() ? info.pool_size : ((size_t)64 << 20);
@@ -94,6 +148,9 @@ int main(void) {
         }
         CHECK(reached_fallback, "did not exhaust the %zu-byte aligned arena", al);
     }
+
+    if (has_test_hooks()) test_shrink_without_memory(pool_block);
+    else free(pool_block);
 
     // Large alignments always use the fallback
     for (int i = 0; i < 100; i++) {

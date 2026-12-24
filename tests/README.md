@@ -51,7 +51,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 
 | Test | What it covers |
 | :--- | :--- |
-| `api` | every exported function, all sizes up to 4 KiB, every size class boundary, calloc zeroing of reused memory, a realloc matrix, an alignment matrix up to 1 GiB, errno, overflow, a million small objects |
+| `api` | every exported function, all sizes up to 4 KiB, every size class boundary, calloc zeroing of reused memory, a realloc matrix, memory released by a shrinking realloc, an alignment matrix up to 1 GiB, errno, overflow, a million small objects |
 | `random_single` | randomized single thread run against a shadow model, see below |
 | `random_threads` | randomized run on many threads, blocks move between threads, threads are recreated every round |
 | `invalid_free` | double free, interior pointers, realloc after free and similar misuse must abort, known gaps are listed but do not fail |
@@ -64,7 +64,9 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `next_fit` | slot order in a dedicated arena with `FA_NEXT_FIT` on and off, wrap around inside the current slab, moving to the lowest slab with room, an emptied slab restarting at slot 0 |
 | `size_classes` | slot sizes with `FA_TIGHT`, `FA_A600`, `FA_ODD64`, `FA_COLOR`, `FA_ALIGN64`, `FA_A48` and `FA_ALLOW_8B` |
 | `stack_realign` | every entry point called through a thin wrapper like gnulib `xrealloc`, with a poisoned stack at all eight alignments. Catches entry points whose prologue realigns the stack, which breaks the caller lookup |
-| `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries |
+| `pool_exhaustion` | 64 MiB pool, allocations spill into the OS fallback, its table grows past 16384 entries, a shrinking realloc must not fail without memory |
+| `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
+| `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
 | `hugepage` | real 1 GiB page and spill into THP, simulated mapping failures and quarantine |
 | `check_prologue.sh` | no allocation entry point that finds its caller through the frame pointer may realign its stack. Static, so it catches the problem on any CPU |
 | `cxx_dyn`, `cxx_static` | C++ new and delete, aligned new, containers, `bad_alloc`. The static build links libstdc++ like Factorio, so the operator new unwrapper is exercised and must separate construction sites |

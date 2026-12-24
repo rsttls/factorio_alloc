@@ -95,6 +95,7 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
         } else {
             __atomic_store_n(&pool_is_1gb, 1, __ATOMIC_RELAXED);
             __atomic_fetch_add(&pool_huge_bytes, slice_1g, __ATOMIC_RELAXED);
+            slice_hugetlb[s] = 1;
             __atomic_store_n(&slice_state[s], 2, __ATOMIC_RELEASE);
         }
     }
@@ -237,6 +238,62 @@ static void pool_free_large(uint32_t head) {
     futex_unlock(&pool_lock);
 }
 
+// Returns the unused tail pages of a large span to the pool
+static void pool_shrink_large(uint32_t head, size_t size) {
+    futex_lock(&pool_lock);
+    PageMeta *pm = &page_metas[head];
+    if (__builtin_expect(pm->kind != KIND_LARGE_HEAD, 0)) {
+        futex_unlock(&pool_lock);
+        abort();
+    }
+    uint32_t keep = (uint32_t)((pm->base_bias + size + PAGE_SIZE - 1ULL) >> PAGE_SHIFT);
+    if (keep < pm->free_count) {
+        uint32_t drop = pm->free_count - keep;
+        for (uint32_t k = 0; k < drop; k++) {
+            __atomic_store_n(&page_metas[head + keep + k].kind, KIND_FREE, __ATOMIC_RELEASE);
+        }
+        pm->free_count = keep;
+        page_bm_set_range(head + keep, drop);
+        if (pool_live_pages >= drop) pool_live_pages -= drop;
+    }
+    futex_unlock(&pool_lock);
+}
+
+// True for a free 2 MiB range outside of the 1 GiB HugeTLB pages
+static inline int pool_range_idle(uint32_t p) {
+    uint32_t s = p >> 14;
+    return (uint32_t)(page_bm_l2[p >> 6] >> (p & 63U)) == 0xFFFFFFFFU &&
+           __atomic_load_n(&slice_state[s], __ATOMIC_ACQUIRE) == 2 && !slice_hugetlb[s];
+}
+
+// Returns free 2 MiB ranges to the kernel, at most 16 MiB per lock hold
+static int pool_trim(void) {
+    const uint32_t step = 32U, window = 256U;
+    int saved_errno = errno;
+    int released = 0;
+    uint32_t p = 0;
+    for (;;) {
+        futex_lock(&pool_lock);
+        uint32_t end = (pool_high_water + step - 1U) & ~(step - 1U);
+        if (end > pool_total_pages) end = pool_total_pages & ~(step - 1U);
+        while (p < end && !pool_range_idle(p)) p += step;
+        if (p >= end) break;
+        uint32_t stop = (p & ~(window - 1U)) + window;
+        if (stop > end) stop = end;
+        uint32_t q = p + step;
+        while (q < stop && pool_range_idle(q)) q += step;
+        if (madvise(pool_base + ((size_t)p << PAGE_SHIFT), (size_t)(q - p) << PAGE_SHIFT,
+                    MADV_DONTNEED) == 0) {
+            released = 1;
+        }
+        futex_unlock(&pool_lock);
+        p = q;
+    }
+    futex_unlock(&pool_lock);
+    errno = saved_errno;
+    return released;
+}
+
 // ============================================================================
 // Exact Per-Arena Binary Min-Heap of Partially-Free Slabs
 // ============================================================================
@@ -246,7 +303,9 @@ static inline void arena_heap_push(Arena *a, uint32_t pidx) {
         uint32_t *old_heap = a->avail_heap;
         uint32_t ncap = (old_cap == 0) ? 16U : (old_cap << 1);
         size_t got_bytes = 0;
+        int saved_errno = errno;
         uint32_t *nh = (uint32_t *)meta_alloc((size_t)ncap * sizeof(uint32_t), &got_bytes);
+        errno = saved_errno;
         if (!nh) return;
         if (a->avail_len > 0) {
             memcpy(nh, old_heap, (size_t)a->avail_len * sizeof(uint32_t));
@@ -382,15 +441,19 @@ static WtlsCache *wtls_get_or_init(void) {
     if (__builtin_expect((uintptr_t)c > 1ULL, 1)) return c;
     if (c == WTLS_EXITED) return NULL;
     if (!__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) return NULL;
+    int saved_errno = errno;
     c = wtls_alloc_cache();
-    if (!c) return NULL;
-    tls_wtls_ptr = WTLS_EXITED;
-    if (pthread_setspecific(wtls_key, c) != 0) {
-        tls_wtls_ptr = NULL;
-        wtls_return_cache(c);
-        return NULL;
+    if (c) {
+        tls_wtls_ptr = WTLS_EXITED;
+        if (pthread_setspecific(wtls_key, c) == 0) {
+            tls_wtls_ptr = c;
+        } else {
+            tls_wtls_ptr = NULL;
+            wtls_return_cache(c);
+            c = NULL;
+        }
     }
-    tls_wtls_ptr = c;
+    errno = saved_errno;
     return c;
 }
 
@@ -424,7 +487,7 @@ static int os_table_ensure_cap(void) {
                 }
             }
         }
-        munmap(os_table, (size_t)os_cap * sizeof(OsAllocEntry));
+        unmap_or_drop(os_table, (size_t)os_cap * sizeof(OsAllocEntry));
     }
     os_table = nt;
     os_cap   = ncap;
@@ -488,57 +551,67 @@ static void *os_fallback_alloc(size_t size, size_t align, int zero) {
     return (void *)up;
 }
 
+// Called under os_lock
+static OsAllocEntry *os_table_find(const void *p) {
+    if (!os_table || os_count == 0) return NULL;
+    uint32_t mask = os_cap - 1U;
+    uint32_t start = (uint32_t)(hash64((uint64_t)(uintptr_t)p) & mask);
+    for (uint32_t i = 0; i < os_cap; i++) {
+        OsAllocEntry *e = &os_table[(start + i) & mask];
+        if (!e->user_ptr) return NULL;
+        if (e->user_ptr == p) return e;
+    }
+    return NULL;
+}
+
 static int os_fallback_free(void *p) {
     if (__builtin_expect(p == OS_TOMBSTONE, 0)) return 0;
     if (__builtin_expect(__atomic_load_n(&os_count, __ATOMIC_ACQUIRE) == 0, 1)) return 0;
     futex_lock(&os_lock);
-    if (!os_table || os_count == 0) {
+    OsAllocEntry *e = os_table_find(p);
+    if (!e) {
         futex_unlock(&os_lock);
         return 0;
     }
-    uint32_t mask = os_cap - 1U;
-    uint32_t start = (uint32_t)(hash64((uint64_t)(uintptr_t)p) & mask);
-    for (uint32_t i = 0; i < os_cap; i++) {
-        uint32_t idx = (start + i) & mask;
-        void *cur = os_table[idx].user_ptr;
-        if (!cur) break;
-        if (cur == p) {
-            void *base = os_table[idx].base;
-            size_t msz = os_table[idx].map_size;
-            os_table[idx].user_ptr = OS_TOMBSTONE;
-            os_table[idx].base     = NULL;
-            __atomic_store_n(&os_count, os_count - 1U, __ATOMIC_RELEASE);
-            futex_unlock(&os_lock);
-            munmap(base, msz);
-            return 1;
-        }
-    }
+    void *base = e->base;
+    size_t msz = e->map_size;
+    e->user_ptr = OS_TOMBSTONE;
+    e->base     = NULL;
+    __atomic_store_n(&os_count, os_count - 1U, __ATOMIC_RELEASE);
     futex_unlock(&os_lock);
-    return 0;
+    unmap_or_drop(base, msz);
+    return 1;
 }
 
 static size_t os_fallback_usable(void *p) {
     if (__builtin_expect(p == OS_TOMBSTONE, 0)) return 0;
     if (__builtin_expect(__atomic_load_n(&os_count, __ATOMIC_ACQUIRE) == 0, 1)) return 0;
     futex_lock(&os_lock);
-    if (!os_table || os_count == 0) {
-        futex_unlock(&os_lock);
-        return 0;
-    }
-    uint32_t mask = os_cap - 1U;
-    uint32_t start = (uint32_t)(hash64((uint64_t)(uintptr_t)p) & mask);
-    for (uint32_t i = 0; i < os_cap; i++) {
-        uint32_t idx = (start + i) & mask;
-        void *cur = os_table[idx].user_ptr;
-        if (!cur) break;
-        if (cur == p) {
-            size_t u = os_table[idx].usable;
-            futex_unlock(&os_lock);
-            return u;
+    OsAllocEntry *e = os_table_find(p);
+    size_t u = e ? e->usable : 0;
+    futex_unlock(&os_lock);
+    return u;
+}
+
+// Unmaps the unused tail pages of a fallback mapping
+static void os_fallback_shrink(void *p, size_t size) {
+    int saved_errno = errno;
+    futex_lock(&os_lock);
+    OsAllocEntry *e = os_table_find(p);
+    if (e) {
+        uintptr_t keep = ((uintptr_t)p + size + 4095ULL) & ~4095ULL;
+        uintptr_t end  = (uintptr_t)e->base + e->map_size;
+        if (keep < end) {
+            if (munmap((void *)keep, end - keep) == 0) {
+                e->map_size -= end - keep;
+                e->usable   -= end - keep;
+            } else {
+                madvise((void *)keep, end - keep, MADV_DONTNEED);
+            }
         }
     }
     futex_unlock(&os_lock);
-    return 0;
+    errno = saved_errno;
 }
 
 static void *large_span_alloc(size_t size, size_t align, int zero) {
