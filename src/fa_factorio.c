@@ -9,6 +9,7 @@ typedef struct {
     uint8_t  has_lock;
     uint8_t  pfx66;
     uint8_t  pfx_rep;   // 0, 0xf2, or 0xf3
+    uint8_t  pfx_other; // segment or address size
     uint8_t  op_class;  // 1=1-byte, 2=0x0f, 3=0x0f38, 4=0x0f3a, 5=VEX, 6=EVEX
     uint8_t  op;
     uint8_t  has_modrm;
@@ -76,8 +77,8 @@ static int x86_decode_insn(const uint8_t *code, size_t max_len, X86Insn *out) {
         if (b == 0xf0) { out->has_lock = 1; pos++; }
         else if (b == 0xf2 || b == 0xf3) { out->pfx_rep = b; pos++; }
         else if (b == 0x66) { out->pfx66 = 1; pos++; }
-        else if (b == 0x67) { pfx67 = 1; pos++; }
-        else if (b == 0x26 || b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65) { pos++; }
+        else if (b == 0x67) { pfx67 = 1; out->pfx_other = 1; pos++; }
+        else if (b == 0x26 || b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65) { out->pfx_other = 1; pos++; }
         else break;
     }
     if (pos >= max_len) return 0;
@@ -517,208 +518,378 @@ static int install_detour_replace(uintptr_t target_addr, size_t func_len, void *
 // ControlBehaviorManager::update & GenericOnOffControlBehavior Decoder
 // ============================================================================
 
-static inline int x86_written_gpr(const X86Insn *ins) {
-    if (ins->op_class == 1) {
-        uint8_t op = ins->op;
-        if (op == 0x8b || op == 0x8d || op == 0x6b || op == 0x69 ||
-            op == 0x03 || op == 0x2b || op == 0x33) {
-            return (int)ins->reg;
-        }
-        if ((op == 0x89 || op == 0x01 || op == 0x29 || op == 0x31) && ins->mod == 3) {
-            return (int)ins->rm;
-        }
-        if (op >= 0xb8 && op <= 0xbf) {
-            return (int)((op - 0xb8) | ((ins->rex & 1U) ? 8U : 0U));
-        }
-        if (op >= 0x58 && op <= 0x5f) {
-            return (int)((op - 0x58) | ((ins->rex & 1U) ? 8U : 0U));
-        }
-        if (op == 0xc7 && ins->mod == 3 && (ins->reg & 7U) == 0U) {
-            return (int)ins->rm;
-        }
-        if ((op == 0x81 || op == 0x83) && ins->mod == 3 && (ins->reg & 7U) != 7U) {
-            return (int)ins->rm;
-        }
-    }
-    return -1;
+enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R11 = 11 };
+
+// Before the original is replaced it runs in this interpreter with made up lists. It has
+// to make the same calls as the replacement and do nothing else, otherwise a game update
+// could change its work without a notice. The top byte of a made up address is its kind.
+enum { CBM_MANAGER = 1, CBM_LIST, CBM_BEHAVIOR, CBM_VTABLE, CBM_METHOD, CBM_OUTPUT, CBM_STACK };
+#define CBM_PTR(kind) (((uint64_t)(kind) << 56) + 0x5a5a5000U)
+#define CBM_APART     4096U // distance of two behaviors
+#define CBM_SLOTS     64U
+#define CBM_TOP       (CBM_PTR(CBM_STACK) + CBM_SLOTS * 8U) // first %rsp
+
+enum { CBM_REFUSE, CBM_NEXT, CBM_RETURN };
+enum { CBM_REACHED = 1, CBM_TAKEN = 2, CBM_PASSED = 4 };
+enum { CBM_ADD = 0, CBM_SUB = 5, CBM_CMP = 7, CBM_TEST }; // x86 numbers, except for test
+
+typedef struct {
+    uint64_t v;
+    int      known; // 0 for what the caller or a call left behind
+} CbmValue;
+
+typedef struct {
+    const uint8_t   *code;
+    size_t           len, pos;
+    uintptr_t        addr;
+    const FaCbmInfo *cbm;
+    uint8_t         *seen;            // what the runs did at each instruction
+    CbmValue         reg[16], stack[CBM_SLOTS], mem;
+    int              flags, zf, cf;   // flags is 0 for none, 1 for only zf, 2 for both
+    uint64_t         tick, output, count, next;
+    uint64_t         others;          // what other workers claim after each batch
+    uint64_t         start, cur, end; // the claimed batch
+    int              batches, open;   // an open batch waits for finish
+    int              looping, stored; // after an update, after a change of the stack
+    int              result;          // %rax holds something that nothing used
+} CbmRun;
+
+static int x86_is_nop(const X86Insn *ins) {
+    if (ins->has_lock) return 0;
+    if (ins->op_class == 1) return ins->op == 0x90 && !(ins->rex & 1U) && !ins->pfx_rep;
+    const int endbr64 = ins->op == 0x1e && ins->pfx_rep == 0xf3 && ins->mod == 3 && ins->reg == 7 && ins->rm == 2;
+    return ins->op_class == 2 && (ins->op == 0x1f || endbr64);
 }
 
-// The replacement only runs the updates and finish. Refuse a function with any
-// other call, jump or memory access, its work would be lost without a notice.
-static int fa_cbm_has_other_work(const uint8_t *code, size_t len, uintptr_t base_addr,
-                                 uintptr_t finish_addr, const FaCbmInfo *cbm) {
-    uint32_t manager = 1U << 7; // registers that hold the manager, first %rdi
-    uint32_t frame   = 1U << 4; // %rsp and later %rbp
+// Number of the condition of a jump or cmov, -1 for anything else
+static int x86_condition(const X86Insn *ins) {
+    const uint32_t row = ins->op & 0xf0U;
+    if (ins->op_class == 1 ? row != 0x70U : ins->op_class != 2 || (row != 0x80U && row != 0x40U)) return -1;
+    return ins->op & 15;
+}
 
-    size_t pos = 0;
-    while (pos < len) {
+static int cbm_is(const CbmRun *r, int reg, uint64_t v) {
+    return r->reg[reg].known && r->reg[reg].v == v;
+}
+
+static int cbm_address(const CbmRun *r, const X86Insn *ins, uint64_t *addr) {
+    const int base = ins->has_sib ? ins->sib_base : ins->rm;
+    if ((ins->mod == 0 && (base & 7) == 5) || !r->reg[base].known) return 0;
+    *addr = r->reg[base].v + (uint64_t)(int64_t)ins->disp;
+    if (!ins->has_sib || ins->sib_index == RSP) return 1; // no index
+    *addr += r->reg[ins->sib_index].v * ins->sib_scale;
+    return r->reg[ins->sib_index].known;
+}
+
+// Only the stack can be written, NULL for memory that the original should not touch
+static CbmValue *cbm_memory(CbmRun *r, uint64_t addr) {
+    const FaCbmInfo *c = r->cbm;
+    const uint64_t off = addr - CBM_PTR(addr >> 56);
+    r->mem = (CbmValue){ 0, 1 };
+    switch (addr >> 56) {
+    case CBM_STACK:
+        return addr >= r->reg[RSP].v && off < CBM_SLOTS * 8U && !(off & 7U) ? &r->stack[off / 8U] : NULL;
+    case CBM_MANAGER:
+        if (off == c->atomic_off)      break;
+        else if (off == c->begin_off)  r->mem.v = CBM_PTR(CBM_LIST);
+        else if (off == c->end_off)    r->mem.v = CBM_PTR(CBM_LIST) + r->count * 8U;
+        else if (off == c->tick_off)   r->mem.v = r->tick;
+        else if (off == c->mt_out_off) r->mem.v = CBM_PTR(CBM_OUTPUT);
+        break;
+    case CBM_LIST:
+        if (off / 8U < r->count && !(off & 7U)) r->mem.v = CBM_PTR(CBM_BEHAVIOR) + off / 8U * CBM_APART;
+        break;
+    case CBM_BEHAVIOR:
+        if (off == r->cur * CBM_APART) r->mem.v = CBM_PTR(CBM_VTABLE);
+        break;
+    case CBM_VTABLE:
+        if (off == c->vt_idx * 8U) r->mem.v = CBM_PTR(CBM_METHOD);
+        break;
+    }
+    return r->mem.v ? &r->mem : NULL;
+}
+
+static int cbm_set(CbmRun *r, CbmValue *dst, uint64_t v) {
+    if (!dst || dst == &r->mem) return CBM_REFUSE;
+    if (dst >= r->stack && dst < r->stack + CBM_SLOTS) r->stored = 1;
+    if (dst == &r->reg[RAX]) r->result = 1;
+    *dst = (CbmValue){ v, 1 };
+    return CBM_NEXT;
+}
+
+static int cbm_alu(CbmRun *r, uint32_t op, CbmValue *dst, const CbmValue *src) {
+    const uint64_t a = dst->v, b = src->v;
+    const uint64_t v = op == CBM_ADD ? a + b : op == CBM_TEST ? a & b : a - b;
+    if (!dst->known || !src->known || (op != CBM_ADD && op < CBM_SUB) || op == 6) return CBM_REFUSE;
+    r->flags = 2;
+    r->zf = v == 0;
+    r->cf = op == CBM_ADD ? v < a : op != CBM_TEST && a < b;
+    if (op == CBM_ADD || op == CBM_SUB) return cbm_set(r, dst, v);
+    if (dst == &r->reg[RAX] || src == &r->reg[RAX]) r->result = 0;
+    return CBM_NEXT;
+}
+
+static int cbm_end_call(CbmRun *r) {
+    for (int i = RAX; i <= R11; i++) {
+        if (i != RBX && i != RSP && i != RBP) r->reg[i].known = 0;
+    }
+    r->flags = r->stored = r->result = 0;
+    return CBM_NEXT;
+}
+
+static int cbm_visit(CbmRun *r) {
+    if (!r->open || r->cur >= r->end || !cbm_is(r, RDI, CBM_PTR(CBM_BEHAVIOR) + r->cur * CBM_APART) ||
+        !cbm_is(r, RSI, r->tick) || !cbm_is(r, RDX, r->output)) return CBM_REFUSE;
+    // Between two updates only one more argument sets these
+    if (r->looping && (r->stored || r->reg[RCX].known || r->reg[R8].known || r->reg[R9].known)) return CBM_REFUSE;
+    r->cur++;
+    r->looping = 1;
+    return cbm_end_call(r);
+}
+
+static int cbm_finish(CbmRun *r) {
+    if (!r->open || r->cur != r->end || !cbm_is(r, RDI, r->output) || !cbm_is(r, RSI, r->start)) return CBM_REFUSE;
+    r->open = 0;
+    return cbm_end_call(r);
+}
+
+static int cbm_claim(CbmRun *r, CbmValue *step) {
+    if (r->open || !step->known || step->v == 0 || step->v > 1024U) return CBM_REFUSE;
+    r->start = r->cur = r->end = r->next;
+    if (r->start < r->count) r->end += r->count - r->start < step->v ? r->count - r->start : step->v;
+    r->next += step->v + r->others;
+    r->batches++;
+    r->open = 1;
+    r->flags = r->looping = 0;
+    return cbm_set(r, step, r->start);
+}
+
+static int cbm_jump(CbmRun *r, int64_t rel) {
+    const uint64_t target = r->pos + (uint64_t)rel;
+    if (target < r->len) {
+        r->pos = target;
+        return CBM_NEXT;
+    }
+    if (r->addr + target != r->cbm->finish_addr || !cbm_finish(r)) return CBM_REFUSE;
+    return r->reg[RSP].v == CBM_TOP ? CBM_RETURN : CBM_REFUSE;
+}
+
+static int cbm_step(CbmRun *r) {
+    const size_t at = r->pos;
+    X86Insn ins;
+    if (!x86_decode_insn(r->code + at, r->len - at, &ins)) return CBM_REFUSE;
+    r->seen[at] |= CBM_REACHED;
+    r->pos += ins.len;
+    if (x86_is_nop(&ins)) return CBM_NEXT;
+    if (ins.pfx66 || ins.pfx_rep || ins.pfx_other) return CBM_REFUSE;
+
+    const uint32_t op = ins.op, ext = ins.reg & 7U;
+    const int w64 = (ins.rex & 8U) != 0;
+    const CbmValue imm = { (uint64_t)ins.imm, 1 }, one = { 1, 1 };
+    CbmValue *reg = &r->reg[ins.reg], *rm = &r->reg[ins.rm], *rsp = &r->reg[RSP];
+    CbmValue *low = &r->reg[(op & 7U) | ((ins.rex & 1U) << 3)]; // register in the opcode
+    uint64_t addr = 0;
+    if (ins.has_modrm && ins.mod != 3) {
+        if (!cbm_address(r, &ins, &addr)) return CBM_REFUSE;
+        rm = cbm_memory(r, addr);
+    }
+
+    const int cc = x86_condition(&ins);
+    if (cc >= 0) {
+        // jb, je, jbe and their opposites
+        if (cc < 2 || cc > 7 || r->flags < (cc & 2 ? 2 : 1)) return CBM_REFUSE;
+        const int taken = (((cc & 4) && r->zf) || ((cc & 2) && r->cf)) != (cc & 1);
+        r->seen[at] |= taken ? CBM_TAKEN : CBM_PASSED;
+        if (ins.has_modrm && (!w64 || !rm || !rm->known)) return CBM_REFUSE;
+        if (!taken) return CBM_NEXT;
+        return ins.has_modrm ? cbm_set(r, reg, rm->v) : cbm_jump(r, ins.imm);
+    }
+    if (ins.op_class == 2 && op == 0xc1 && ins.has_lock && w64) { // xadd
+        return addr == CBM_PTR(CBM_MANAGER) + r->cbm->atomic_off ? cbm_claim(r, reg) : CBM_REFUSE;
+    }
+    if (ins.op_class != 1 || ins.has_lock) return CBM_REFUSE;
+
+    switch (op) {
+    case 0x50 ... 0x57: // push, also of registers that belong to the caller
+        rsp->v -= 8U;
+        rm = cbm_memory(r, rsp->v);
+        if (!rm || low == rsp) return CBM_REFUSE;
+        r->stored = 1;
+        *rm = *low;
+        return CBM_NEXT;
+    case 0x58 ... 0x5f: // pop
+        rm = cbm_memory(r, rsp->v);
+        if (!rm || low == rsp) return CBM_REFUSE;
+        rsp->v += 8U;
+        *low = *rm;
+        return CBM_NEXT;
+    case 0xb8 ... 0xbf:
+        return cbm_set(r, low, imm.v);
+    case 0xc3:
+        // The replacement returns nothing
+        return rsp->v == CBM_TOP && !r->result ? CBM_RETURN : CBM_REFUSE;
+    case 0xe8:
+        return r->addr + r->pos + imm.v == r->cbm->finish_addr ? cbm_finish(r) : CBM_REFUSE;
+    case 0xe9:
+    case 0xeb:
+        return cbm_jump(r, ins.imm);
+    case 0x8d: // lea
+        return w64 && ins.mod != 3 ? cbm_set(r, reg, addr) : CBM_REFUSE;
+    }
+    if (!rm) return CBM_REFUSE;
+    if (op == 0xff && ext == 2U) {
+        return rm->known && rm->v == CBM_PTR(CBM_METHOD) ? cbm_visit(r) : CBM_REFUSE;
+    }
+    if (!w64) {
+        // The number of the worker has 32 bits
+        return op == 0x89 && ins.mod == 3 && reg->known ? cbm_set(r, rm, (uint32_t)reg->v) : CBM_REFUSE;
+    }
+    switch (op) {
+    case 0x89:
+        return reg->known ? cbm_set(r, rm, reg->v) : CBM_REFUSE;
+    case 0x8b:
+        return rm->known ? cbm_set(r, reg, rm->v) : CBM_REFUSE;
+    case 0x01:
+    case 0x29:
+    case 0x39:
+        return cbm_alu(r, op >> 3, rm, reg);
+    case 0x03:
+    case 0x2b:
+    case 0x3b:
+        return cbm_alu(r, op >> 3, reg, rm);
+    case 0x81:
+    case 0x83:
+        return cbm_alu(r, ext, rm, &imm);
+    case 0x85:
+        return cbm_alu(r, CBM_TEST, rm, reg);
+    case 0xff: // inc and dec keep the carry flag
+        if (ext > 1U || !cbm_alu(r, ext ? CBM_SUB : CBM_ADD, rm, &one)) return CBM_REFUSE;
+        r->flags = 1;
+        return CBM_NEXT;
+    case 0x69: // imul
+    case 0x6b:
+        r->flags = 0;
+        return rm->known ? cbm_set(r, reg, rm->v * imm.v) : CBM_REFUSE;
+    case 0xc1: // shr and sar
+        r->flags = 0;
+        if (!rm->known || (ext != 5U && ext != 7U)) return CBM_REFUSE;
+        return cbm_set(r, rm, ext == 5U ? rm->v >> (imm.v & 63U) : (uint64_t)((int64_t)rm->v >> (imm.v & 63U)));
+    }
+    return CBM_REFUSE;
+}
+
+// True when the original claims batches until the end of the list, updates their behaviors
+// in order, finishes each batch and does nothing else
+static int fa_cbm_same_work(const uint8_t *code, size_t len, uintptr_t base_addr, const FaCbmInfo *cbm) {
+    uint8_t seen[4096] = {0};
+    for (uint32_t i = 0; i < 84U; i++) {
+        // Lists of 0 to 39 behaviors, one that needs all 64 bits of an index and one
+        // where the end of the first batch overflows
+        uint64_t count = i / 2U, next = 0;
+        if (count == 40U) { next = 1ULL << 40; count += next; }
+        if (count == 41U) next = -4ULL;
+        const uint32_t worker = (i & 1U) * 5U;
+        CbmRun r = {
+            .code = code, .len = len, .addr = base_addr, .cbm = cbm, .seen = seen,
+            .tick = i & 1U ? 0xfedcba9876543210ULL : 0x0123456789abcdefULL,
+            .output = CBM_PTR(CBM_OUTPUT) + (uint64_t)worker * cbm->mt_stride,
+            .count = count, .next = next, .others = (i & 1U) * 8U,
+        };
+        r.reg[RDI] = (CbmValue){ CBM_PTR(CBM_MANAGER), 1 };
+        r.reg[RSI] = (CbmValue){ 0x5a5a5a5a00000000ULL | worker, 1 };
+        r.reg[RSP] = (CbmValue){ CBM_TOP, 1 };
+        int state = CBM_NEXT;
+        for (int steps = 0; state == CBM_NEXT && steps < 10000; steps++) state = cbm_step(&r);
+        if (state != CBM_RETURN || !r.batches || r.open || (r.next < r.count && r.start < r.count)) return 0;
+    }
+    // An instruction or a condition that no run needed could do anything
+    for (size_t pos = 0; pos < len;) {
         X86Insn ins;
-        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 1;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        const uint8_t all = x86_condition(&ins) >= 0 ? CBM_REACHED | CBM_TAKEN | CBM_PASSED : CBM_REACHED;
+        if (seen[pos] != all && !x86_is_nop(&ins)) return 0;
         pos += ins.len;
-        if (ins.is_ret) continue;
-        int op  = (ins.op_class == 1) ? ins.op : -1;
-        int w64 = (ins.rex & 8U) != 0;
-        int32_t disp = ins.has_disp ? ins.disp : 0;
-
-        if (ins.is_branch && ins.has_imm) {
-            size_t target = pos + (size_t)ins.imm;
-            if ((op == 0xe8 || target >= len) && base_addr + target != finish_addr) return 1;
-            continue;
-        }
-        // String instructions and absolute addresses have no ModRM
-        if (op >= 0xa0 && op <= 0xaf && op != 0xa8 && op != 0xa9) return 1;
-        // A null check of the behavior
-        if (op == 0x85 && ins.mod == 3 && ins.rm == 7) return 1;
-
-        if (op == 0xff && (ins.reg & 7U) >= 2U && (ins.reg & 7U) <= 5U) {
-            if ((ins.reg & 7U) != 2U || ins.mod == 3 || ins.mem_base != 0 ||
-                disp != (int32_t)cbm->vt_idx * 8) return 1;
-        } else if (ins.has_modrm && ins.mod != 3 && op != 0x8d &&
-                   !(ins.op_class == 2 && ins.op == 0x1f) &&
-                   !(ins.mem_base >= 0 && ((frame >> ins.mem_base) & 1U))) {
-            uint32_t off = (uint32_t)disp;
-            int field = w64 && (op == 0x8b || op == 0x03 || op == 0x2b) &&
-                        ins.mem_base >= 0 && ((manager >> ins.mem_base) & 1U) &&
-                        (off == cbm->begin_off || off == cbm->end_off ||
-                         off == cbm->tick_off || off == cbm->mt_out_off);
-            int behavior = w64 && op == 0x8b && ins.reg == 7 && ins.sib_scale == 8 && disp == 0;
-            int vtable   = w64 && op == 0x8b && ins.reg == 0 && ins.mem_base == 7 && disp == 0;
-            int claim    = w64 && ins.op_class == 2 && ins.op == 0xc1 && ins.has_lock &&
-                           off == cbm->atomic_off;
-            if (!field && !behavior && !vtable && !claim) return 1;
-        }
-
-        if (op == 0x89 && ins.mod == 3 && w64) {
-            if (ins.reg == 4 && ins.rm == 5) frame |= 1U << 5;
-            if (ins.reg == 7 && ((manager >> 7) & 1U)) {
-                manager |= 1U << ins.rm;
-                continue;
-            }
-        }
-        // Code after an epilogue still has the registers from before it
-        int dst = x86_written_gpr(&ins);
-        if (dst >= 0 && !(op >= 0x58 && op <= 0x5f)) manager &= ~(1U << dst);
     }
-    return 0;
+    return 1;
 }
 
+// Finds the fields that the replacement needs. fa_cbm_same_work refuses a wrong guess,
+// so a register that gets another value later does not matter here.
 static int fa_decode_cbm_code(const uint8_t *code, size_t len, uintptr_t base_addr,
                               uintptr_t finish_addr, FaCbmInfo *out) {
-    if (!code || len < 64U || len > 4096U || !out) return 0;
-    size_t scan = (len < 512U) ? len : 512U;
+    if (!code || len < 64U || len > 4096U || !finish_addr || !out) return 0;
 
-    uint32_t cbm_mask = (1U << 7); // %rdi
+    uint32_t cbm_mask = (1U << RDI);
     int32_t  reg_off[16];
     for (int i = 0; i < 16; i++) reg_off[i] = -1;
 
     int mt_reg = -1;
     int last_rsi_src = -1;
-    int last_rdx_src = -1;
-    int saw_finish = 0;
-    int got_begin = 0, got_tick = 0, got_mt = 0, got_stride = 0, got_atomic = 0, got_vt = 0;
+    int got_begin = 0, got_mt = 0, got_stride = 0, got_atomic = 0, got_vt = 0;
 
-    size_t pos = 0;
-    while (pos < scan) {
+    for (size_t pos = 0; pos < len;) {
         X86Insn ins;
-        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
-            pos++;
-            continue;
-        }
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        int w64_op = (ins.op_class == 1 && (ins.rex & 8U)) ? ins.op : -1;
         int32_t disp = ins.has_disp ? ins.disp : 0;
-        int matched_load = 0;
-        int matched_alias = 0;
-        int matched_stride = 0;
+        int field = ins.mod != 3 && !ins.is_rip_rel && ins.mem_base >= 0 &&
+                    ((cbm_mask >> ins.mem_base) & 1U) && disp >= 0 && disp < 512 && (disp & 7) == 0;
         // Alias %rdi -> %rX in first 48B
-        if (pos < 48U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
-            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+        if (pos < 48U && w64_op == 0x89 && ins.mod == 3 && ins.reg == RDI) {
             cbm_mask |= (1U << ins.rm);
-            matched_alias = 1;
         }
         // Track mov disp(cbm_reg), %rX (including offset 0)
-        if (ins.op_class == 1 && ins.op == 0x8b && ins.mod != 3 && (ins.rex & 8U) &&
-            !ins.is_rip_rel && ins.mem_base >= 0 && ((cbm_mask >> ins.mem_base) & 1U) &&
-            disp >= 0 && disp < 512) {
+        if (w64_op == 0x8b && field) {
             reg_off[ins.reg] = disp;
-            matched_load = 1;
         }
         // imul $imm8/$imm32, %rax, %rX
-        if (!got_stride && ins.op_class == 1 && (ins.op == 0x6b || ins.op == 0x69) && ins.mod == 3 &&
-            (ins.rex & 8U) && ins.rm == 0 && ins.has_imm &&
+        if (!got_stride && (w64_op == 0x6b || w64_op == 0x69) && ins.mod == 3 && ins.rm == RAX &&
             ins.imm >= 16 && ins.imm <= 256 && (ins.imm & 7) == 0) {
             out->mt_stride = (uint32_t)ins.imm;
             mt_reg = ins.reg;
             got_stride = 1;
-            matched_stride = 1;
         }
         // add disp(cbm_reg), %mt_reg
-        if (got_stride && !got_mt && ins.op_class == 1 && ins.op == 0x03 && ins.mod != 3 &&
-            (ins.rex & 8U) && ins.reg == mt_reg && !ins.is_rip_rel &&
-            ins.mem_base >= 0 && ((cbm_mask >> ins.mem_base) & 1U) &&
-            disp >= 0 && disp < 512) {
+        if (got_stride && !got_mt && w64_op == 0x03 && ins.reg == mt_reg && field) {
             out->mt_out_off = (uint32_t)disp;
             got_mt = 1;
         }
         // lock xadd %rX, disp(cbm_reg)
-        if (!got_atomic && ins.has_lock && ins.op_class == 2 && ins.op == 0xc1 &&
-            !ins.is_rip_rel && ins.mem_base >= 0 && ((cbm_mask >> ins.mem_base) & 1U) &&
-            disp >= 0 && disp < 512) {
+        if (!got_atomic && ins.has_lock && ins.op_class == 2 && ins.op == 0xc1 && field) {
             out->atomic_off = (uint32_t)disp;
             got_atomic = 1;
         }
         // sub disp(cbm_reg), %rax OR sub %rSrc, %rax
-        if (!got_begin && ins.op_class == 1 && (ins.rex & 8U) && reg_off[0] >= 0) {
+        if (!got_begin && reg_off[RAX] >= 0) {
             int32_t b_off = -1;
-            if (ins.op == 0x2b && ins.mod != 3 && ins.reg == 0 && !ins.is_rip_rel &&
-                ins.mem_base >= 0 && ((cbm_mask >> ins.mem_base) & 1U)) {
+            if (w64_op == 0x2b && ins.reg == RAX && field) {
                 b_off = disp;
-            } else if (ins.op == 0x29 && ins.mod == 3 && ins.rm == 0 && reg_off[ins.reg] >= 0) {
+            } else if (w64_op == 0x29 && ins.mod == 3 && ins.rm == RAX) {
                 b_off = reg_off[ins.reg];
             }
-            if (b_off >= 0 && reg_off[0] == b_off + 8) {
+            if (b_off >= 0 && reg_off[RAX] == b_off + 8) {
                 out->begin_off = (uint32_t)b_off;
-                out->end_off   = (uint32_t)reg_off[0];
+                out->end_off   = (uint32_t)reg_off[RAX];
                 got_begin = 1;
             }
         }
-        // Track mov %rSrc, %rsi / %rdx for virtual call arguments
-        if (ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 && (ins.rex & 8U)) {
-            if (ins.rm == 6) last_rsi_src = ins.reg;
-            else if (ins.rm == 2) last_rdx_src = ins.reg;
-        }
+        // Track mov %rSrc, %rsi for the tick of the virtual call
+        if (w64_op == 0x89 && ins.mod == 3 && ins.rm == RSI) last_rsi_src = ins.reg;
         // call *disp(%rax) (including offset 0)
-        if (!got_vt && ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 2U &&
-            ins.mod != 3 && !ins.is_rip_rel && ins.mem_base == 0 &&
-            disp >= 0 && disp <= 64 && (disp & 7) == 0) {
-            if (last_rsi_src >= 0 && reg_off[last_rsi_src] >= 0 && last_rdx_src == mt_reg) {
-                out->vt_idx   = (uint32_t)(disp >> 3);
-                out->tick_off = (uint32_t)reg_off[last_rsi_src];
-                got_vt = 1;
-                got_tick = 1;
-            }
-        }
-        // Check call/jmp rel32 to MultithreadingOutput::finish
-        if (finish_addr != 0 && ins.op_class == 1 && (ins.op == 0xe8 || ins.op == 0xe9) && ins.has_imm) {
-            uintptr_t tgt = base_addr + pos + ins.len + (uintptr_t)ins.imm;
-            if (tgt == finish_addr) saw_finish = 1;
-        }
-        // Invalidate tracked registers on unrelated overwrites
-        int dst = x86_written_gpr(&ins);
-        if (dst >= 0 && dst < 16) {
-            if (!matched_load) reg_off[dst] = -1;
-            if (!matched_alias) cbm_mask &= ~(1U << dst);
-            if (!matched_stride && dst == mt_reg && !got_mt) { /* allow add to mt_reg */ }
+        if (!got_vt && ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 2U && ins.mod != 3 &&
+            ins.mem_base == RAX && disp >= 0 && disp <= 64 && (disp & 7) == 0 &&
+            last_rsi_src >= 0 && reg_off[last_rsi_src] >= 0) {
+            out->vt_idx   = (uint32_t)(disp >> 3);
+            out->tick_off = (uint32_t)reg_off[last_rsi_src];
+            got_vt = 1;
         }
         pos += ins.len;
     }
 
-    if (got_begin && got_tick && got_mt && got_stride && got_atomic && got_vt &&
-        (finish_addr == 0 || saw_finish) &&
-        !fa_cbm_has_other_work(code, len, base_addr, finish_addr, out)) {
-        out->finish_addr = finish_addr;
-        out->valid = 1;
-        return 1;
-    }
-    return 0;
+    if (!got_begin || !got_mt || !got_stride || !got_atomic || !got_vt) return 0;
+    out->finish_addr = finish_addr;
+    out->valid = fa_cbm_same_work(code, len, base_addr, out);
+    return out->valid;
 }
 
 // After evaluating the circuit condition, computeOnOffState restores this

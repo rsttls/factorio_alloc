@@ -328,11 +328,7 @@ size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len) {
     return (size_t)ins.len;
 }
 
-int fa_test_decode_cbm(const uint8_t *code, size_t len, uint32_t *out_fields7) {
-    return fa_test_decode_cbm_fin(code, len, 0, out_fields7);
-}
-
-int fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7) {
+int fa_test_decode_cbm(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7) {
     FaCbmInfo info;
     memset(&info, 0, sizeof(info));
     if (!fa_decode_cbm_code(code, len, (uintptr_t)code, finish_addr, &info)) return 0;

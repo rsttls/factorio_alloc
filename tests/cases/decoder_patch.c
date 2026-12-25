@@ -1,5 +1,6 @@
 // Tests for the x86 decoder, CB layout discovery, and detour patching guards.
 #include "common.h"
+#include "update_loop.h"
 
 static void check_truncated_fail(const uint8_t *buf, size_t full_len, const char *label, FaTestInsn *out) {
     FaTestInsn tmp;
@@ -325,77 +326,7 @@ static void test_prologue_and_patching(void) {
     munmap(code_pg, 4096);
 }
 
-static void test_factorio_decoders(void) {
-    uint8_t garbage[96];
-    memset(garbage, 0x90, sizeof(garbage));
-
-    // fa_decode_cbm_code offset 0 begin + 0x69 imul imm32 + finish_addr check
-    uint8_t cbm_code[128];
-    memset(cbm_code, 0x90, sizeof(cbm_code));
-    const uint8_t cbm_body[] = {
-        0x48, 0x89, 0xfb,                         // mov %rdi, %rbx
-        0x48, 0x69, 0xe8, 0x80, 0x00, 0x00, 0x00, // imul $128, %rax, %rbp
-        0x48, 0x03, 0x6b, 0x48,                   // add 0x48(%rbx), %rbp
-        0xf0, 0x48, 0x0f, 0xc1, 0x43, 0x58,       // lock xadd %rax, 0x58(%rbx)
-        0x48, 0x8b, 0x43, 0x08,                   // mov 0x08(%rbx), %rax
-        0x48, 0x2b, 0x03,                         // sub 0x00(%rbx), %rax
-        0x4c, 0x8b, 0x63, 0x38,                   // mov 0x38(%rbx), %r12
-        0x4c, 0x89, 0xe6,                         // mov %r12, %rsi
-        0x48, 0x89, 0xea,                         // mov %rbp, %rdx
-        0xff, 0x10,                               // call *0x00(%rax)
-        0xe8, 0x00, 0x00, 0x00, 0x00              // call rel32 (target = next ip)
-    };
-    memcpy(cbm_code, cbm_body, sizeof(cbm_body));
-    uintptr_t fin_ok = (uintptr_t)cbm_code + sizeof(cbm_body);
-    uint32_t cf[7] = {0};
-    CHECK(fa_test_decode_cbm_fin(cbm_code, sizeof(cbm_code), fin_ok, cf) == 1 &&
-          cf[0] == 0x00 && cf[1] == 0x08 && cf[2] == 0x38 && cf[3] == 0x48 &&
-          cf[4] == 128 && cf[5] == 0x58 && cf[6] == 0, "cbm offset 0 and imul32 decoded");
-    CHECK(fa_test_decode_cbm_fin(cbm_code, sizeof(cbm_code), fin_ok + 16, cf) == 0,
-          "cbm wrong finish_addr rejected");
-    CHECK(fa_test_decode_cbm_fin(garbage, sizeof(garbage), 0, cf) == 0, "cbm garbage rejected");
-    CHECK(fa_test_decode_cbm_fin(cbm_code, 32, 0, cf) == 0, "cbm short rejected");
-
-    // Verify cmp $0, %r12 (49 83 fc 00) does not wipe tracked r12
-    uint8_t cbm_cmp[128];
-    memset(cbm_cmp, 0x90, sizeof(cbm_cmp));
-    const uint8_t cbm_cmp_body[] = {
-        0x48, 0x89, 0xfb,
-        0x48, 0x6b, 0xe8, 0x60,
-        0x48, 0x03, 0x6b, 0x48,
-        0xf0, 0x48, 0x0f, 0xc1, 0x43, 0x58,
-        0x48, 0x8b, 0x43, 0x08,
-        0x48, 0x2b, 0x03,
-        0x4c, 0x8b, 0x63, 0x38,
-        0x49, 0x83, 0xfc, 0x00,                   // cmp $0, %r12
-        0x4c, 0x89, 0xe6,
-        0x48, 0x89, 0xea,
-        0xff, 0x50, 0x10
-    };
-    memcpy(cbm_cmp, cbm_cmp_body, sizeof(cbm_cmp_body));
-    CHECK(fa_test_decode_cbm_fin(cbm_cmp, sizeof(cbm_cmp), 0, cf) == 1 &&
-          cf[2] == 0x38 && cf[6] == 2, "cbm decoder preserves r12 across cmp imm8");
-
-    // Verify overwriting rdi clears rdi from cbm_mask so later rdi loads are ignored
-    uint8_t cbm_rdi[128];
-    memset(cbm_rdi, 0x90, sizeof(cbm_rdi));
-    const uint8_t cbm_rdi_body[] = {
-        0x48, 0x89, 0xfb,
-        0x48, 0x6b, 0xe8, 0x60,
-        0x48, 0x03, 0x6b, 0x48,
-        0xf0, 0x48, 0x0f, 0xc1, 0x43, 0x58,
-        0x48, 0x8b, 0x43, 0x08,
-        0x48, 0x2b, 0x03,
-        0x48, 0x89, 0xc7,                         // mov %rax, %rdi (clobbers rdi)
-        0x4c, 0x8b, 0x67, 0x38,                   // mov 0x38(%rdi), %r12 (bogus)
-        0x4c, 0x89, 0xe6,
-        0x48, 0x89, 0xea,
-        0xff, 0x50, 0x10
-    };
-    memcpy(cbm_rdi, cbm_rdi_body, sizeof(cbm_rdi_body));
-    CHECK(fa_test_decode_cbm_fin(cbm_rdi, sizeof(cbm_rdi), 0, cf) == 0,
-          "cbm decoder ignores loads from clobbered rdi");
-
+static void test_goocb_decoder(void) {
     // fa_decode_goocb_code bounds and errors
     uint8_t goocb[96];
     memset(goocb, 0x90, sizeof(goocb));
@@ -428,100 +359,171 @@ static void test_factorio_decoders(void) {
     goocb[48 + 12] = 0x86;
     CHECK(fa_test_decode_goocb(goocb, sizeof(goocb), -512, rg) && !rg[2],
           "mismatched store bases rejected");
-
 }
 
-// An update function shaped like 2.1 with room for one more instruction. The
-// address right behind it stands for finish.
-extern const uint8_t cbm_shape[], cbm_shape_slot[], cbm_shape_end[];
+// Working update functions with one more piece of code each. They call the address
+// update_finish as finish and none of them runs.
+typedef struct {
+    uint32_t start, len, ok;
+    char     name[52];
+} UpdateCase;
+extern const uint8_t update_code[], update_finish[];
+extern const UpdateCase update_cases[], update_cases_end[];
+
+#define LONG_LOOP(name, ok, place, text) "long_loop \"" name "\", " #ok ", " #place "=\"" text "\"\n"
+#define SHORT_LOOP(name, ok, layout, text) "short_loop \"" name "\", " #ok ", " layout ", \"" text "\"\n"
+#define LAYOUT_20 "0x08, 0x10, 0x38, 0x48, 56, 0x40, 16"
+#define LAYOUT_0  "0x00, 0x08, 0x38, 0x48, 128, 0x58, 0"
 __asm__(
-    ".pushsection .rodata\n"
-    "cbm_shape:\n"
-    "push %rbp\n mov %rsp, %rbp\n push %r15\n push %r14\n push %r13\n push %r12\n push %rbx\n"
-    "sub $24, %rsp\n"
+    ".pushsection .rodata.update_cases,\"a\"\n"
+    ".balign 64\n"
+    "update_cases:\n"
+    ".popsection\n"
+    ".macro update_case name, ok\n"
+    ".pushsection .rodata.update_cases,\"a\"\n"
+    ".long 881f - update_code, 882f - 881f, \\ok\n"
+    ".asciz \"\\name\"\n"
+    ".balign 64\n"
+    ".popsection\n"
+    "881:\n"
+    ".endm\n"
+    ".macro long_loop name, ok, entry, args, after, last\n"
+    "update_case \"\\name\", \\ok\n"
+    UPDATE_LOOP("update_finish", "\\entry", "\\args", "\\after", "\\last")
+    "882:\n"
+    ".endm\n"
+    // Another way to compile the same source, reads the list again like 2.0
+    ".macro short_loop name, ok, begin, end, tick, out, stride, next, method, exit\n"
+    "update_case \"\\name\", \\ok\n"
+    "push %rbp\n push %r15\n push %r14\n push %r13\n push %r12\n push %rbx\n push %rax\n"
+    "mov %rdi, %rbx\n"
     "mov %esi, %eax\n"
-    "imul $56, %rax, %rbx\n"
-    "add 0x30(%rdi), %rbx\n"
-    "mov 0x28(%rdi), %r14\n"
-    "mov 0x10(%rdi), %r13\n"
-    "mov 0x18(%rdi), %rax\n"
-    "mov $8, %ecx\n"
-    "mov %rdi, -64(%rbp)\n"
-    "lock xadd %rcx, 0x80(%rdi)\n"
-    "sub %r13, %rax\n"
-    "1: mov %rcx, %r15\n"
-    "2: mov (%r13,%r15,8), %rdi\n"
-    "cbm_shape_slot:\n"
-    ".byte 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0\n"
+    "imul $\\stride, %rax, %r14\n"
+    "add \\out(%rdi), %r14\n"
+    "mov \\tick(%rdi), %r15\n"
+    "1: mov $8, %r12d\n"
+    "lock xadd %r12, \\next(%rbx)\n"
+    "lea 8(%r12), %rax\n"
+    "mov \\end(%rbx), %r13\n"
+    "sub \\begin(%rbx), %r13\n"
+    "sar $3, %r13\n"
+    "cmp %rax, %r13\n"
+    "cmovae %rax, %r13\n"
+    "mov %r12, %rbp\n"
+    "cmp %r13, %r12\n"
+    "jae 3f\n"
+    "2: mov \\begin(%rbx), %rax\n"
+    "mov (%rax,%rbp,8), %rdi\n"
     "mov (%rdi), %rax\n"
-    "mov %r14, %rsi\n"
-    "mov %rbx, %rdx\n"
-    "call *8(%rax)\n"
-    "inc %r15\n"
-    "cmp %r15, %r12\n"
+    "mov %r15, %rsi\n"
+    "mov %r14, %rdx\n"
+    "call *\\method(%rax)\n"
+    "inc %rbp\n"
+    "cmp %rbp, %r13\n"
     "jne 2b\n"
-    "mov %rbx, %rdi\n"
-    "jb 3f\n"
-    "add $24, %rsp\n"
+    "3: mov %r14, %rdi\n"
+    "mov %r12, %rsi\n"
+    "call update_finish\n"
+    "mov \\end(%rbx), %rax\n"
+    "sub \\begin(%rbx), %rax\n"
+    "sar $3, %rax\n"
+    "cmp %rax, %r13\n"
+    "jb 1b\n"
+    "\\exit\n"
+    "add $8, %rsp\n"
     "pop %rbx\n pop %r12\n pop %r13\n pop %r14\n pop %r15\n pop %rbp\n"
-    "jmp cbm_shape_end\n"
-    "3: call cbm_shape_end\n"
-    "mov $8, %ecx\n"
-    "mov -64(%rbp), %rax\n"
-    "lock xadd %rcx, 0x80(%rax)\n"
-    "jmp 1b\n"
-    "cbm_shape_end:\n"
+    "ret\n"
+    "882:\n"
+    ".endm\n"
+    ".pushsection .rodata\n"
+    "update_code:\n"
+    LONG_LOOP("nothing",                  1, entry, "")
+    SHORT_LOOP("nothing and a layout like 2.0", 1, LAYOUT_20, "")
+    SHORT_LOOP("nothing and an offset 0",  1, LAYOUT_0, "")
+    // Harmless code
+    LONG_LOOP("spill to the stack",       1, entry, "mov %r14, -48(%rbp)")
+    LONG_LOOP("address computation",      1, entry, "lea 0x58(%rdi), %rdx")
+    LONG_LOOP("long nop",                 1, args,  "nopw 0(%rax,%rax)")
+    LONG_LOOP("jump inside",              1, after, "test %r15, %r15; je 9f; 9:")
+    // Other work
+    LONG_LOOP("direct call",              0, args,  "call .+5")
+    LONG_LOOP("second finish",            0, last,  "call update_finish")
+    LONG_LOOP("call of another slot",     0, after, "call *16(%rax)")
+    LONG_LOOP("call of a register",       0, after, "call *%r14")
+    LONG_LOOP("call through the GOT",     0, after, "call *0(%rip)")
+    LONG_LOOP("system call",              0, after, "syscall")
+    LONG_LOOP("jump out",                 0, args,  "jmp .+0x1000")
+    LONG_LOOP("conditional jump out",     0, args,  "test %r15, %r15; je .+0x1000")
+    LONG_LOOP("indirect jump",            0, args,  "jmp *%rax")
+    LONG_LOOP("flag check",               0, args,  "cmpb $0, 0x58(%rdi)")
+    LONG_LOOP("read of a behavior",       0, args,  "mov 0x28(%rdi), %r11")
+    LONG_LOOP("read of a global",         0, args,  "mov 0(%rip), %r11")
+    LONG_LOOP("read of a thread variable", 0, args, "mov %fs:-64(%rbp), %r11")
+    LONG_LOOP("write to a behavior",      0, args,  "movb $1, 0x58(%rdi)")
+    LONG_LOOP("counter",                  0, args,  "incl 0x58(%rdi)")
+    LONG_LOOP("vector store",             0, args,  "movups %xmm0, 0x10(%rdi)")
+    LONG_LOOP("string store",             0, after, "stosq")
+    LONG_LOOP("unknown instruction",      0, after, ".byte 6")
+    // Other arguments
+    LONG_LOOP("a fourth argument",        0, args,  "mov %r15, %rcx")
+    LONG_LOOP("an argument on the stack", 0, args,  "mov %r15, (%rsp)")
+    LONG_LOOP("a floating point argument", 0, args, "cvtsi2sd %r15, %xmm0")
+    LONG_LOOP("the next tick",            0, args,  "inc %rsi")
+    LONG_LOOP("a tick of 32 bits",        0, args,  "mov %esi, %esi")
+    LONG_LOOP("a tick that changes",      0, after, "inc %r14")
+    LONG_LOOP("another output",           0, args,  "add $56, %rdx")
+    LONG_LOOP("a finish of another batch", 0, last, "sub $8, %rsi")
+    LONG_LOOP("a finish without output",  0, last,  "mov %rsi, %rdi")
+    SHORT_LOOP("a result",                0, LAYOUT_20, "mov %r13, %rax")
+    // Other behaviors
+    LONG_LOOP("skipped behaviors",        0, after, "inc %r15")
+    LONG_LOOP("a condition on the index", 0, args,  "cmp $20, %r15; jne 9f; mov %r13, %rdx; 9:")
+    LONG_LOOP("a null check",             0, args,  "test %rdi, %rdi; je 4b")
+    LONG_LOOP("a condition on the tick",  0, entry, "cmp $9, %r14; jb 1f")
+    LONG_LOOP("a condition on the count", 0, entry, "cmp $100, %rax; je 1f")
+    LONG_LOOP("an index of 32 bits",      0, after, "mov %r15d, %r15d")
+    LONG_LOOP("a list pointer that moves", 0, entry, "add $8, %r13")
+    LONG_LOOP("code that nothing reaches", 0, after, "jmp 9f; inc %r15; 9:")
+    // Within reach of the jump instructions above
+    "update_finish:\n"
+    ".popsection\n"
+    ".pushsection .rodata.update_cases,\"a\"\n"
+    "update_cases_end:\n"
     ".popsection\n");
-
-static int decode_shape(const uint8_t *add, size_t add_len, size_t pad, const uint8_t *tail, size_t tail_len) {
-    static uint8_t code[8192];
-    size_t len = (size_t)(cbm_shape_end - cbm_shape);
-    memset(code, 0x90, sizeof(code));
-    memcpy(code, cbm_shape, len);
-    if (add_len) {
-        memset(code + (cbm_shape_slot - cbm_shape), 0x90, 8);
-        memcpy(code + (cbm_shape_slot - cbm_shape), add, add_len);
-    }
-    if (tail_len) memcpy(code + len + pad, tail, tail_len);
-    uint32_t f[7] = {0};
-    int ok = fa_test_decode_cbm_fin(code, len + pad + tail_len, (uintptr_t)code + len, f);
-    CHECK(!ok || (f[0] == 0x10 && f[1] == 0x18 && f[2] == 0x28 && f[3] == 0x30 &&
-                  f[4] == 56 && f[5] == 0x80 && f[6] == 1), "shape layout");
-    return ok;
-}
+#undef LONG_LOOP
+#undef SHORT_LOOP
 
 // The replacement knows nothing about other work, so the original has to stay
-static void test_cbm_other_work(void) {
-    const struct { const char *name; int ok; size_t len; uint8_t code[8]; } cases[] = {
-        { "nothing",                1, 0, { 0 } },
-        { "spill to the stack",     1, 4, { 0x4c, 0x89, 0x65, 0xd0 } },
-        { "address computation",    1, 4, { 0x48, 0x8d, 0x47, 0x58 } },
-        { "jump inside",            1, 2, { 0x74, 0x00 } },
-        { "direct call",            0, 5, { 0xe8, 0, 0, 0, 0 } },
-        { "call of another slot",   0, 3, { 0xff, 0x50, 0x10 } },
-        { "call of a register",     0, 2, { 0xff, 0xd0 } },
-        { "call through the GOT",   0, 6, { 0xff, 0x15, 0, 0, 0, 0 } },
-        { "jump out",               0, 5, { 0xe9, 0, 0x10, 0, 0 } },
-        { "conditional jump out",   0, 6, { 0x0f, 0x84, 0, 0x10, 0, 0 } },
-        { "indirect jump",          0, 2, { 0xff, 0xe0 } },
-        { "flag check",             0, 4, { 0x80, 0x7f, 0x58, 0x00 } },
-        { "null check",             0, 3, { 0x48, 0x85, 0xff } },
-        { "read of a behavior",     0, 4, { 0x48, 0x8b, 0x4f, 0x28 } },
-        { "read of a global",       0, 7, { 0x48, 0x8b, 0x0d, 0, 0, 0, 0 } },
-        { "write to a behavior",    0, 4, { 0xc6, 0x47, 0x58, 0x01 } },
-        { "counter",                0, 3, { 0xff, 0x47, 0x58 } },
-        { "vector store",           0, 4, { 0x0f, 0x11, 0x47, 0x10 } },
-        { "string store",           0, 2, { 0x48, 0xab } },
-        { "unknown instruction",    0, 1, { 0x06 } },
+static void test_cbm_decoder(void) {
+    static const uint32_t layouts[][7] = {
+        { 0x10, 0x18, 0x28, 0x30, 56, 0x80, 1 }, { 0x08, 0x10, 0x38, 0x48, 56, 0x40, 2 }, { 0, 0x08, 0x38, 0x48, 128, 0x58, 0 },
     };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        CHECK(decode_shape(cases[i].code, cases[i].len, 0, NULL, 0) == cases[i].ok,
-              "update function with %s", cases[i].name);
+    const uintptr_t finish = (uintptr_t)update_finish;
+    uint32_t f[7];
+    for (const UpdateCase *c = update_cases; c < update_cases_end; c++) {
+        const size_t i = (size_t)(c - update_cases);
+        int ok = fa_test_decode_cbm(update_code + c->start, c->len, finish, f);
+        CHECK(ok == (int)c->ok, "update function with %s", c->name);
+        CHECK(!ok || memcmp(f, layouts[i < 3 ? i : 0], sizeof(f)) == 0, "layout with %s", c->name);
     }
-    const uint8_t call[] = { 0xe8, 0, 0, 0, 0 };
-    CHECK(decode_shape(NULL, 0, 600, NULL, 0) == 1, "padding is no other work");
-    CHECK(decode_shape(NULL, 0, 600, call, sizeof(call)) == 0, "call far behind the loop");
-    CHECK(decode_shape(NULL, 0, 5000, NULL, 0) == 0, "too long function");
+    CHECK(update_cases_end - update_cases > 40, "%d update functions", (int)(update_cases_end - update_cases));
+
+    const size_t len = update_cases[0].len;
+    CHECK(!fa_test_decode_cbm(update_code, len, finish + 16, f), "call of another function than finish");
+    CHECK(!fa_test_decode_cbm(update_code, len, 0, f), "unknown finish");
+    CHECK(!fa_test_decode_cbm(update_code, len - 2, finish, f), "function without its end");
+    CHECK(!fa_test_decode_cbm(update_code, 32, finish, f), "short function");
+
+    static uint8_t code[8192];
+    const uintptr_t copy_finish = (uintptr_t)code + (size_t)(update_finish - update_code);
+    REQUIRE(update_finish - update_code > 5000 + (ptrdiff_t)len, "finish behind the copy");
+    memset(code, 0x90, sizeof(code));
+    CHECK(!fa_test_decode_cbm(code, 96, copy_finish, f), "garbage");
+    memcpy(code, update_code, len);
+    CHECK(fa_test_decode_cbm(code, len + 600, copy_finish, f), "padding is no other work");
+    CHECK(!fa_test_decode_cbm(code, 5000, copy_finish, f), "too long function");
+    code[len + 600] = 0xc3;
+    CHECK(!fa_test_decode_cbm(code, len + 601, copy_finish, f), "code far behind the loop");
 }
 
 int main(void) {
@@ -533,8 +535,8 @@ int main(void) {
     test_x86_decoder();
     test_assembled_lengths();
     test_prologue_and_patching();
-    test_factorio_decoders();
-    test_cbm_other_work();
+    test_goocb_decoder();
+    test_cbm_decoder();
 
     heap_check("end");
     return test_finish("decoder_patch");
