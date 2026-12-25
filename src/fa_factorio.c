@@ -796,17 +796,251 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
 }
 
 // ============================================================================
-// Startup ControlBehaviorManager Symbol Discovery
+// ElectricSourceGroup Decoder & Near-Text Trampoline Builder
+// ============================================================================
+
+static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
+    if (!addr || func_len < 14U) return NULL;
+    const uint8_t *code = (const uint8_t *)addr;
+    size_t steal = 0;
+    int has_rip = 0;
+    struct { size_t off; uint8_t len; uint64_t target; } rips[8];
+    int nrip = 0;
+
+    while (steal < 14U) {
+        X86Insn ins;
+        if (steal >= func_len || steal >= 48U) return NULL;
+        if (!x86_decode_insn(code + steal, func_len - steal, &ins)) return NULL;
+        if (ins.is_branch || ins.is_ret) return NULL;
+        if (ins.is_rip_rel) {
+            if (!ins.has_disp || ins.has_imm || nrip >= 8) return NULL;
+            has_rip = 1;
+            rips[nrip].off = steal;
+            rips[nrip].len = ins.len;
+            rips[nrip].target = (uint64_t)(addr + steal + ins.len + (intptr_t)ins.disp);
+            nrip++;
+        }
+        steal += ins.len;
+    }
+
+    uint8_t *tr = NULL;
+    if (!has_rip) {
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return NULL;
+        tr = (uint8_t *)m;
+    } else {
+        uintptr_t base = addr & ~0x1FFFFFULL;
+        for (int step = 1; step <= 512 && !tr; step++) {
+            for (int dir = -1; dir <= 1 && !tr; dir += 2) {
+                int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
+                if (cand <= 0x10000LL) continue;
+                void *m = mmap((void *)(uintptr_t)cand, 4096,
+                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED) continue;
+                int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
+                if (diff < 0) diff = -diff;
+                if (diff < 0x70000000LL) {
+                    tr = (uint8_t *)m;
+                } else {
+                    munmap(m, 4096);
+                }
+            }
+        }
+        if (!tr) return NULL;
+    }
+
+    memcpy(tr, code, steal);
+    for (int i = 0; i < nrip; i++) {
+        uintptr_t end_pc = (uintptr_t)tr + rips[i].off + rips[i].len;
+        int64_t rel = (int64_t)rips[i].target - (int64_t)end_pc;
+        if (rel < INT32_MIN || rel > INT32_MAX) {
+            munmap(tr, 4096);
+            return NULL;
+        }
+        int32_t d32 = (int32_t)rel;
+        memcpy(tr + rips[i].off + rips[i].len - 4, &d32, 4);
+    }
+    tr[steal]     = 0xff;
+    tr[steal + 1] = 0x25;
+    tr[steal + 2] = 0;
+    tr[steal + 3] = 0;
+    tr[steal + 4] = 0;
+    tr[steal + 5] = 0;
+    uint64_t ret_addr = (uint64_t)(addr + steal);
+    memcpy(tr + steal + 6, &ret_addr, 8);
+    __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    return tr;
+}
+
+static int fa_decode_esg_getdemand(const uint8_t *code, size_t len, uintptr_t addr, FaEnInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    int have_da = 0, have_dr = 0, have_vb = 0;
+    uint32_t da_off = 0, dr_off = 0, vb_off = 0;
+    size_t norm_pos = 0;
+
+    size_t pos = 0;
+    size_t scan = (len < 64U) ? len : 64U;
+    while (pos < scan && !norm_pos) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (!have_da && ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+            ins.mem_base == 7 && ins.has_disp && ins.has_imm && ins.imm == 0) {
+            have_da = 1;
+            da_off = (uint32_t)ins.disp;
+        } else if (!have_dr && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+                   ins.reg == 1U && ins.mem_base == 7 && ins.has_disp) {
+            have_dr = 1;
+            dr_off = (uint32_t)ins.disp;
+        } else if (!have_vb && ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                   ins.mem_base == 7 && ins.has_disp && ins.has_imm && ins.imm == 1) {
+            have_vb = 1;
+            vb_off = (uint32_t)ins.disp;
+        } else if (have_vb && ((ins.op_class == 2 && ins.op == 0x85) ||
+                               (ins.op_class == 1 && ins.op == 0x75)) && ins.has_imm) {
+            int64_t tgt = (int64_t)pos + ins.len + ins.imm;
+            if (tgt > 0 && (size_t)tgt < len) {
+                norm_pos = (size_t)tgt;
+            }
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!have_da || !have_dr || !have_vb || !norm_pos) return 0;
+
+    int have_lim = 0, n_src = 0, have_buf = 0, have_bsz = 0, have_str = 0;
+    uint32_t lim_off = 0, sb_off = 0, se_off = 0, buf_off = 0, bsz_off = 0, stride = 0;
+    int buf_reg = -1;
+
+    pos = norm_pos;
+    size_t norm_end = norm_pos + 160U;
+    if (norm_end > len) norm_end = len;
+    while (pos < norm_end) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (!have_lim && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+            ins.mem_base == 7 && ins.has_disp) {
+            have_lim = 1;
+            lim_off = (uint32_t)ins.disp;
+        } else if (n_src < 2 && ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                   ins.mem_base == 7 && !ins.has_sib && ins.has_disp) {
+            if (n_src == 0) sb_off = (uint32_t)ins.disp;
+            else se_off = (uint32_t)ins.disp;
+            n_src++;
+        } else if (n_src == 2 && !have_buf && ins.pfx_rep == 0xf2 && ins.op_class == 2 &&
+                   ins.op == 0x10 && ins.mem_base >= 0 && ins.mem_base != 7 && ins.has_disp) {
+            have_buf = 1;
+            buf_off = (uint32_t)ins.disp;
+            buf_reg = ins.mem_base;
+        } else if (have_buf && !have_bsz && ins.pfx_rep == 0xf2 && ins.op_class == 2 &&
+                   ins.op == 0x10 && ins.mem_base == buf_reg && ins.has_disp) {
+            have_bsz = 1;
+            bsz_off = (uint32_t)ins.disp;
+        } else if (have_bsz && !have_str && ins.op_class == 1 && ins.op == 0x83 &&
+                   (ins.reg & 7U) == 0U && (ins.rex & 8U) && (ins.rm & 15U) == (uint8_t)buf_reg &&
+                   ins.has_imm && ins.imm >= 16 && ins.imm <= 128) {
+            have_str = 1;
+            stride = (uint32_t)ins.imm;
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!have_lim || n_src != 2 || !have_buf || !have_bsz || !have_str) return 0;
+    if (se_off != sb_off + 8U || bsz_off != buf_off + 8U || stride != 48U) return 0;
+
+    int have_dt = 0;
+    uint32_t dt_off = 0;
+    pos = len > 48U ? len - 48U : 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) { pos++; continue; }
+        if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x11 &&
+            ins.reg == 0U && ins.mem_base == 7 && ins.has_disp) {
+            have_dt = 1;
+            dt_off = (uint32_t)ins.disp;
+        }
+        pos += ins.len;
+    }
+    if (!have_dt) return 0;
+
+    out->gd_addr           = addr;
+    out->gd_len            = len;
+    out->sources_beg_off   = sb_off;
+    out->sources_end_off   = se_off;
+    out->limit_off         = lim_off;
+    out->drain_off         = dr_off;
+    out->var_buf_off       = vb_off;
+    out->demand_total_off  = dt_off;
+    out->drain_applied_off = da_off;
+    out->src_stride        = stride;
+    out->src_buf_off       = buf_off;
+    out->src_bsz_off       = bsz_off;
+    out->gd_valid          = 1;
+    return 1;
+}
+
+static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t addr,
+                                   uintptr_t flatmap_fn, FaEnInfo *out) {
+    if (!code || len < 64U || !out || !out->gd_valid || !flatmap_fn) return 0;
+    int saw_da = 0, saw_dr = 0, saw_vb = 0, saw_lim = 0, saw_call = 0;
+    uint32_t eid_off = 0;
+    int have_eid = 0;
+    uint32_t last_lea_disp = 0;
+    int have_last_lea = 0;
+
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) { pos++; continue; }
+        if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+            ins.mem_base == 7 && ins.has_disp) {
+            if ((uint32_t)ins.disp == out->drain_applied_off) saw_da = 1;
+            if ((uint32_t)ins.disp == out->var_buf_off) saw_vb = 1;
+        } else if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+                   ins.mem_base == 7 && ins.has_disp) {
+            if ((uint32_t)ins.disp == out->drain_off) saw_dr = 1;
+            if ((uint32_t)ins.disp == out->limit_off) saw_lim = 1;
+        } else if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                   ins.mem_base == 7 && ins.has_disp && ins.disp >= 0 && ins.disp < 0x40) {
+            last_lea_disp = (uint32_t)ins.disp;
+            have_last_lea = 1;
+        } else if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == flatmap_fn && have_last_lea) {
+                saw_call = 1;
+                eid_off = last_lea_disp;
+                have_eid = 1;
+            }
+        }
+        pos += ins.len;
+    }
+    if (!saw_da || !saw_dr || !saw_vb || !saw_lim || !saw_call || !have_eid) return 0;
+
+    out->ud_addr        = addr;
+    out->ud_len         = len;
+    out->flatmap_sub_fn = flatmap_fn;
+    out->entity_id_off  = eid_off;
+    out->ud_valid       = 1;
+    return 1;
+}
+
+// ============================================================================
+// Startup ControlBehaviorManager & ElectricSourceGroup Symbol Discovery
 // ============================================================================
 
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_en, 0, sizeof(fa_en));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
+    const SymEntry *s_gd = NULL;
+    const SymEntry *s_ud = NULL;
+    const SymEntry *s_fm = NULL;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -821,6 +1055,12 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (!s_gd && strcmp(name, "_ZN19ElectricSourceGroup9getDemandEv") == 0) {
+            s_gd = &sym_table[i];
+        } else if (!s_ud && strcmp(name, "_ZN19ElectricSourceGroup9useDemandEdR31ElectricNetworkStatisticsBuffer") == 0) {
+            s_ud = &sym_table[i];
+        } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
+            s_fm = &sym_table[i];
         }
     }
 
@@ -847,22 +1087,50 @@ static void fa_factorio_discover(void) {
         }
     }
 
+    if (s_gd && s_ud && s_fm) {
+        uintptr_t gd_addr = exe_load_bias + (uintptr_t)s_gd->start;
+        size_t gd_len = (size_t)(s_gd->end - s_gd->start);
+        uintptr_t ud_addr = exe_load_bias + (uintptr_t)s_ud->start;
+        size_t ud_len = (size_t)(s_ud->end - s_ud->start);
+        uintptr_t fm_addr = exe_load_bias + (uintptr_t)s_fm->start;
+        if (fa_decode_esg_getdemand((const uint8_t *)gd_addr, gd_len, gd_addr, &fa_en)) {
+            (void)fa_decode_esg_usedemand((const uint8_t *)ud_addr, ud_len, ud_addr, fm_addr, &fa_en);
+        }
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || cfg_cb_opt == 0) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_en_opt == 0)) {
         buf[0] = '\0';
         return;
     }
-    if (!fa_cbm.valid) {
-        snprintf(buf, cap, "[FA DISCOVER] cbm:off\n");
-        return;
+    int n = 0;
+    if (cfg_cb_opt > 0) {
+        if (!fa_cbm.valid) {
+            n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] cbm:off");
+        } else {
+            n += snprintf(buf + n, cap - (size_t)n,
+                          "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)",
+                          fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
+                          fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
+                          fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
+                          fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+        }
     }
-    snprintf(buf, cap,
-             "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
-             fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
-             fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
-             fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
-             fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+    if (cfg_en_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "en:gd=%d,ud=%d(src=0x%x/0x%x,str=%u,buf=0x%x,lim=0x%x,dr=0x%x,vb=0x%x,dt=0x%x,da=0x%x,eid=0x%x)",
+                      fa_en.gd_valid, fa_en.ud_valid,
+                      fa_en.sources_beg_off, fa_en.sources_end_off, fa_en.src_stride,
+                      fa_en.src_buf_off, fa_en.limit_off, fa_en.drain_off,
+                      fa_en.var_buf_off, fa_en.demand_total_off, fa_en.drain_applied_off,
+                      fa_en.entity_id_off);
+    }
+    if ((size_t)n < cap - 1U) {
+        buf[n++] = '\n';
+        buf[n] = '\0';
+    }
 }

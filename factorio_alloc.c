@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,4 +39,5 @@
 #include "src/fa_pool.c"
 #include "src/fa_factorio.c"
 #include "src/fa_cb.c"
+#include "src/fa_en.c"
 #include "src/fa_alloc.c"
