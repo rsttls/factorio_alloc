@@ -220,6 +220,8 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_en_opt       = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
+static int            en_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -366,6 +368,30 @@ typedef struct {
 
 static FaCbmInfo fa_cbm;
 
+// ElectricSourceGroup discovery metadata (used only when FA_EN_OPT > 0).
+typedef struct {
+    uintptr_t gd_addr;
+    size_t    gd_len;
+    uintptr_t ud_addr;
+    size_t    ud_len;
+    uintptr_t flatmap_sub_fn;
+    uint32_t  entity_id_off;
+    uint32_t  sources_beg_off;
+    uint32_t  sources_end_off;
+    uint32_t  limit_off;
+    uint32_t  drain_off;
+    uint32_t  var_buf_off;
+    uint32_t  demand_total_off;
+    uint32_t  drain_applied_off;
+    uint32_t  src_stride;
+    uint32_t  src_buf_off;
+    uint32_t  src_bsz_off;
+    int       gd_valid;
+    int       ud_valid;
+} FaEnInfo;
+
+static FaEnInfo fa_en;
+
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -401,6 +427,13 @@ static inline void fa_write_stderr_sn(const char *buf, size_t cap, int n) {
 static int fa_has_prefetchw(void) {
     unsigned a, b, c, d;
     return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
+}
+
+static int fa_has_avx2(void) {
+    unsigned a, b, c, d;
+    if (__get_cpuid_max(0, NULL) < 7U) return 0;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & bit_AVX2) != 0;
 }
 
 static inline void fa_prefetch_write(const void *p) {
