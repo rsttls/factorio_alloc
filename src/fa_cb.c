@@ -282,13 +282,13 @@ static cb_worker_fn cb_select_update(void) {
 
 static void install_cbm_detour(void) {
     if (!cfg_target_proc || cfg_cb_opt <= 0) return;
-    if (!fa_cbm.valid || !fa_cbm.finish_addr) return;
     cb_worker_fn update = cb_select_update();
-    if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)update)) {
+    if (fa_cbm.valid && install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)update)) {
         cb_write_active = update == fa_cbm_update_full_nta_write;
         cb_detour_active = 1;
-    } else if (cfg_stats) {
-        static const char msg[] = "[FA] warn: cbm_update prologue rejected, detour skipped\n";
+    } else {
+        // Shown without FA_STATS, a game update can switch the option off
+        static const char msg[] = "[FA] warn: FA_CB_OPT has no effect, the update function of this program is not supported\n";
         fa_write_stderr(msg, sizeof(msg) - 1);
     }
 }
