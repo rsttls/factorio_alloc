@@ -51,7 +51,7 @@
 #define KIND_LARGE_TAIL   4
 
 typedef struct {
-    uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
+    uint64_t *bm;             // KIND_SLAB_HEAD: bitmap of the free slots
     uint32_t  head_page;      // head page index for SLAB_TAIL / LARGE_TAIL
     uint32_t  free_count;     // KIND_SLAB_HEAD: free slots; KIND_LARGE_HEAD: span npages
     uint32_t  num_slots;      // KIND_SLAB_HEAD: total slots in slab
@@ -300,18 +300,15 @@ static void unmap_or_drop(void *p, size_t bytes) {
     errno = saved_errno;
 }
 
-static void *meta_alloc(size_t bytes, size_t *actual_bytes) {
+static void *meta_alloc(size_t bytes) {
     if (bytes > (64ULL << 10)) {
         size_t rsz = (bytes + 4095ULL) & ~4095ULL;
         void *p = mmap(NULL, rsz, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) return NULL;
-        if (actual_bytes) *actual_bytes = rsz;
-        return p;
+        return (p == MAP_FAILED) ? NULL : p;
     }
     int bk = meta_bucket(bytes);
     size_t bsz = 64ULL << bk;
-    if (actual_bytes) *actual_bytes = bsz;
 
     futex_lock(&meta_lock);
     void *fl = meta_freelists[bk];

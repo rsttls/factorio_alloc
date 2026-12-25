@@ -329,7 +329,7 @@ static int32_t arena_alloc_pages(Arena *a, uint32_t spages) {
     uint32_t cap = a->avail_heap ? 1U << a->heap_lg : 0U;
     if (a->slabs >= cap) {
         uint32_t lg = cap ? a->heap_lg + 1U : 4U;
-        uint32_t *heap = (uint32_t *)meta_alloc(sizeof(uint32_t) << lg, NULL);
+        uint32_t *heap = (uint32_t *)meta_alloc(sizeof(uint32_t) << lg);
         if (!heap) return -1;
         meta_free(a->avail_heap, (size_t)cap * sizeof(uint32_t));
         a->avail_heap = heap;

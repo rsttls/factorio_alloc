@@ -690,21 +690,11 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
         uint32_t nwords = full_w + (rem_b ? 1U : 0U);
 
         PageMeta *pm = &page_metas[pidx];
-        uint64_t bm_cap = pm->bm ? pm->bm[-1] : 0ULL;
-        if (!pm->bm || bm_cap < nwords) {
-            uint64_t *old_raw = pm->bm ? (pm->bm - 1) : NULL;
-            size_t got_bytes = 0;
-            uint64_t *raw = (uint64_t *)meta_alloc((size_t)(nwords + 1U) * sizeof(uint64_t), &got_bytes);
-            if (__builtin_expect(!raw, 0)) {
-                futex_unlock(&a->lock);
-                pool_free_pages(pidx, spages);
-                return os_fallback_alloc(req_size, align, zero);
-            }
-            raw[0] = (got_bytes / sizeof(uint64_t)) - 1ULL;
-            pm->bm = raw + 1;
-            if (old_raw) {
-                meta_free(old_raw, (size_t)(bm_cap + 1ULL) * sizeof(uint64_t));
-            }
+        pm->bm = (uint64_t *)meta_alloc((size_t)nwords * sizeof(uint64_t));
+        if (__builtin_expect(!pm->bm, 0)) {
+            futex_unlock(&a->lock);
+            pool_free_pages(pidx, spages);
+            return os_fallback_alloc(req_size, align, zero);
         }
         for (uint32_t i = 0; i < full_w; i++) pm->bm[i] = ~0ULL;
         if (rem_b) pm->bm[full_w] = (1ULL << rem_b) - 1ULL;
@@ -904,6 +894,8 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
         arena_heap_remove(a, head);
         a->live_pages -= spages;
         if (--a->slabs == 0) a->slabs_minted = 0;
+        meta_free(pm->bm, (size_t)((pm->num_slots + 63U) >> 6) * sizeof(uint64_t));
+        pm->bm = NULL;
         for (uint32_t k = 0; k < spages; k++) {
             __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
         }

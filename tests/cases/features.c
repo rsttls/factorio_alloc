@@ -60,6 +60,24 @@ static void test_many_slabs(void) {
     CHECK(left <= 1, "%lu pages of empty slabs did not go back to the pool", left);
 }
 
+// Every round the first free page is the next one, so new slabs start on pages that never
+// held one. The metadata may only grow with the number of slabs that exist together.
+static void test_moving_slabs(void) {
+    enum { ROUNDS = 2000, COUNT = 5000 };
+    static void *span[ROUNDS], *p[COUNT];
+    unsigned long meta = 0;
+    for (int r = 0; r < ROUNDS; r++) {
+        span[r] = malloc(65000);
+        REQUIRE(span[r], "malloc %d", r);
+        for (int i = 0; i < COUNT; i++) p[i] = malloc(16);
+        for (int i = 0; i < COUNT; i++) free(p[i]);
+        if (r == 100) meta = (unsigned long)test_info().meta_bump;
+    }
+    meta = (unsigned long)test_info().meta_bump - meta;
+    CHECK(meta < 65536, "the metadata grew by %lu KiB", meta >> 10);
+    for (int r = 0; r < ROUNDS; r++) free(span[r]);
+}
+
 // Requests with a small alignment use the normal slabs
 static void test_small_alignments(void) {
     for (size_t align = 32; align <= 64; align *= 2) {
@@ -115,6 +133,7 @@ int main(void) {
     test_slab_growth(500, 1);
     test_slab_growth(2000, 4);
     test_many_slabs();
+    test_moving_slabs();
     test_small_alignments();
     heap_check("end");
     return test_finish("features");

@@ -39,8 +39,8 @@ static void test_free(void) {
     heap_check("all blocks freed");
 }
 
-// Another arena gets the pages of the first test. They have a bitmap already, only the
-// list of the arena has to grow.
+// The first test left enough bitmaps for the slabs of another arena, only the list of
+// the arena has to grow.
 static int test_malloc(void) {
     static void *p[4 * SLABS];
     int n = 0, before;
@@ -57,11 +57,40 @@ static int test_malloc(void) {
     return before;
 }
 
+// One call site, so that all blocks of a size share an arena
+static __attribute__((noinline)) void *small(size_t size) {
+    void *volatile p = malloc(size);
+    return p;
+}
+
+// Small blocks need a new list or a new bitmap at different times
+static void test_small(size_t size) {
+    enum { COUNT = 200000 };
+    static void *p[COUNT];
+    int n = 0;
+    unsigned long live = (unsigned long)test_info().pool_live_pages;
+    REQUIRE((p[n++] = small(size)), "malloc");
+    refuse = 1;
+    while (n < COUNT && (p[n] = small(size))) n++;
+    unsigned long used = (unsigned long)test_info().pool_live_pages;
+    for (int i = 0; i < 100; i++) CHECK(!small(size), "malloc works again without memory");
+    CHECK(test_info().pool_live_pages == used, "failed malloc of %zu bytes lost pages", size);
+    heap_check("small blocks without new mappings");
+    for (int i = 0; i < n; i++) free(p[i]);
+    refuse = SIZE_MAX;
+    heap_check("small blocks freed");
+    // The common arena and the one of the call site keep an empty slab each
+    CHECK(test_info().pool_live_pages <= live + 64, "pages of small blocks are lost");
+    printf("map_failure: %d blocks of %zu bytes\n", n, size);
+}
+
 // The table of the blocks outside of the pool cannot grow for a while
 static void test_table(void) {
     enum { COUNT = 20000, ALIGN = 128 << 10 };
     static void *p[COUNT];
     int n = 0;
+    refuse = 256 << 10;
+    CHECK(!aligned_alloc(ALIGN, 1) && errno == ENOMEM, "a block without a table");
     refuse = 1 << 20;
     errno = 0;
     while (n < COUNT && (p[n] = aligned_alloc(ALIGN, 1))) n++;
@@ -88,6 +117,9 @@ int main(void) {
     test_table();
     long left = (long)(test_info().pool_live_pages - before.pool_live_pages);
     CHECK(left <= 0, "%ld pages of empty slabs did not go back to the pool", left);
+    test_small(16);
+    test_small(6000);
+    test_small(7000);
     printf("map_failure: %d blocks before the kernel refused\n", blocks);
     return test_finish("map_failure");
 }

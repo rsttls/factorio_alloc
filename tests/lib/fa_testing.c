@@ -66,11 +66,6 @@ static void test_check_slab(uint32_t p, uint32_t spages) {
         return;
     }
     uint32_t nw = (pm->num_slots + 63U) >> 6;
-    if (pm->bm[-1] < nw) {
-        test_report("[fa-check] slab %u: bitmap capacity %lu below %u words\n",
-                    p, (unsigned long)pm->bm[-1], nw);
-        return;
-    }
     uint32_t free_bits = 0;
     for (uint32_t w = 0; w < nw; w++) {
         uint64_t word = pm->bm[w];
@@ -188,6 +183,7 @@ static int test_check_heap(int allow_fork_leaks) {
     for (uint32_t p = 0; p < pool_total_pages;) {
         PageMeta *pm = &page_metas[p];
         uint8_t kind = pm->kind;
+        if (pm->bm && kind != KIND_SLAB_HEAD) test_report("[fa-check] page %u: keeps the bitmap of an old slab\n", p);
         if (test_page_quarantined(p)) {
             if (kind != KIND_FREE || test_page_bm_free(p)) {
                 test_report("[fa-check] page %u: quarantined but kind %u bitmap free %d\n",
