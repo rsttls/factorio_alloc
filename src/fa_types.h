@@ -70,7 +70,7 @@ typedef struct __attribute__((aligned(64))) {
     uint64_t  magic_mul;
     uint32_t *avail_heap;     // binary min-heap of PageMeta indices ordered by physical page
     uint32_t  avail_len;
-    uint32_t  avail_cap;
+    uint32_t  slabs;          // live slabs, avail_heap has room for all of them
     uint32_t  live_pages;
     uint32_t  peak_pages;
     uint32_t  cur_pidx;       // slab of the previous allocation
@@ -82,6 +82,7 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t   min_slab_pages;
     uint8_t   is_nursery;
     uint8_t   no_color;
+    uint8_t   heap_lg;        // log2 of the entries that fit into avail_heap
 } Arena;
 _Static_assert(sizeof(Arena) == 64, "Arena must remain 64 bytes");
 

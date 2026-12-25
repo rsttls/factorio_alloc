@@ -30,7 +30,7 @@ static int test_page_quarantined(uint32_t p) {
     return __atomic_load_n(&slice_state[p >> 14], __ATOMIC_ACQUIRE) == 3;
 }
 
-static uint32_t test_arena_pages[MAX_ARENAS];
+static uint32_t test_arena_pages[MAX_ARENAS], test_arena_slabs[MAX_ARENAS];
 
 static void test_check_tails(uint32_t head, uint32_t npages, uint8_t tail_kind) {
     for (uint32_t k = 1; k < npages; k++) {
@@ -54,6 +54,7 @@ static void test_check_slab(uint32_t p, uint32_t spages) {
     }
     Arena *a = &arenas[aid];
     test_arena_pages[aid] += spages;
+    test_arena_slabs[aid]++;
     size_t data_bytes = (size_t)pm->num_slots * a->slot_size + pm->base_bias;
     if (pm->num_slots == 0 || data_bytes > ((size_t)spages << PAGE_SHIFT)) {
         test_report("[fa-check] slab %u: %u slots of %u B with bias %u overflow %u pages\n",
@@ -109,6 +110,10 @@ static void test_check_arenas(void) {
         if (a->live_pages != test_arena_pages[aid]) {
             test_report("[fa-check] arena %u: live_pages %u but slabs cover %u pages\n",
                         aid, a->live_pages, test_arena_pages[aid]);
+        }
+        if (a->slabs != test_arena_slabs[aid] || a->slabs > 1U << a->heap_lg) {
+            test_report("[fa-check] arena %u: %u slabs, counted %u, room for 2^%u in the heap\n",
+                        aid, a->slabs, test_arena_slabs[aid], a->heap_lg);
         }
         if (a->cur_pidx != 0xFFFFFFFFU) {
             PageMeta *cm = a->cur_pidx < pool_total_pages ? &page_metas[a->cur_pidx] : NULL;
@@ -175,6 +180,7 @@ static int test_check_heap(int allow_fork_leaks) {
     atfork_prepare();
     test_errors = 0;
     memset(test_arena_pages, 0, sizeof(test_arena_pages));
+    memset(test_arena_slabs, 0, sizeof(test_arena_slabs));
 
     uint32_t live = 0;
     uint32_t leaked = 0;

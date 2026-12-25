@@ -322,25 +322,23 @@ static int pool_trim(void) {
 // ============================================================================
 // Exact Per-Arena Binary Min-Heap of Partially-Free Slabs
 // ============================================================================
-static inline void arena_heap_push(Arena *a, uint32_t pidx) {
-    if (a->avail_len >= a->avail_cap) {
-        uint32_t old_cap = a->avail_cap;
-        uint32_t *old_heap = a->avail_heap;
-        uint32_t ncap = (old_cap == 0) ? 16U : (old_cap << 1);
-        size_t got_bytes = 0;
-        int saved_errno = errno;
-        uint32_t *nh = (uint32_t *)meta_alloc((size_t)ncap * sizeof(uint32_t), &got_bytes);
-        errno = saved_errno;
-        if (!nh) return;
-        if (a->avail_len > 0) {
-            memcpy(nh, old_heap, (size_t)a->avail_len * sizeof(uint32_t));
-        }
-        a->avail_heap = nh;
-        a->avail_cap = (uint32_t)(got_bytes / sizeof(uint32_t));
-        if (old_heap) {
-            meta_free(old_heap, (size_t)old_cap * sizeof(uint32_t));
-        }
+
+// Pages for one more slab. The heap first gets room for every slab of the arena,
+// so that a free never needs memory. It is empty here, no other slab has room.
+static int32_t arena_alloc_pages(Arena *a, uint32_t spages) {
+    uint32_t cap = a->avail_heap ? 1U << a->heap_lg : 0U;
+    if (a->slabs >= cap) {
+        uint32_t lg = cap ? a->heap_lg + 1U : 4U;
+        uint32_t *heap = (uint32_t *)meta_alloc(sizeof(uint32_t) << lg, NULL);
+        if (!heap) return -1;
+        meta_free(a->avail_heap, (size_t)cap * sizeof(uint32_t));
+        a->avail_heap = heap;
+        a->heap_lg = (uint8_t)lg;
     }
+    return pool_alloc_pages(spages, NULL);
+}
+
+static inline void arena_heap_push(Arena *a, uint32_t pidx) {
     uint32_t i = a->avail_len++;
     while (i > 0) {
         uint32_t parent = (i - 1U) >> 1;
@@ -396,7 +394,7 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->magic_mul      = ((1ULL << 40) + slot_size - 1ULL) / slot_size;
     a->avail_heap     = NULL;
     a->avail_len      = 0;
-    a->avail_cap      = 0;
+    a->slabs          = 0;
     a->live_pages     = 0;
     a->peak_pages     = 0;
     a->slabs_minted   = 0;
@@ -408,6 +406,7 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
     a->is_nursery     = is_nursery;
     a->no_color       = 0;
+    a->heap_lg        = 0;
 }
 
 static WtlsCache *wtls_alloc_cache(void) {

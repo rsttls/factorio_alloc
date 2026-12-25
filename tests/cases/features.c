@@ -36,9 +36,10 @@ static void test_slab_growth(size_t size, int smallest) {
     CHECK(left <= (unsigned long)smallest, "%lu pages stay after all blocks were freed", left);
 }
 
-// The list of slabs with free slots grows past 64 KiB here and then comes from mmap
+// The list of slabs with free slots grows past 64 KiB here and then comes from mmap.
+// It has to move once more after 32768 slabs.
 static void test_many_slabs(void) {
-    enum { COUNT = 40000, SIZE = 32768 };
+    enum { COUNT = 70000, SIZE = 32768 };
     static void *p[COUNT];
     unsigned long live = (unsigned long)test_info().pool_live_pages;
     for (int i = 0; i < COUNT; i++) {

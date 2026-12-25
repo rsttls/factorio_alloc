@@ -650,10 +650,10 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
             spages <<= shift;
             if (spages > max_p) spages = max_p;
         }
-        int32_t np = pool_alloc_pages(spages, NULL);
+        int32_t np = arena_alloc_pages(a, spages);
         if (__builtin_expect(np < 0 && spages > a->min_slab_pages, 0)) {
             spages = a->min_slab_pages;
-            np = pool_alloc_pages(spages, NULL);
+            np = arena_alloc_pages(a, spages);
         }
         if (__builtin_expect(np < 0, 0)) {
             futex_unlock(&a->lock);
@@ -726,6 +726,7 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
 
         arena_heap_push(a, pidx);
         if (a->slabs_minted < 5U) a->slabs_minted++;
+        a->slabs++;
         a->live_pages += spages;
         if (a->live_pages > a->peak_pages) a->peak_pages = a->live_pages;
     } else {
@@ -902,7 +903,7 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
     if (fc == pm->num_slots && (a->avail_len > 1U || can_recycle_last)) {
         arena_heap_remove(a, head);
         a->live_pages -= spages;
-        if (a->live_pages == 0) a->slabs_minted = 0;
+        if (--a->slabs == 0) a->slabs_minted = 0;
         for (uint32_t k = 0; k < spages; k++) {
             __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
         }

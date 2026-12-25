@@ -100,6 +100,7 @@ suite_quick() {
     run "reserve"                             300 libfa_test.so $T -- $B/reserve
     run "trim"                                300 libfa_test.so $T -- $B/trim
     run "unmap_failure"                       300 libfa_test.so $T -- $B/unmap_failure
+    run "map_failure"                         300 libfa_test.so $T -- $B/map_failure
     for lazy in 1 0; do
         local H="$T FA_TEST_POOL_MB=4096 FA_POOL_GB=2 FA_LAZY=$lazy"
         run "hugepage simulated failure FA_LAZY=$lazy"      300 libfa_test.so $H FA_TEST_FAIL_HUGE=1 -- $B/hugepage fail
@@ -174,6 +175,7 @@ suite_full() {
         run "$lib reserve"                        300 $lib $T -- $B/reserve
         run "$lib trim"                           300 $lib $T -- $B/trim
         run "$lib unmap_failure"                  300 $lib $T -- $B/unmap_failure
+        run "$lib map_failure"                    300 $lib $T -- $B/map_failure
         run "$lib huge_text"                      300 $lib $T -- $B/huge_text
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
         run "$lib universal"                      300 $lib $T -- $B/universal
