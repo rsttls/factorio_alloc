@@ -495,7 +495,7 @@ static int os_table_ensure_cap(void) {
     size_t nbytes = (size_t)ncap * sizeof(OsAllocEntry);
     OsAllocEntry *nt = (OsAllocEntry *)mmap(NULL, nbytes, PROT_READ | PROT_WRITE,
                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (nt == MAP_FAILED) return 0;
+    if (nt == MAP_FAILED) return os_table != NULL; // entries are left in the present table
 
     if (os_table) {
         for (uint32_t i = 0; i < os_cap; i++) {

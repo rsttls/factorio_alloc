@@ -68,7 +68,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `reserve` | only the used part of the pool is writable, so core dumps stay small and `fork()` works with strict overcommit, `malloc` recovers after the kernel refused memory for a while |
 | `trim` | `malloc_trim` lowers the RSS, live blocks keep their contents, `calloc` stays zeroed, threads allocate meanwhile |
 | `unmap_failure` | freed memory goes back to the kernel and `errno` is kept when `munmap` fails, which happens at `vm.max_map_count` |
-| `map_failure` | the kernel refuses every new mapping, slabs that get a free slot meanwhile stay usable, a failed `malloc` loses no memory of the pool |
+| `map_failure` | the kernel refuses every new mapping, slabs that get a free slot meanwhile stay usable, a failed `malloc` loses no memory of the pool, a fallback table that cannot grow is filled up |
 | `hugepage` | real 1 GiB page and spill into THP, a forked child sees the whole page or ends at once, simulated mapping failures and quarantine |
 | `huge_refused` | the kernel has no 1 GiB page left, the pool must not lose a part of its address range for a moment. When it does lose a slice, blocks that the kernel places there work like any other. A page that cannot be used because of a cgroup limit is replaced, a child that finds its page empty ends at once. A block that reaches into the next page leaves the data in the first one alone. `FA_POOL_GB=-1` never asks for a page |
 | `huge_text` | `FA_HUGE_TEXT` at startup of an executable with 5 MiB of code, constants and RELRO data, segments keep their contents and permissions, also when the kernel refuses the remap |

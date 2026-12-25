@@ -7,12 +7,12 @@
 #define SLABS 100
 #define SLAB 65536
 
-static int refuse;
+static size_t refuse = SIZE_MAX; // the smallest mapping that fails
 
 // The allocator calls this function too. Its metadata pool is refused from the start,
 // so every piece of metadata needs a mapping of its own.
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
-    if (refuse || len == (size_t)130 << 20) {
+    if (len >= refuse || len == (size_t)130 << 20) {
         errno = ENOMEM;
         return MAP_FAILED;
     }
@@ -33,7 +33,7 @@ static void test_free(void) {
     for (int i = 0; i < 2 * SLABS; i += 2) free(p[i]);
     heap_check("free without new mappings");
     for (int i = 0; i < 2 * SLABS; i += 2) REQUIRE((p[i] = half_slab()), "a free slot is lost");
-    refuse = 0;
+    refuse = SIZE_MAX;
     CHECK(test_info().pool_high_water == used, "free slots were not reused");
     for (int i = 0; i < 2 * SLABS; i++) free(p[i]);
     heap_check("all blocks freed");
@@ -49,12 +49,29 @@ static int test_malloc(void) {
     errno = 0;
     while (n < 4 * SLABS && (p[n] = aligned_alloc(SLAB / 4, SLAB / 4))) n++;
     CHECK(n == 4 * SLABS || errno == ENOMEM, "errno is %d without memory", errno);
-    refuse = 0;
+    refuse = SIZE_MAX;
     heap_check("malloc without new mappings");
     for (before = n; n < 4 * SLABS; n++) REQUIRE((p[n] = aligned_alloc(SLAB / 4, SLAB / 4)), "malloc still fails");
     for (int i = 0; i < n; i++) free(p[i]);
     heap_check("all blocks freed again");
     return before;
+}
+
+// The table of the blocks outside of the pool cannot grow for a while
+static void test_table(void) {
+    enum { COUNT = 20000, ALIGN = 128 << 10 };
+    static void *p[COUNT];
+    int n = 0;
+    refuse = 1 << 20;
+    errno = 0;
+    while (n < COUNT && (p[n] = aligned_alloc(ALIGN, 1))) n++;
+    CHECK(n < COUNT && errno == ENOMEM, "%d blocks, errno %d", n, errno);
+    if (has_test_hooks()) CHECK((uint64_t)n == test_info().os_cap, "only %d blocks fit into the table", n);
+    heap_check("full table");
+    refuse = SIZE_MAX;
+    for (; n < COUNT; n++) REQUIRE((p[n] = aligned_alloc(ALIGN, 1)), "the table does not grow later");
+    for (int i = 0; i < n; i++) free(p[i]);
+    heap_check("blocks outside of the pool freed");
 }
 
 int main(void) {
@@ -68,6 +85,7 @@ int main(void) {
     CHECK(before.meta_bump == 0, "the metadata pool was not refused");
     test_free();
     int blocks = test_malloc();
+    test_table();
     long left = (long)(test_info().pool_live_pages - before.pool_live_pages);
     CHECK(left <= 0, "%ld pages of empty slabs did not go back to the pool", left);
     printf("map_failure: %d blocks before the kernel refused\n", blocks);
