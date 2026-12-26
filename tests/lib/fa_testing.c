@@ -408,6 +408,14 @@ size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot) {
     return remap_range_2m(start, end, prot);
 }
 
+void fa_test_set_surface_tag(uint8_t tag) {
+    tls_surface_tag = tag;
+}
+
+uint8_t fa_test_get_surface_tag(void) {
+    return tls_surface_tag;
+}
+
 
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"

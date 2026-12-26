@@ -221,6 +221,9 @@ static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
 static int            cfg_en_opt       = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
 static int            en_detour_active = 0;
+static int            cfg_surf_part    = 0;  // 0=off, 1=all>=64B, 2=classes>=240B, 3=Surface::load only >=64B
+static int            surf_detour_active = 0;
+static __thread __attribute__((tls_model("initial-exec"))) uint8_t tls_surface_tag;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -393,6 +396,18 @@ typedef struct {
 } FaEnInfo;
 
 static FaEnInfo fa_en;
+
+// Surface discovery metadata (used only when FA_SURF_PART > 0).
+typedef struct {
+    uintptr_t load_addr;
+    size_t    load_len;
+    uintptr_t update_addr;
+    size_t    update_len;
+    int       load_valid;
+    int       update_valid;
+} FaSurfInfo;
+
+static FaSurfInfo fa_surf;
 
 typedef struct {
     uint64_t start;

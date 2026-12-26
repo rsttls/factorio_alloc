@@ -1032,6 +1032,7 @@ static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t ad
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_en, 0, sizeof(fa_en));
+    memset(&fa_surf, 0, sizeof(fa_surf));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
@@ -1041,6 +1042,8 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_gd = NULL;
     const SymEntry *s_ud = NULL;
     const SymEntry *s_fm = NULL;
+    const SymEntry *s_surf_ld = NULL;
+    const SymEntry *s_surf_up = NULL;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -1061,6 +1064,10 @@ static void fa_factorio_discover(void) {
             s_ud = &sym_table[i];
         } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
             s_fm = &sym_table[i];
+        } else if (!s_surf_ld && strcmp(name, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
+            s_surf_ld = &sym_table[i];
+        } else if (!s_surf_up && strcmp(name, "_ZN7Surface6updateEv") == 0) {
+            s_surf_up = &sym_table[i];
         }
     }
 
@@ -1097,11 +1104,22 @@ static void fa_factorio_discover(void) {
             (void)fa_decode_esg_usedemand((const uint8_t *)ud_addr, ud_len, ud_addr, fm_addr, &fa_en);
         }
     }
+
+    if (s_surf_ld) {
+        fa_surf.load_addr  = exe_load_bias + (uintptr_t)s_surf_ld->start;
+        fa_surf.load_len   = (size_t)(s_surf_ld->end - s_surf_ld->start);
+        fa_surf.load_valid = (fa_surf.load_len >= 14U);
+    }
+    if (s_surf_up) {
+        fa_surf.update_addr  = exe_load_bias + (uintptr_t)s_surf_up->start;
+        fa_surf.update_len   = (size_t)(s_surf_up->end - s_surf_up->start);
+        fa_surf.update_valid = (fa_surf.update_len >= 14U);
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_en_opt == 0)) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -1128,6 +1146,12 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       fa_en.src_buf_off, fa_en.limit_off, fa_en.drain_off,
                       fa_en.var_buf_off, fa_en.demand_total_off, fa_en.drain_applied_off,
                       fa_en.entity_id_off);
+    }
+    if (cfg_surf_part > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "surf:ld=%d,up=%d", fa_surf.load_valid, fa_surf.update_valid);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

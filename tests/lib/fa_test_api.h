@@ -82,6 +82,8 @@ FA_TEST_HOOK int    fa_test_cb_write_gate(void);
 FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d3,
                                           int n_items, int n_workers,
                                           int *out_visits, int *out_finishes, int *out_errors);
+FA_TEST_HOOK void    fa_test_set_surface_tag(uint8_t tag);
+FA_TEST_HOOK uint8_t fa_test_get_surface_tag(void);
 #ifdef __cplusplus
 }
 #endif

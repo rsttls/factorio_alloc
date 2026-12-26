@@ -44,8 +44,10 @@ static int ensure_init(void) {
         cfg_cb_d2        = env_flag("FA_CB_D2",        10);
         cfg_cb_d3        = env_flag("FA_CB_D3",        4);
         cfg_en_opt       = env_flag("FA_EN_OPT",       0);
+        cfg_surf_part    = env_flag("FA_SURF_PART",    0);
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 3) cfg_en_opt = 0;
+        if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
         if (cfg_cb_d1 < 0) cfg_cb_d1 = 0;
@@ -96,7 +98,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -435,10 +437,11 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0)) {
         fa_factorio_discover();
         if (cfg_cb_opt > 0) install_cbm_detour();
         if (cfg_en_opt > 0) install_en_detours();
+        if (cfg_surf_part > 0) install_surf_detours();
     }
     if (!func_arena_table) sym_release();
     remap_exe_huge_segments();
@@ -480,7 +483,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) surf=%d(on=%d,n=%u)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -494,7 +497,8 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
-        cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active);
+        cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active,
+        cfg_surf_part, surf_detour_active, surf_stat_surfaces);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
@@ -542,7 +546,16 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
 
     int use_sym = (func_arena_table != NULL);
     uintptr_t bucket_pc = use_sym ? caller : (cfg_pc_shift ? (caller >> cfg_pc_shift) : caller);
-    uint64_t key = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
+    uint8_t stag = 0;
+    if (__builtin_expect(cfg_surf_part > 0 && tls_surface_tag != 0, 0)) {
+        uint32_t min_sz = (cfg_surf_part == 2) ? 240U : 64U;
+        if (class_slots[bclass] >= min_sz &&
+            __atomic_load_n(&next_arena, __ATOMIC_RELAXED) < MAX_ARENAS - 512U) {
+            stag = tls_surface_tag;
+        }
+    }
+    uint64_t key = ((uint64_t)stag << 56) |
+                   (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
                    ((uint64_t)bucket_pc & 0x0000FFFFFFFFFFFFULL);
     uint64_t h64 = hash64(key);
     uint32_t tidx = (uint32_t)(h64 & (TLS_PC_CACHE_SIZE - 1));
@@ -598,7 +611,8 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
                 uint64_t fkey = 0;
                 const SymEntry *se = use_sym ? sym_lookup(caller) : NULL;
                 if (se) {
-                    fkey = (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
+                    fkey = ((uint64_t)stag << 56) |
+                           (((uint64_t)(uint32_t)(bclass + 1)) << 48) |
                            (se->start & 0x0000FFFFFFFFFFFFULL);
                     aid = func_arena_find(fkey);
                 }
