@@ -307,6 +307,35 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+## Exp 15 — `FA_EN_SPARSE` (Sparse Full-Power Energy Updates, `c7b0bb1`) — **Keep (massive universal win)**
+
+- **Idea:** From `IDEAS.md` §1. Wrap `ElectricNetworkManager::update(uint32_t)` to scope a per-thread, `mmap`-backed pending-group hash table and compact 32-bit change log (`(blk << 4) | mask`). During `ElectricSourceGroup::getDemand()`, predict factor-1.0 changed lanes in registers using native x86 FP operand order (`maxpd(0, buf - drain)`, `minpd(bsz, t2 + limit)`). During `ElectricSourceGroup::useDemand()`, when `factor == 1.0` and params match within the same owning update and changed blocks `<= FA_EN_SPARSE_THRESH` (default `25%`), replay only the changed blocks/lanes with `prefetch` 20 entries ahead instead of rereading the entire source array. Falls back to dense `FA_EN_OPT` otherwise.
+- **Unit test (`tests/cases/en_sparse.c`):** `PASS en_sparse` (sizes `0..1024`, limits `DBL_MAX / 5.0 / 0.0`, drains `0 / 0.1 / 2000`, `drainApplied` `0/1`, factors `0 / 1e-9 / 1e-8 / 0.5 / 1.0`, edge floats, interleaved multi-group, deliberate in-place mutation caught by `FA_EN_SPARSE=2`).
+- **Stage A — Intel diagnostic & correctness probe (`1×300`, all 4 saves, `FA_STATS=2`):** `20261226T093215Z-692a68f9c640`
+  - **Checksums:** 100% match on all 4 saves (`clux=4111175224`, `abucnasty=1547662711`, `ammo=2780132466`, `8M-prom=2211418518`).
+  - **Verification (`FA_EN_SPARSE=2`):** **`verify_mismatch=0`**, `dup=0`, `unc=0`, `fb_param=0` across all 4 saves (**333,288 groups / 48,213,272 4-wide blocks**).
+  - **Replay coverage (`FA_EN_SPARSE=1`, `th=25`):**
+    - `clux`: `5.12M / 7.19M` blocks (`71.2%`), `386K` changed (`7.5%`) — `+1.05%` UPS
+    - `abucnasty`: `15.00M / 17.11M` blocks (`87.7%`), `438K` changed (`2.9%`) — **`+6.78%`** UPS
+    - `ammo`: `10.48M / 11.85M` blocks (`88.5%`), `460K` changed (`4.4%`) — **`+4.94%`** UPS
+    - `8M-prom`: `8.84M / 12.07M` blocks (`73.3%`), `637K` changed (`7.2%`) — `+1.29%` UPS
+  - Geomean on Intel probe: **`+3.49%`** on top of `HT=2 CB=1 EN=1 EOL=2`.
+- **Stage B — 4-config 2-save screen (`2×1500`, `abucnasty` + `ammo`, `FA_STATS=0`, both hosts):** `20261226T093650Z-a063b6d9ce21` (`16/16` per host, `0` failures; checksums `abucnasty=1560402840`, `ammo=1524464054`).
+
+| Run | Flags (vs `rc_cb1_ht2`) | AMD Geomean | AMD `abucnasty` / `ammo` | Intel Geomean | Intel `abucnasty` / `ammo` |
+|---|---|---:|---|---:|---|
+| `run0` | `CB_OPT=1 HT=2` | `+0.00%` | `90.30 / 103.24` | `+0.00%` | `136.00 / 160.23` |
+| `run1` | `CB_OPT=1 HT=2 EN_SPARSE=1` | **`+4.34%`** | `+5.56% / +3.13%` | **`+3.65%`** | `+4.79% / +2.52%` |
+| `run2` | `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2` | `+5.58%` | `+6.96% / +4.22%` | `+2.03%` | `+2.49% / +1.58%` |
+| `run3` | **`CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1`** | **`+8.21%`** | **`+8.37% / +8.04%`** | **`+5.34%`** | **`+6.59% / +4.10%`** |
+
+- **Incremental gain over `HT=2 CB=1 EN=1 EOL=2`:**
+  - **AMD:** **`+2.49%` geomean** (`+1.32%` `abucnasty`, `+3.67%` `ammo`)
+  - **Intel:** **`+3.24%` geomean** (`+4.00%` `abucnasty`, `+2.48%` `ammo`)
+- **Decision:** Massive universal win (far exceeds the `+0.6%` standalone branch bar).
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
