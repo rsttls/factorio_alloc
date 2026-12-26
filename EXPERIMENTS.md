@@ -382,6 +382,31 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 17 — `FA_PHASE_OPT`: Dedicated 704-byte phased Inserter arena
+- **Commit:** `c99079c` (`src/fa_phase.c`, `tests/cases/phase_opt.c`, `src/fa_types.h`, `src/fa_pool.c`, `src/fa_factorio.c`, `src/fa_eol.c`, `src/fa_alloc.c`).
+- **Goal:** Isolate 704 B (`0x2c0`) Inserter allocations from `InstanceLoader<Inserter>` (`0x34579f0`) and `InserterPrototype::createInternal` (`0x1c44ac0`) into a dedicated arena with a selectable intra-cache-line phase shift (`0`, `16`, `32`, or `48` B) to eliminate the split store at `+0x1bc..+0x1c3` and pack movement fields (`+0x228..+0x25f`) into one line. Also added `FA_PHASE_EOL_PF=1` (optional `+0x2a0` prefetch in `eol_inserter_impl`) and `FA_PHASE_DIAG=1` (layout/distance sampler).
+- **Unit tests:** `PASS phase_opt` (`FA_SYM=1` and `FA_SYM=0`), offline decoder verified against exact Factorio 2.1.28 `InstanceLoader` and `createInternal` bytes; `check_prologue.sh` `ok` on both `.so`.
+- **Stage A — Intel diagnostic & phase sweep (`20261226T180205Z-91c1b60783e8`, `1×300`, `clux` + `8M-prom`, `FA_STATS=2`, stacked on `HT=2 CB=1 EN=1 EOL=2 EN_SPARSE=1 RADAR_OPT=1`):**
+  - `phase:v=1(on=1,sz=704,aid=59,cr=1)` — **100% arena coverage** (`clux`: `2,494,034/2,494,034`, `loader=69,763`, `create=0`; `8M-prom`: `3,114,407/3,114,407`, `loader=162,936`, `create=0`) and **100% exact `mod64`** placement across all phases.
+  - **Electric & moving fraction:** 100% electric (`es=[0, all, 0, 0, 0, 0]`); active moving flag `61.7%` (`clux`), `57.4%` (`8M-prom`).
+  - **Successor distances:** `clux` `str(704B)=8.1%`, `<=64KiB=33.5%`, `<=2MiB=28.2%`, `>2MiB=30.0%`; `8M-prom` `str(704B)=9.4%`, `<=64KiB=31.2%`, `<=2MiB=30.5%`, `>2MiB=28.8%`.
+  - Geomean vs `run0` (`diag_off`): `phase0` `-0.09%`, **`phase16` `+0.32%`** (`+0.36% / +0.27%`), `phase32` `-0.35%`, `phase48` `+0.02%`, `phase32_2a0` `-0.08%`.
+- **Stage B — `CB_OPT=1` two-host screen (`20261226T180618Z-c1d00a126235`, `2×1500`, `clux` + `8M-prom`, `FA_STATS=0`, `amd` + `intel`):**
+
+| Run | Config | AMD Geomean | AMD `clux` / `8M-prom` | Intel Geomean | Intel `clux` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run0` | `CB_OPT=1 HT=2` | `+0.00%` | `62.45 / 40.57` | `+0.00%` | `96.81 / 62.08` |
+| `run1` | `CB_OPT=1 HT=2 PHASE_OPT=16` | `-0.19%` | `-0.45% / +0.08%` | `-0.03%` | `-0.13% / +0.07%` |
+| `run2` | `stack_cb1` (`EN=1 EOL=2 ENSP=1 RADAR=1`) | `+3.75%` | `+3.15% / +4.35%` | `+3.17%` | `+2.73% / +3.60%` |
+| `run3` | `stack_cb1 + PHASE_OPT=16` | `+3.67%` | `+3.15% / +4.20%` | `+3.18%` | `+2.70% / +3.66%` |
+| `run4` | `stack_cb1 + PHASE_OPT=1` (phase +0) | `+3.76%` | `+3.11% / +4.42%` | `+3.27%` | `+2.85% / +3.70%` |
+
+  - Incremental `phase16` over `stack_cb1`: **AMD `-0.08%`**, **Intel `+0.01%`**.
+  - Incremental `phase0` (arena specialization only) over `stack_cb1`: **AMD `+0.01%`**, **Intel `+0.10%`**.
+- **Decision:** Flat / null result — does not qualify for AMD `CB_OPT=2` confirmation or a standalone branch off `RC`. Real-game Inserter traversal is far more scattered than the sequential/grouped-64 synthetic harness (~58% of hops exceed 64 KiB, only 8–9% are stride-adjacent). Kept opt-in behind `FA_PHASE_OPT=0` on `2.1.28-experiemental`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
