@@ -2314,6 +2314,436 @@ static int fa_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
 }
 
 // ============================================================================
+// Radar::update Sector Search Geometry Decoder (FA_RADAR_SCAN)
+// ============================================================================
+
+static inline int32_t fa_rscan_read_i32(const uint8_t *p) {
+    int32_t v = 0;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline int8_t fa_rscan_read_i8(const uint8_t *p) {
+    return (int8_t)*p;
+}
+
+static int fa_rscan_branch_target(const uint8_t *p, size_t max_len, uintptr_t pc,
+                                  uintptr_t *out_tgt) {
+    if (max_len >= 2U && (p[0] == 0xeb || (p[0] >= 0x70 && p[0] <= 0x7f))) {
+        *out_tgt = pc + 2U + (uintptr_t)(intptr_t)(int8_t)p[1];
+        return 1;
+    }
+    if (max_len >= 5U && (p[0] == 0xe9 || p[0] == 0xe8)) {
+        int32_t rel = fa_rscan_read_i32(p + 1);
+        *out_tgt = pc + 5U + (uintptr_t)(intptr_t)rel;
+        return 1;
+    }
+    if (max_len >= 6U && p[0] == 0x0f && p[1] >= 0x80 && p[1] <= 0x8f) {
+        int32_t rel = fa_rscan_read_i32(p + 2);
+        *out_tgt = pc + 6U + (uintptr_t)(intptr_t)rel;
+        return 1;
+    }
+    return 0;
+}
+
+static int fa_rscan_interior_hit(uintptr_t tgt, uintptr_t start, size_t len) {
+    return (tgt > start && tgt < start + len);
+}
+
+static int fa_decode_radar_scan(const uint8_t *code, size_t len, uintptr_t base,
+                                uintptr_t get_chart_addr, uintptr_t bp_addr,
+                                uintptr_t req_addr, FaRadarScanInfo *out) {
+    if (!code || !out || len < 128U || !get_chart_addr || !bp_addr || !req_addr) {
+        if (out) { out->valid = 0; out->fail_step = 1; }
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    out->upd_addr = base;
+    out->upd_len  = len;
+
+    // 1. Verify prologue: push %rbp; mov %rsp, %rbp; callee-saved pushes; sub $imm, %rsp
+    size_t pos = 0;
+    if (len < 16U || code[0] != 0x55 || code[1] != 0x48 || code[2] != 0x89 || code[3] != 0xe5) {
+        out->fail_step = 2;
+        return 0;
+    }
+    pos = 4;
+    uint32_t npushes = 0;
+    while (pos < len && npushes < 8U) {
+        if (code[pos] == 0x41 && pos + 1U < len && code[pos + 1] >= 0x54 && code[pos + 1] <= 0x57) {
+            pos += 2;
+            npushes++;
+        } else if (code[pos] >= 0x53 && code[pos] <= 0x57) {
+            pos += 1;
+            npushes++;
+        } else {
+            break;
+        }
+    }
+    uint32_t sub_imm = 0;
+    if (pos + 7U <= len && code[pos] == 0x48 && code[pos + 1] == 0x81 && code[pos + 2] == 0xec) {
+        sub_imm = (uint32_t)fa_rscan_read_i32(code + pos + 3);
+        pos += 7;
+    } else if (pos + 4U <= len && code[pos] == 0x48 && code[pos + 1] == 0x83 && code[pos + 2] == 0xec) {
+        sub_imm = (uint32_t)code[pos + 3];
+        pos += 4;
+    } else {
+        out->fail_step = 3;
+        return 0;
+    }
+    if (((16U + 8U * npushes + sub_imm) & 15U) != 0U) {
+        out->fail_step = 4;
+        return 0;
+    }
+
+    // 2. Scan for unique calls to getChartSafe and Chart::beingProcessed
+    int n_get_chart = 0, n_bp = 0;
+    size_t get_chart_off = 0, bp_off = 0;
+    size_t prev_off = pos;
+    uint32_t surf_idx_off = 0;
+    int got_surf_idx = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) {
+            // Stop scanning if we hit embedded data/padding after the main body
+            break;
+        }
+        if (ins.len == 5U && code[pos] == 0xe8) {
+            int32_t rel = fa_rscan_read_i32(code + pos + 1);
+            uintptr_t tgt = base + pos + 5U + (uintptr_t)(intptr_t)rel;
+            if (tgt == get_chart_addr) {
+                n_get_chart++;
+                get_chart_off = pos;
+                // mov disp8(%rcx), %esi = 8b 71 disp8
+                if (pos - prev_off == 3U && code[prev_off] == 0x8b && code[prev_off + 1] == 0x71) {
+                    surf_idx_off = (uint32_t)code[prev_off + 2];
+                    got_surf_idx = 1;
+                }
+            } else if (tgt == bp_addr) {
+                n_bp++;
+                bp_off = pos;
+            }
+        }
+        prev_off = pos;
+        pos += ins.len;
+    }
+    if (n_get_chart != 1 || n_bp != 1 || !got_surf_idx || bp_off <= get_chart_off) {
+        out->fail_step = 5;
+        return 0;
+    }
+    out->surf_idx_off = surf_idx_off;
+
+    // 3. Locate hook_addr: js rel32 after getChartSafe, preceded by movq %xmm0, %r12 and mov %r14, radar_slot(%rbp)
+    size_t scan = get_chart_off + 5U;
+    size_t hook_off = 0;
+    int got_radar_slot = 0;
+    while (scan < bp_off) {
+        // movq %xmm0, %r12: 66 49 0f 7e c4
+        // mov %r14, disp32(%rbp): 4c 89 b5 disp32
+        // js rel32: 0f 88 rel32
+        if (scan + 18U <= bp_off &&
+            code[scan] == 0x66 && code[scan + 1] == 0x49 && code[scan + 2] == 0x0f &&
+            code[scan + 3] == 0x7e && code[scan + 4] == 0xc4 &&
+            code[scan + 5] == 0x4c && code[scan + 6] == 0x89 && code[scan + 7] == 0xb5 &&
+            code[scan + 12] == 0x0f && code[scan + 13] == 0x88) {
+            out->radar_slot = fa_rscan_read_i32(code + scan + 8);
+            got_radar_slot = 1;
+            hook_off = scan + 18U;
+            break;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(code + scan, bp_off - scan, &ins) || ins.len == 0) {
+            out->fail_step = 6;
+            return 0;
+        }
+        scan += ins.len;
+    }
+    if (!got_radar_slot || hook_off + 8U > bp_off || out->radar_slot >= 0) {
+        out->fail_step = 7;
+        return 0;
+    }
+
+    // 4. Verify the 8 bytes at hook_addr:
+    //    mov %r12, sel_slot(%rbp)   (4c 89 65 disp8)
+    //    mov ent_pos_off(%r14), %r12d (45 8b 66 disp8)
+    if (code[hook_off] != 0x4c || code[hook_off + 1] != 0x89 || code[hook_off + 2] != 0x65 ||
+        code[hook_off + 4] != 0x45 || code[hook_off + 5] != 0x8b || code[hook_off + 6] != 0x66) {
+        out->fail_step = 8;
+        return 0;
+    }
+    out->sel_slot    = (int32_t)fa_rscan_read_i8(code + hook_off + 3);
+    out->ent_pos_off = (uint32_t)code[hook_off + 7];
+    if (out->sel_slot >= 0) {
+        out->fail_step = 9;
+        return 0;
+    }
+    out->hook_addr   = base + hook_off;
+    out->hook_len    = 8;
+    out->resume_addr = out->hook_addr + 8U;
+    memcpy(out->hook_orig, code + hook_off, 8);
+
+    // 5. Decode setup between hook_addr+8 and bp_off
+    int got_sar_y = 0, got_sar_x = 0, got_surf = 0, got_mgs = 0;
+    int got_w = 0, got_h = 0, got_req_beg = 0, got_req_end = 0;
+    int got_xlo = 0, got_xhi = 0, got_chart_slot = 0, got_cols = 0;
+    int got_radius_slot = 0, got_sel_exit = 0, got_miss_slot = 0;
+    int32_t req_beg_slot = 0, req_end_slot = 0;
+
+    pos = hook_off + 8U;
+    while (pos < bp_off) {
+        const uint8_t *p = code + pos;
+        size_t rem = bp_off - pos;
+        // mov ent_pos_off+4(%r14), %r14d: 45 8b 76 disp8
+        if (rem >= 4U && p[0] == 0x45 && p[1] == 0x8b && p[2] == 0x76 &&
+            p[3] == (uint8_t)(out->ent_pos_off + 4U)) {
+            pos += 4; continue;
+        }
+        // sar $0xd, %r14d: 41 c1 fe 0d
+        if (!got_sar_y && rem >= 4U && p[0] == 0x41 && p[1] == 0xc1 && p[2] == 0xfe && p[3] == 0x0d) {
+            got_sar_y = 1; pos += 4; continue;
+        }
+        // sar $0xd, %r12d: 41 c1 fc 0d
+        if (!got_sar_x && rem >= 4U && p[0] == 0x41 && p[1] == 0xc1 && p[2] == 0xfc && p[3] == 0x0d) {
+            got_sar_x = 1; pos += 4; continue;
+        }
+        // mov disp8(%rax), %rax -> ent_surf_off (first)
+        if (!got_surf && rem >= 4U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x40) {
+            out->ent_surf_off = (uint32_t)p[3];
+            got_surf = 1; pos += 4; continue;
+        }
+        // mov disp32(%rax), %rax -> surf_mgs_off
+        if (got_surf && !got_mgs && rem >= 7U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x80) {
+            out->surf_mgs_off = (uint32_t)fa_rscan_read_i32(p + 3);
+            got_mgs = 1; pos += 7; continue;
+        }
+        // mov disp32(%rax), %r13d -> mgs_w_off: 44 8b a8 disp32
+        if (got_mgs && !got_w && rem >= 7U && p[0] == 0x44 && p[1] == 0x8b && p[2] == 0xa8) {
+            out->mgs_w_off = (uint32_t)fa_rscan_read_i32(p + 3);
+            got_w = 1; pos += 7; continue;
+        }
+        // mov disp32(%rax), %eax -> mgs_h_off: 8b 80 disp32
+        if (got_w && !got_h && rem >= 6U && p[0] == 0x8b && p[1] == 0x80) {
+            out->mgs_h_off = (uint32_t)fa_rscan_read_i32(p + 2);
+            got_h = 1; pos += 6; continue;
+        }
+        // mov disp8(%rdi), %rax; mov %rax, disp32(%rbp)
+        if (!got_req_beg && rem >= 11U &&
+            p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47 &&
+            p[4] == 0x48 && p[5] == 0x89 && p[6] == 0x85) {
+            out->chart_req_beg_off = (uint32_t)p[3];
+            req_beg_slot = fa_rscan_read_i32(p + 7);
+            got_req_beg = 1; pos += 11; continue;
+        }
+        if (got_req_beg && !got_req_end && rem >= 11U &&
+            p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47 &&
+            p[4] == 0x48 && p[5] == 0x89 && p[6] == 0x85) {
+            out->chart_req_end_off = (uint32_t)p[3];
+            req_end_slot = fa_rscan_read_i32(p + 7);
+            got_req_end = 1; pos += 11; continue;
+        }
+        // movslq disp8(%rdi), %rax -> chart_xlo_off: 48 63 47 disp8
+        if (got_req_end && !got_xlo && rem >= 4U && p[0] == 0x48 && p[1] == 0x63 && p[2] == 0x47) {
+            out->chart_xlo_off = (uint32_t)p[3];
+            got_xlo = 1; pos += 4; continue;
+        }
+        // mov disp8(%rdi), %eax -> chart_xhi_off: 8b 47 disp8
+        if (got_xlo && !got_xhi && rem >= 3U && p[0] == 0x8b && p[1] == 0x47) {
+            out->chart_xhi_off = (uint32_t)p[2];
+            got_xhi = 1; pos += 3; continue;
+        }
+        // mov %rdi, chart_slot(%rbp): 48 89 bd disp32
+        if (got_xhi && !got_chart_slot && rem >= 7U && p[0] == 0x48 && p[1] == 0x89 && p[2] == 0xbd) {
+            out->chart_slot = fa_rscan_read_i32(p + 3);
+            got_chart_slot = 1; pos += 7; continue;
+        }
+        // mov chart_cols_off(%rdi), %rax: 48 8b 47 disp8
+        if (got_chart_slot && !got_cols && rem >= 4U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47) {
+            out->chart_cols_off = (uint32_t)p[3];
+            got_cols = 1; pos += 4; continue;
+        }
+        // cmp radius_slot(%rbp), %r15d; jg selected_exit: 44 3b bd disp32  0f 8f rel32
+        if (got_cols && !got_sel_exit && rem >= 13U &&
+            p[0] == 0x44 && p[1] == 0x3b && p[2] == 0xbd &&
+            p[7] == 0x0f && p[8] == 0x8f) {
+            out->radius_slot = fa_rscan_read_i32(p + 3);
+            got_radius_slot = 1;
+            int32_t rel = fa_rscan_read_i32(p + 9);
+            out->selected_exit = base + pos + 13U + (uintptr_t)(intptr_t)rel;
+            got_sel_exit = 1;
+            pos += 13; continue;
+        }
+        // mov %rbx, miss_slot(%rbp): 48 89 5d disp8
+        if (got_sel_exit && !got_miss_slot && rem >= 4U &&
+            p[0] == 0x48 && p[1] == 0x89 && p[2] == 0x5d) {
+            out->miss_slot = (int32_t)fa_rscan_read_i8(p + 3);
+            got_miss_slot = 1; pos += 4; continue;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(p, rem, &ins) || ins.len == 0) {
+            out->fail_step = 10;
+            return 0;
+        }
+        pos += ins.len;
+    }
+
+    if (!got_sar_y || !got_sar_x || !got_surf || !got_mgs || !got_w || !got_h ||
+        !got_req_beg || !got_req_end || !got_xlo || !got_xhi || !got_chart_slot ||
+        !got_cols || !got_radius_slot || !got_sel_exit || !got_miss_slot ||
+        out->chart_slot >= 0 || out->miss_slot >= 0) {
+        out->fail_step = 11;
+        return 0;
+    }
+
+    // Verify bp_call argument setup immediately before call bp_addr:
+    // mov req_beg_slot(%rbp), %rdi (7B)
+    // mov req_end_slot(%rbp), %rsi (7B)
+    // mov %r12d, %edx (3B)
+    // mov %r14d, %ecx (3B)
+    if (bp_off < 20U ||
+        code[bp_off - 20] != 0x48 || code[bp_off - 19] != 0x8b || code[bp_off - 18] != 0xbd ||
+        fa_rscan_read_i32(code + bp_off - 17) != req_beg_slot ||
+        code[bp_off - 13] != 0x48 || code[bp_off - 12] != 0x8b || code[bp_off - 11] != 0xb5 ||
+        fa_rscan_read_i32(code + bp_off - 10) != req_end_slot ||
+        code[bp_off - 6] != 0x44 || code[bp_off - 5] != 0x89 || code[bp_off - 4] != 0xe2 ||
+        code[bp_off - 3] != 0x44 || code[bp_off - 2] != 0x89 || code[bp_off - 1] != 0xf1) {
+        out->fail_step = 12;
+        return 0;
+    }
+
+    // 6. Verify loop body after bp_call: col stride (shl $4), missing_exit, directions table
+    int got_shl4 = 0, got_dirs = 0, got_cmovb = 0;
+    uintptr_t miss_exit = 0;
+    size_t body_end = (bp_off + 256U < len) ? (bp_off + 256U) : len;
+    pos = bp_off + 5U;
+    if (pos + 2U > body_end || code[pos] != 0x84 || code[pos + 1] != 0xc0) {
+        out->fail_step = 13;
+        return 0;
+    }
+    pos += 2;
+    while (pos < body_end) {
+        const uint8_t *p = code + pos;
+        size_t rem = body_end - pos;
+        if (rem >= 4U && p[0] == 0x48 && p[1] == 0xc1 && p[2] == 0xe1 && p[3] == 0x04) {
+            got_shl4 = 1; pos += 4; continue;
+        }
+        // cmovb %rbx, %rsi: 48 0f 42 f3
+        if (rem >= 4U && p[0] == 0x48 && p[1] == 0x0f && p[2] == 0x42 && p[3] == 0xf3) {
+            got_cmovb = 1; pos += 4; continue;
+        }
+        // Missing-chunk branches: jl/jge/je rel32 or je rel8 -> must all agree
+        if (rem >= 6U && p[0] == 0x0f && (p[1] == 0x8c || p[1] == 0x8d || p[1] == 0x84)) {
+            uintptr_t tgt = base + pos + 6U + (uintptr_t)(intptr_t)fa_rscan_read_i32(p + 2);
+            if (!miss_exit) miss_exit = tgt;
+            else if (tgt != miss_exit) { out->fail_step = 14; return 0; }
+            pos += 6; continue;
+        }
+        // lea rel32(%rip), %rdx: 48 8d 15 rel32
+        if (!got_dirs && rem >= 7U && p[0] == 0x48 && p[1] == 0x8d && p[2] == 0x15) {
+            uintptr_t daddr = base + pos + 7U + (uintptr_t)(intptr_t)fa_rscan_read_i32(p + 3);
+            static const int32_t expected_dirs[8] = {1, 0, 0, 1, -1, 0, 0, -1};
+            if (memcmp((const void *)daddr, expected_dirs, sizeof(expected_dirs)) != 0) {
+                out->fail_step = 15;
+                return 0;
+            }
+            got_dirs = 1;
+            break;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(p, rem, &ins) || ins.len == 0) {
+            out->fail_step = 16;
+            return 0;
+        }
+        pos += ins.len;
+    }
+    if (!got_shl4 || !got_cmovb || !got_dirs || !miss_exit ||
+        miss_exit <= base || miss_exit + 19U > base + len) {
+        out->fail_step = 17;
+        return 0;
+    }
+    out->missing_exit = miss_exit;
+
+    // 7. Verify missing_exit bytes:
+    //    lea miss_slot(%rbp), %rsi (48 8d 75 disp8) [4B]
+    //    mov %rdi, %rbx            (48 89 fb)       [3B]
+    //    mov chart_slot(%rbp), %rdi (48 8b bd disp32) [7B]
+    //    call req_addr             (e8 rel32)       [5B]
+    size_t miss_off = (size_t)(out->missing_exit - base);
+    const uint8_t *mp = code + miss_off;
+    if (mp[0] != 0x48 || mp[1] != 0x8d || mp[2] != 0x75 ||
+        (int32_t)fa_rscan_read_i8(mp + 3) != out->miss_slot ||
+        mp[4] != 0x48 || mp[5] != 0x89 || mp[6] != 0xfb ||
+        mp[7] != 0x48 || mp[8] != 0x8b || mp[9] != 0xbd ||
+        fa_rscan_read_i32(mp + 10) != out->chart_slot ||
+        mp[14] != 0xe8 ||
+        (out->missing_exit + 19U + (uintptr_t)(intptr_t)fa_rscan_read_i32(mp + 15)) != req_addr) {
+        out->fail_step = 18;
+        return 0;
+    }
+    out->miss_len    = 7;
+    out->miss_resume = out->missing_exit + 7U;
+    memcpy(out->miss_orig, mp, 7);
+
+    // 8. Verify selected_exit bytes:
+    //    mov sel_slot(%rbp), %r12   (4c 8b 65 disp8) [4B]
+    //    mov %r12, disp32(%rbp)     (4c 89 a5 disp32) [7B]
+    if (out->selected_exit <= base || out->selected_exit + 44U > base + len) {
+        out->fail_step = 19;
+        return 0;
+    }
+    size_t sel_off = (size_t)(out->selected_exit - base);
+    const uint8_t *sp = code + sel_off;
+    if (sp[0] != 0x4c || sp[1] != 0x8b || sp[2] != 0x65 ||
+        (int32_t)fa_rscan_read_i8(sp + 3) != out->sel_slot ||
+        sp[4] != 0x4c || sp[5] != 0x89 || sp[6] != 0xa5) {
+        out->fail_step = 20;
+        return 0;
+    }
+    int got_sel_req = 0;
+    for (size_t k = 11U; k + 12U <= 44U; k++) {
+        if (sp[k] == 0x48 && sp[k + 1] == 0x8b && sp[k + 2] == 0xbd &&
+            fa_rscan_read_i32(sp + k + 3) == out->chart_slot) {
+            // Expect call req_addr within next 16B
+            for (size_t j = k + 7U; j + 5U <= 44U; j++) {
+                if (sp[j] == 0xe8 &&
+                    (out->selected_exit + j + 5U + (uintptr_t)(intptr_t)fa_rscan_read_i32(sp + j + 1)) == req_addr) {
+                    got_sel_req = 1;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (!got_sel_req) {
+        out->fail_step = 21;
+        return 0;
+    }
+    out->sel_len    = 11;
+    out->sel_resume = out->selected_exit + 11U;
+    memcpy(out->sel_orig, sp, 11);
+
+    // 9. Verify no relative branch targets the interior of any patched site
+    pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) break;
+        uintptr_t tgt = 0;
+        if (fa_rscan_branch_target(code + pos, ins.len, base + pos, &tgt)) {
+            if (fa_rscan_interior_hit(tgt, out->hook_addr, out->hook_len) ||
+                fa_rscan_interior_hit(tgt, out->missing_exit, out->miss_len) ||
+                fa_rscan_interior_hit(tgt, out->selected_exit, out->sel_len)) {
+                out->fail_step = 22;
+                return 0;
+            }
+        }
+        pos += ins.len;
+    }
+
+    out->valid = 1;
+    out->fail_step = 0;
+    return 1;
+}
+
+// ============================================================================
 // CraftingMachine::craftWithCurrentRecipe Electric Path Decoder (FA_CRAFT_OPT)
 // ============================================================================
 
@@ -2762,6 +3192,9 @@ static void fa_factorio_discover(void) {
 
     const SymEntry *s_ln_area = NULL;
     const SymEntry *s_radar_bp = NULL;
+    const SymEntry *s_radar_upd = NULL;
+    const SymEntry *s_get_chart = NULL;
+    const SymEntry *s_chart_req = NULL;
     const SymEntry *s_craft_cur = NULL;
     const SymEntry *s_craft_spd = NULL;
     const SymEntry *s_craft_anim = NULL;
@@ -2821,6 +3254,10 @@ static void fa_factorio_discover(void) {
             s_ln_area = &sym_table[i];
         } else if (!s_radar_bp && strcmp(name, "_ZNK5Chart14beingProcessedERK13ChunkPosition") == 0) {
             s_radar_bp = &sym_table[i];
+        } else if (!s_get_chart && strcmp(name, "_ZN9ForceData12getChartSafeE12SurfaceIndex") == 0) {
+            s_get_chart = &sym_table[i];
+        } else if (!s_chart_req && strcmp(name, "_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE") == 0) {
+            s_chart_req = &sym_table[i];
         } else if (!s_craft_cur && strcmp(name, "_ZN15CraftingMachine22craftWithCurrentRecipeEv") == 0) {
             s_craft_cur = &sym_table[i];
         } else if (!s_craft_spd && strcmp(name, "_ZNK15CraftingMachine16getCraftingSpeedEv") == 0) {
@@ -2853,6 +3290,7 @@ static void fa_factorio_discover(void) {
             fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
             fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+            s_radar_upd = &sym_table[i];
         } else if (!fa_eol_syms.mining_upd && strcmp(name, "_ZN11MiningDrill6updateEv") == 0) {
             fa_eol_syms.mining_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.crobot_upd && strcmp(name, "_ZN17ConstructionRobot6updateEv") == 0) {
@@ -3031,6 +3469,15 @@ static void fa_factorio_discover(void) {
         size_t flen = (size_t)(s_radar_bp->end - s_radar_bp->start);
         (void)fa_decode_chart_being_processed((const uint8_t *)addr, flen, addr, &fa_radar);
     }
+    if (cfg_radar_scan > 0 && s_radar_upd && s_get_chart && s_radar_bp && s_chart_req) {
+        uintptr_t u_addr = exe_load_bias + (uintptr_t)s_radar_upd->start;
+        size_t u_len = (size_t)(s_radar_upd->end - s_radar_upd->start);
+        uintptr_t gc_addr = exe_load_bias + (uintptr_t)s_get_chart->start;
+        uintptr_t bp_addr = exe_load_bias + (uintptr_t)s_radar_bp->start;
+        uintptr_t rq_addr = exe_load_bias + (uintptr_t)s_chart_req->start;
+        (void)fa_decode_radar_scan((const uint8_t *)u_addr, u_len, u_addr,
+                                   gc_addr, bp_addr, rq_addr, &fa_radar_scan);
+    }
     if (s_craft_cur && s_craft_spd && s_craft_anim && fa_craft_ztv_asm && fa_craft_ztv_fur) {
         fa_craft.craft_addr = exe_load_bias + (uintptr_t)s_craft_cur->start;
         fa_craft.craft_len  = (size_t)(s_craft_cur->end - s_craft_cur->start);
@@ -3096,6 +3543,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
+         cfg_radar_scan == 0 &&
          cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0)) {
         buf[0] = '\0';
         return;
@@ -3174,6 +3622,14 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "radar:v=%d(on=%d,mode=%d,len=%zu)",
                       fa_radar.valid, radar_opt_active, cfg_radar_opt, fa_radar.func_len);
+    }
+    if (cfg_radar_scan > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "rscan:v=%d(on=%d,mode=%d,err=%u)",
+                      fa_radar_scan.valid, radar_scan_active, cfg_radar_scan,
+                      (unsigned)fa_radar_scan.fail_step);
     }
     if ((cfg_phase_opt > 0 || cfg_phase_diag > 0) && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

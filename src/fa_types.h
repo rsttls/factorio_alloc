@@ -273,6 +273,8 @@ static int            cfg_coloc_opt    = 0;  // 0=off, 1=all 5, 2=4 excl. Insert
 static int            coloc_detour_active = 0;
 static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
 static int            radar_opt_active = 0;
+static int            cfg_radar_scan   = 0;  // 0=off, 1=ordered axes, 2=shadow diag, 3=ordered+pf, 4=columns, 5=columns+pf
+static int            radar_scan_active = 0;
 static int            cfg_craft_opt    = 0;  // 0=off, 1=live full, 2=diag shadow, 3=live fused, 4=checked 1-entry cache
 static int            craft_opt_active = 0;
 static int            cfg_phase_opt    = 0;  // 0=off, 1=phase 0B, 2|16=16B, 3|32=32B, 4|48=48B
@@ -621,6 +623,43 @@ typedef struct {
 static FaRadarInfo fa_radar;
 
 typedef struct {
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uintptr_t hook_addr;
+    uintptr_t resume_addr;
+    uint8_t   hook_orig[16];
+    uint8_t   hook_len;
+    uintptr_t missing_exit;
+    uintptr_t miss_resume;
+    uint8_t   miss_orig[16];
+    uint8_t   miss_len;
+    uintptr_t selected_exit;
+    uintptr_t sel_resume;
+    uint8_t   sel_orig[16];
+    uint8_t   sel_len;
+    int32_t   chart_slot;
+    int32_t   sel_slot;
+    int32_t   miss_slot;
+    int32_t   radar_slot;
+    int32_t   radius_slot;
+    uint32_t  ent_pos_off;
+    uint32_t  ent_surf_off;
+    uint32_t  surf_idx_off;
+    uint32_t  surf_mgs_off;
+    uint32_t  mgs_w_off;
+    uint32_t  mgs_h_off;
+    uint32_t  chart_cols_off;
+    uint32_t  chart_xlo_off;
+    uint32_t  chart_xhi_off;
+    uint32_t  chart_req_beg_off;
+    uint32_t  chart_req_end_off;
+    uint8_t   valid;
+    uint8_t   fail_step;
+} FaRadarScanInfo;
+
+static FaRadarScanInfo fa_radar_scan;
+
+typedef struct {
     uintptr_t craft_addr;
     size_t    craft_len;
     uintptr_t speed_addr;
@@ -835,5 +874,7 @@ static void fa_eol_trace_format_stats(char *buf, size_t cap);
 static void install_craft_detour(void);
 static void fa_craft_format_stats(char *buf, size_t cap);
 static void fa_craft_atfork_child(void);
+static void install_radar_scan_detour(void);
+static void fa_radar_scan_format_stats(char *buf, size_t cap);
 
 #endif
