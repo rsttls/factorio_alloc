@@ -2472,7 +2472,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
             memcpy(&out->qual_off, p + 3, 4); got_qual = 1;
         } else if (got_qual && !got_eqa && ins.len == 7 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0xb1) {
             memcpy(&out->proto_eq_arr_off, p + 3, 4); got_eqa = 1;
-        } else if (got_eqa && !got_ec && ins.len == 8 && p[0] == 0xf2 && p[1] == 0x44 && p[2] == 0x0f && p[3] == 0x2a && p[4] == 0x83) {
+        } else if (got_eqa && !got_ec && ins.len == 9 && p[0] == 0xf2 && p[1] == 0x44 && p[2] == 0x0f && p[3] == 0x2a && p[4] == 0x83) {
             memcpy(&out->eff_cons_off, p + 5, 4); got_ec = 1;
         } else if (got_ec && !got_k10k) {
             uintptr_t ka = 0;
