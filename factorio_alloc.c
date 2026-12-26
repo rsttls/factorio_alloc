@@ -44,4 +44,7 @@
 #include "src/fa_repack.c"
 #include "src/fa_scout.c"
 #include "src/fa_eol.c"
+#include "src/fa_sp.c"
+#include "src/fa_cn.c"
+#include "src/fa_ln.c"
 #include "src/fa_alloc.c"

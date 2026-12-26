@@ -241,6 +241,13 @@ static int            scout_active     = 0;
 static int            cfg_eol_opt      = 0;
 static int            cfg_eol_mask     = 0;
 static int            eol_opt_count    = 0;
+static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
+static int            sp_opt_active    = 0;
+static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTick + SignalMapping::operator+= AVX2
+static int            cn_opt_active    = 0;
+static int            cfg_ln_opt       = 0;  // 0=off, 1=LogisticNetwork::isInNetworkArea AVX2
+static int            ln_opt_active    = 0;
+static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -410,9 +417,44 @@ typedef struct {
     uint32_t  src_bsz_off;
     int       gd_valid;
     int       ud_valid;
+    uintptr_t up_addr;
+    size_t    up_len;
+    uint32_t  out_limit_off;
+    uint32_t  prod_total_off;
+    uint32_t  stats_prod_off;
+    int       up_valid;
 } FaEnInfo;
 
 static FaEnInfo fa_en;
+
+typedef struct {
+    uintptr_t func_addr;
+    size_t    func_len;
+    uintptr_t entry_addr;
+    uintptr_t slow_addr;
+    uintptr_t exit_addr;
+    int       valid;
+} FaSpInfo;
+
+static FaSpInfo fa_sp;
+
+typedef struct {
+    uintptr_t nt_addr;
+    size_t    nt_len;
+    uintptr_t sm_addr;
+    size_t    sm_len;
+    int       valid;
+} FaCnInfo;
+
+static FaCnInfo fa_cn;
+
+typedef struct {
+    uintptr_t area_addr;
+    size_t    area_len;
+    int       valid;
+} FaLnInfo;
+
+static FaLnInfo fa_ln;
 
 // Surface discovery metadata (used only when FA_SURF_PART > 0).
 typedef struct {

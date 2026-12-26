@@ -1329,12 +1329,95 @@ typedef struct {
 } FaEolSyms;
 static FaEolSyms fa_eol_syms;
 
+static int fa_decode_sp_chunk_loop(const uint8_t *code, size_t len, uintptr_t base, FaSpInfo *out) {
+    if (!code || len < 96U || !out) return 0;
+    static const uint8_t sig[34] = {
+        0x66, 0x41, 0x0f, 0x10, 0x4c, 0x24, 0x20,
+        0x66, 0x41, 0x0f, 0x10, 0x44, 0x24, 0x30,
+        0x66, 0x0f, 0x58, 0xc5,
+        0x66, 0x0f, 0x58, 0xc1,
+        0x66, 0x0f, 0x59, 0xce,
+        0x66, 0x0f, 0xe6, 0xe1,
+        0x66, 0x0f, 0x28, 0xc8
+    };
+    for (size_t off = 9U; off + sizeof(sig) + 64U <= len; off++) {
+        if (memcmp(code + off, sig, sizeof(sig)) != 0) continue;
+        if (code[off - 9U] != 0x4d || code[off - 8U] != 0x39 || code[off - 7U] != 0xf4 ||
+            code[off - 6U] != 0x0f || code[off - 5U] != 0x84) {
+            continue;
+        }
+        int32_t exit_rel = 0;
+        memcpy(&exit_rel, code + off - 4U, 4);
+        uintptr_t exit_addr = base + off + (uintptr_t)(intptr_t)exit_rel;
+        if (exit_addr <= base + off + 64U) continue;
+
+        size_t pos = off + sizeof(sig);
+        size_t lim = (off + 112U < len) ? (off + 112U) : len;
+        uintptr_t slow_addr = 0;
+        while (pos + 5U <= lim) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+            if (code[pos] == 0x83 && code[pos + 1U] == 0xf8 && code[pos + 2U] == 0x03 &&
+                code[pos + 3U] == 0x74) {
+                slow_addr = base + pos + 5U;
+                break;
+            }
+            pos += ins.len;
+        }
+        if (slow_addr <= base + off + 64U) continue;
+        out->func_addr  = base;
+        out->func_len   = len;
+        out->entry_addr = base + off;
+        out->slow_addr  = slow_addr;
+        out->exit_addr  = exit_addr;
+        out->valid      = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int fa_decode_esg_useprod(const uint8_t *code, size_t len, uintptr_t addr,
+                                 uintptr_t flatmap_fn, FaEnInfo *out) {
+    if (!code || len < 64U || !out || !out->gd_valid || !out->ud_valid || !flatmap_fn) return 0;
+    int saw_out_lim = 0, saw_stats_off = 0, saw_ptot = 0, saw_call = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) { pos++; continue; }
+        if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+            ins.mem_base == 7 && ins.has_disp && ins.disp == 0x50) {
+            saw_out_lim = 1;
+        } else if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x59 &&
+                   ins.mem_base == 7 && ins.has_disp && ins.disp == 0x80) {
+            saw_ptot = 1;
+        } else if (ins.op_class == 1 && ins.op == 0x83 && (ins.reg & 7U) == 0U &&
+                   ins.mem_base == 6 && ins.has_imm && ins.imm == 0x18) {
+            saw_stats_off = 1;
+        } else if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == flatmap_fn) saw_call = 1;
+        }
+        pos += ins.len;
+    }
+    if (!saw_out_lim || !saw_stats_off || !saw_ptot || !saw_call) return 0;
+    out->up_addr        = addr;
+    out->up_len         = len;
+    out->out_limit_off  = 0x50U;
+    out->prod_total_off = 0x80U;
+    out->stats_prod_off = 0x18U;
+    out->up_valid       = 1;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_en, 0, sizeof(fa_en));
     memset(&fa_surf, 0, sizeof(fa_surf));
     memset(&fa_eol, 0, sizeof(fa_eol));
     memset(&fa_eol_syms, 0, sizeof(fa_eol_syms));
+    memset(&fa_sp, 0, sizeof(fa_sp));
+    memset(&fa_cn, 0, sizeof(fa_cn));
+    memset(&fa_ln, 0, sizeof(fa_ln));
     fa_inv.resize_addr = 0;
     fa_inv.resize_len  = 0;
     fa_inv.valid       = 0;
@@ -1346,11 +1429,16 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_goocb_thn = NULL;
     const SymEntry *s_gd = NULL;
     const SymEntry *s_ud = NULL;
+    const SymEntry *s_up = NULL;
     const SymEntry *s_fm = NULL;
     const SymEntry *s_surf_ld = NULL;
     const SymEntry *s_surf_up = NULL;
     const SymEntry *s_eol = NULL;
     const SymEntry *s_inv_rs = NULL;
+    const SymEntry *s_sp_upd = NULL;
+    const SymEntry *s_cn_nt = NULL;
+    const SymEntry *s_cn_sm = NULL;
+    const SymEntry *s_ln_area = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
     uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
@@ -1372,6 +1460,8 @@ static void fa_factorio_discover(void) {
             s_gd = &sym_table[i];
         } else if (!s_ud && strcmp(name, "_ZN19ElectricSourceGroup9useDemandEdR31ElectricNetworkStatisticsBuffer") == 0) {
             s_ud = &sym_table[i];
+        } else if (!s_up && strcmp(name, "_ZN19ElectricSourceGroup13useProductionEdR31ElectricNetworkStatisticsBuffer") == 0) {
+            s_up = &sym_table[i];
         } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
             s_fm = &sym_table[i];
         } else if (!s_surf_ld && strcmp(name, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
@@ -1382,6 +1472,14 @@ static void fa_factorio_discover(void) {
             s_eol = &sym_table[i];
         } else if (!s_inv_rs && strcmp(name, "_ZN9Inventory10resizeDataEt") == 0) {
             s_inv_rs = &sym_table[i];
+        } else if (!s_sp_upd && strcmp(name, "_ZN13SpacePlatform6updateEv") == 0) {
+            s_sp_upd = &sym_table[i];
+        } else if (!s_cn_nt && strcmp(name, "_ZN14CircuitNetwork8nextTickE7MapTick") == 0) {
+            s_cn_nt = &sym_table[i];
+        } else if (!s_cn_sm && strcmp(name, "_ZN13SignalMappingpLERKS_") == 0) {
+            s_cn_sm = &sym_table[i];
+        } else if (!s_ln_area && strcmp(name, "_ZNK15LogisticNetwork15isInNetworkAreaE11MapPosition") == 0) {
+            s_ln_area = &sym_table[i];
         } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
             fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
@@ -1430,8 +1528,12 @@ static void fa_factorio_discover(void) {
         uintptr_t ud_addr = exe_load_bias + (uintptr_t)s_ud->start;
         size_t ud_len = (size_t)(s_ud->end - s_ud->start);
         uintptr_t fm_addr = exe_load_bias + (uintptr_t)s_fm->start;
-        if (fa_decode_esg_getdemand((const uint8_t *)gd_addr, gd_len, gd_addr, &fa_en)) {
-            (void)fa_decode_esg_usedemand((const uint8_t *)ud_addr, ud_len, ud_addr, fm_addr, &fa_en);
+        if (fa_decode_esg_getdemand((const uint8_t *)gd_addr, gd_len, gd_addr, &fa_en) &&
+            fa_decode_esg_usedemand((const uint8_t *)ud_addr, ud_len, ud_addr, fm_addr, &fa_en) &&
+            s_up) {
+            uintptr_t up_addr = exe_load_bias + (uintptr_t)s_up->start;
+            size_t up_len = (size_t)(s_up->end - s_up->start);
+            (void)fa_decode_esg_useprod((const uint8_t *)up_addr, up_len, up_addr, fm_addr, &fa_en);
         }
     }
 
@@ -1463,13 +1565,45 @@ static void fa_factorio_discover(void) {
         fa_inv.resize_len  = flen;
         (void)fa_decode_inv_resize((const uint8_t *)addr, flen, &fa_inv);
     }
+    if (s_sp_upd) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_sp_upd->start;
+        size_t flen = (size_t)(s_sp_upd->end - s_sp_upd->start);
+        (void)fa_decode_sp_chunk_loop((const uint8_t *)addr, flen, addr, &fa_sp);
+    }
+    if (s_cn_nt && s_cn_sm) {
+        uintptr_t nt_addr = exe_load_bias + (uintptr_t)s_cn_nt->start;
+        size_t nt_len = (size_t)(s_cn_nt->end - s_cn_nt->start);
+        uintptr_t sm_addr = exe_load_bias + (uintptr_t)s_cn_sm->start;
+        size_t sm_len = (size_t)(s_cn_sm->end - s_cn_sm->start);
+        size_t pl = (sm_len >= 14U) ? fa_decode_prologue_len((const uint8_t *)sm_addr, sm_len) : 0U;
+        if (nt_len >= 64U && sm_len >= 17U && pl >= 14U &&
+            !fa_prologue_has_internal_target((const uint8_t *)sm_addr, pl, sm_len)) {
+            fa_cn.nt_addr = nt_addr;
+            fa_cn.nt_len  = nt_len;
+            fa_cn.sm_addr = sm_addr;
+            fa_cn.sm_len  = sm_len;
+            fa_cn.valid   = 1;
+        }
+    }
+    if (s_ln_area) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_ln_area->start;
+        size_t flen = (size_t)(s_ln_area->end - s_ln_area->start);
+        size_t pl = (flen >= 14U) ? fa_decode_prologue_len((const uint8_t *)addr, flen) : 0U;
+        if (flen >= 64U && pl >= 14U &&
+            !fa_prologue_has_internal_target((const uint8_t *)addr, pl, flen)) {
+            fa_ln.area_addr = addr;
+            fa_ln.area_len  = flen;
+            fa_ln.valid     = 1;
+        }
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
         (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
-         cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0)) {
+         cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
+         cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -1490,8 +1624,8 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,
-                      "en:gd=%d,ud=%d(src=0x%x/0x%x,str=%u,buf=0x%x,lim=0x%x,dr=0x%x,vb=0x%x,dt=0x%x,da=0x%x,eid=0x%x)",
-                      fa_en.gd_valid, fa_en.ud_valid,
+                      "en:gd=%d,ud=%d,up=%d(src=0x%x/0x%x,str=%u,buf=0x%x,lim=0x%x,dr=0x%x,vb=0x%x,dt=0x%x,da=0x%x,eid=0x%x)",
+                      fa_en.gd_valid, fa_en.ud_valid, fa_en.up_valid,
                       fa_en.sources_beg_off, fa_en.sources_end_off, fa_en.src_stride,
                       fa_en.src_buf_off, fa_en.limit_off, fa_en.drain_off,
                       fa_en.var_buf_off, fa_en.demand_total_off, fa_en.drain_applied_off,
@@ -1510,6 +1644,13 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       "eol:v=%d(N=%u,s=0x%x,c=0x%x) inv:v=%d(vt=%u)",
                       fa_eol.valid, fa_eol.list_count, fa_eol.entry_stride,
                       fa_eol.count_off, fa_inv.valid, fa_inv.nvtable);
+    }
+    if ((cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0) && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "sp:v=%d cn:v=%d ln:v=%d",
+                      fa_sp.valid, fa_cn.valid, fa_ln.valid);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

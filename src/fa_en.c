@@ -365,6 +365,109 @@ __attribute__((target("avx2"))) static double fa_esg_gd_branchless(void *g) { re
 __attribute__((target("avx2"))) static void   fa_esg_ud_nopf(void *g, double f, void *s) { fa_esg_usedemand_impl(g, f, s, 0); }
 __attribute__((target("avx2"))) static void   fa_esg_ud_pf(void *g, double f, void *s)   { fa_esg_usedemand_impl(g, f, s, 1); }
 
+__attribute__((target("avx2")))
+static void fa_esg_useprod_avx2(void *g_ptr, double factor, void *stats_ptr) {
+    if (!(factor > 0.0)) return;
+    uint8_t *g = (uint8_t *)g_ptr;
+    const uint32_t sb_off  = fa_en.sources_beg_off;
+    const uint32_t se_off  = fa_en.sources_end_off;
+    const uint32_t buf_off = fa_en.src_buf_off;
+    const uint32_t ol_off  = fa_en.out_limit_off;
+    const uint32_t pt_off  = fa_en.prod_total_off;
+    const uint32_t sp_off  = fa_en.stats_prod_off;
+
+    double limit = *(const double *)(g + ol_off);
+    if (limit == 0.0) goto prod_epilogue;
+
+    uint8_t *p   = *(uint8_t **)(g + sb_off);
+    uint8_t *end = *(uint8_t **)(g + se_off);
+    const __m256d vzero   = _mm256_setzero_pd();
+    const __m256d vfactor = _mm256_set1_pd(factor);
+    const __m256d vlimit  = _mm256_set1_pd(limit);
+
+    if (limit == DBL_MAX) {
+        if (factor == 1.0) {
+            while (p + 192 <= end) {
+                __m256d vbuf = _mm256_setr_pd(
+                    *(const double *)(p + buf_off),
+                    *(const double *)(p + 48 + buf_off),
+                    *(const double *)(p + 96 + buf_off),
+                    *(const double *)(p + 144 + buf_off));
+                fa_esg_ud_condstore_4(p, buf_off, vbuf, vzero);
+                p += 192;
+            }
+            while (p < end) {
+                double b = *(const double *)(p + buf_off);
+                fa_esg_ud_store_if_changed(p, buf_off, b, 0.0);
+                p += 48;
+            }
+        } else {
+            while (p + 192 <= end) {
+                __m256d vbuf = _mm256_setr_pd(
+                    *(const double *)(p + buf_off),
+                    *(const double *)(p + 48 + buf_off),
+                    *(const double *)(p + 96 + buf_off),
+                    *(const double *)(p + 144 + buf_off));
+                __m256d vnew = _mm256_sub_pd(vbuf, _mm256_mul_pd(vbuf, vfactor));
+                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
+                p += 192;
+            }
+            while (p < end) {
+                double b = *(const double *)(p + buf_off);
+                double nb = b - (b * factor);
+                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
+                p += 48;
+            }
+        }
+    } else {
+        if (factor == 1.0) {
+            while (p + 192 <= end) {
+                __m256d vbuf = _mm256_setr_pd(
+                    *(const double *)(p + buf_off),
+                    *(const double *)(p + 48 + buf_off),
+                    *(const double *)(p + 96 + buf_off),
+                    *(const double *)(p + 144 + buf_off));
+                __m256d vnew = _mm256_max_pd(_mm256_sub_pd(vbuf, vlimit), vzero);
+                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
+                p += 192;
+            }
+            while (p < end) {
+                double b = *(const double *)(p + buf_off);
+                double nb = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(b - limit), _mm_setzero_pd()));
+                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
+                p += 48;
+            }
+        } else {
+            while (p + 192 <= end) {
+                __m256d vbuf = _mm256_setr_pd(
+                    *(const double *)(p + buf_off),
+                    *(const double *)(p + 48 + buf_off),
+                    *(const double *)(p + 96 + buf_off),
+                    *(const double *)(p + 144 + buf_off));
+                __m256d vnew = _mm256_sub_pd(vbuf, _mm256_mul_pd(_mm256_min_pd(vbuf, vlimit), vfactor));
+                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
+                p += 192;
+            }
+            while (p < end) {
+                double b = *(const double *)(p + buf_off);
+                double t = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(b), _mm_set_sd(limit)));
+                double nb = b - (t * factor);
+                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
+                p += 48;
+            }
+        }
+    }
+
+prod_epilogue:
+    {
+        float total_f = (float)(*(const double *)(g + pt_off) * factor);
+        float *slot = ((en_flatmap_sub_fn)fa_en.flatmap_sub_fn)((uint8_t *)stats_ptr + sp_off,
+                                                                 g + fa_en.entity_id_off);
+        *slot += total_f;
+        *(double *)(g + pt_off) = -1.0;
+    }
+}
+
 static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
     uintptr_t page = addr & ~4095ULL;
     size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
@@ -397,11 +500,32 @@ static void install_en_detours(void) {
     if (fa_patch_entry_jmp(fa_en.gd_addr, (void *)gd_fn) &&
         fa_patch_entry_jmp(fa_en.ud_addr, (void *)ud_fn)) {
         en_detour_active = 1;
+        if (cfg_en_opt == 4 && fa_en.up_valid) {
+            if (fa_patch_entry_jmp(fa_en.up_addr, (void *)&fa_esg_useprod_avx2)) {
+                en_prod_active = 1;
+            }
+        }
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: en detour mprotect failed, skipped\n";
         fa_write_stderr(msg, sizeof(msg) - 1);
     }
 }
+
+#ifdef FA_TESTING
+void fa_test_en_setup_prod(uintptr_t flatmap_fn) {
+    fa_en.sources_beg_off = 0x28U;
+    fa_en.sources_end_off = 0x30U;
+    fa_en.src_buf_off     = 0x20U;
+    fa_en.out_limit_off   = 0x50U;
+    fa_en.prod_total_off  = 0x80U;
+    fa_en.stats_prod_off  = 0x18U;
+    fa_en.entity_id_off   = 0x08U;
+    fa_en.flatmap_sub_fn  = flatmap_fn;
+}
+void fa_test_esg_useprod(void *g, double factor, void *stats) {
+    fa_esg_useprod_avx2(g, factor, stats);
+}
+#endif
 #else
 static uint64_t en_stat_gd_blocks;
 static uint64_t en_stat_gd_zero_blocks;
