@@ -100,3 +100,16 @@ Branched from `origin/RC` (`1962159`). All benchmarks run remotely via `falloc_b
   - 9-way flag combo matrix (`2×1500`): `20261225T223045Z-1bfce9ffdb62` — paired with `CB_OPT=1 HUGE_TEXT=2`, reaches **`+3.49%` AMD / `+2.91%` Intel** over `baseline` (see table above).
 - **Decision:** Kept on `2.1.28-experiemental`.
 - **Follow-ups:** Add unit tests in `tests/` for `fa_decode_esg_getdemand`, `fa_decode_esg_usedemand`, `fa_build_trampoline`, and AVX2 vs scalar edge cases; investigate why `EN_OPT` loses ~`0.47%` on Intel `clux` vs `cb1_ht2` alone.
+
+---
+
+## Pending Benchmarks (Implemented, Awaiting Server Go-Ahead)
+
+Ready-to-run isolated screen config: `/home/rsttls/tmp/benchmarking/runs_ideas6789.toml` (all flags default to `0`, tested separately against `ctrl`: `FA_HUGE_TEXT=2 FA_CB_OPT=1 FA_EN_OPT=1`).
+
+- **Idea 6 — `FA_SURF_PART` (`82d49ef`):** Surface/SpacePlatform-partitioned arenas via auto-discovered `Surface::load` and `Surface::update` trampolines (`0`=off, `1`=all >= 64 B, `2`=classes >= 240 B, `3`=load-time only >= 64 B).
+- **Idea 9 — `FA_PACK_21` & `FA_CHURN_ISO` (`20ce4c2`):**
+  - `FA_PACK_21`: `1`=exact 2.1.28 tight slots (`464 B` for `Pipe`/`AsteroidCollector`, `624 B` for `Loader`/`Lab`), `2`=targeted `256 -> 320 B` odd-64B anti-aliasing for `Asteroid`/`LogisticCell`, `3`=both.
+  - `FA_CHURN_ISO`: `1`=Zone-1 tail slice isolation + 4-page slab cap for churn arenas, `2`=Zone-1 + disable `next_fit` + aggressive empty-slab recycle.
+- **Idea 7 — `FA_REPACK` (`1999d43`):** Single-pass, per-surface online linear repacking of strictly POD `Inventory::data` arrays (`item == nullptr`, valid owner, 8-byte `new[]` cookie preserved) at the start of `EntityOrderList::update` (`1`=entity-major, `2`=field-grouped).
+- **Idea 8 — `FA_SCOUT` (`1999d43`):** PDB-guided surgical entity prefetcher with auto-calibrated `Inventory::data` and non-constant 1-hop/2-hop child chasing (`1`=surgical `PREFETCHT2`, `2`=children-only `PREFETCHT2`, `3`=full surgical `PREFETCHT0`, `4`=hot-entity-list-filtered `PREFETCHT2`). Optional `FA_SCOUT_LEAD_KB` (default `512`) and `FA_SCOUT_CPU` (default auto L3 peer).
