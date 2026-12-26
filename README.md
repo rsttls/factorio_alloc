@@ -22,7 +22,17 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-Release benchmarks are in progress. See [benchmarks](docs/BENCHMARKS.md) for methodology.
+In the initial Linux benchmarks (Factorio 2.1.28 headless, one unmodded save, Intel Core i7-12700KF and AMD Ryzen 5 5500), falloc delivered the following UPS improvements:
+
+| Configuration | vs glibc | vs best tested mimalloc |
+| :--- | ---: | ---: |
+| Core falloc (THP) | +20.60% | +4.96% |
+| Core falloc (1 GiB huge pages) | +21.22% | +5.50% |
+| falloc (huge pages + optional optimizations) | **+25.78%** | **+9.48%** |
+
+These are geometric means across the two CPUs. The mimalloc baseline is mimalloc 3.7 with huge pages and purging disabled, the fastest tested mimalloc configuration on both machines. All 160 benchmark runs produced matching simulation checksums.
+
+See [benchmarks](docs/BENCHMARKS.md) for detailed per-CPU results, the save download and methodology.
 
 ## Compatibility
 
@@ -70,11 +80,13 @@ LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
 
-Additional optimization flags can be specified before `LD_PRELOAD`. For example:
+Additional optimization flags can be specified before `LD_PRELOAD`. For example, on an AMD CPU:
 
 ```bash
 FA_HUGE_TEXT=2 FA_CB_OPT=2 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 ```
+
+For Intel CPUs, replace `FA_CB_OPT=2` with `FA_CB_OPT=1` as a starting point.
 
 ### Standalone and headless Factorio
 
@@ -84,7 +96,7 @@ From your Factorio installation directory:
 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
 ```
 
-To enable optional optimizations and allocator statistics:
+To enable optional optimizations and allocator statistics (AMD example; use `FA_CB_OPT=1` on Intel):
 
 ```bash
 FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_STATS=1 \
@@ -119,7 +131,16 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 - `FA_HUGE_TEXT`: remaps eligible executable segments using transparent huge pages (`1` for executable segments, `2` also for read-only segments).
 - `FA_CB_OPT`: batches control behavior updates (`1` temporal prefetching, `2` non-temporal body prefetching, `3` batching only). Primarily benefits circuit- and combinator-heavy Factorio 2.x factories.
 
-Both features are disabled by default. See the [configuration reference](docs/CONFIGURATION.md) for all settings. Final recommended configurations are pending benchmark results.
+Both features are disabled by default. For users who want to enable the optional optimizations, the recommended starting points are:
+
+| CPU | Optional settings |
+| :--- | :--- |
+| AMD | `FA_CB_OPT=2 FA_HUGE_TEXT=2` |
+| Intel | `FA_CB_OPT=1 FA_HUGE_TEXT=2` |
+
+These settings reflect the current tuning recommendations and were used in the documented AMD and Intel benchmarks, respectively. The initial benchmark batch does not compare CB1 and CB2 head-to-head on either CPU. Actual performance depends on your processor and save; benchmark both modes to find the best configuration for your workload.
+
+See the [configuration reference](docs/CONFIGURATION.md) for all settings.
 
 ## Documentation
 
