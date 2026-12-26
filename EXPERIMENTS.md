@@ -541,6 +541,35 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 21 — `FA_CRAFT_OPT`: Share repeated crafting setup across identical machines (Idea #18)
+- **Commits:** `034caee` (initial `FA_CRAFT_OPT` implementation + `craft_opt` tests), `bef7d12` (capture CraftingMachine vtable `STT_OBJECT` symbols in `src/fa_sym.c` + harden decoder).
+- **Files:** `src/fa_craft.c`, `src/fa_factorio.c`, `src/fa_sym.c`, `src/fa_types.h`, `src/fa_alloc.c`, `factorio_alloc.c`, `tests/cases/craft_opt.c`.
+- **Goal:** Patch the 4-byte `int32_t` jump-table entry `jt[1]` of `CraftingMachine::craftWithCurrentRecipe()`'s electric energy-source case (in `.rodata`, before `remap_exe_huge_segments()`) to jump to a W^X 2-page near-`mmap` stub (Page 0 RX, Page 1 RW 64 B cache). All addresses, offsets, constants (`10000.0`, `1.0`, `60.0`), and vtables (`AssemblingMachine`, `Furnace`, `RocketSilo`) are dynamically discovered and verified.
+- **Modes (`FA_CRAFT_OPT`, default `0`):** `0`=off, `1`=live full (uncached SSE2 `cvtdq2pd/divpd/addpd/mulpd`, Exit 1), `2`=read-only diagnostic telemetry + bitwise shadow verifier, `3`=live full fused (adds fused `{prod, step}` `divpd` on Exit 2 when `craftingProgress != 0`), `4`=checked full (1-entry 64 B cache in Page 1 RW, 0 divisions on hit, cleared on `fork()`).
+- **Verification:** `make` + `make portable` clean with `-Wall -Wextra -Werror`, `check_prologue.sh` `ok` on both `.so` files, `PASS craft_opt` across modes 1–4 (`FA_SYM=1` and `FA_SYM=0`), and local ELF decode test `PASS test_craft_elf_decode` (`decode=1 valid=1 fail_step=0 has_zero_emiss=1 silo=1`).
+- **Stage A1 — Intel 4-save diagnostic (`20261226T233309Z-c108af85b298`, `1×300`, `FA_CRAFT_OPT=2`, `FA_STATS=2`):**
+  - Clean activation on all 4 saves: `craft:v=1(on=1,mode=2,err=0,em0=1,silo=1)`, **`shadow_mismatch=0`**, **`other_tid=0`**, **`bad=0/0`**, **`v_other=0`** across **4,968,917** live visits, and **99.998% full power** (`part_pow = 41 / 3 / 0 / 65`).
+
+| Save | Total visits (`/t`) | `poll0` | `poll_em0` | `poll_act` (%) | `qual_live` (`/t`) | `qual_full` (`/t`) | `hit1_full` | `hit4_full` | `rec_chg` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `1,175,587` (`3,919`) | `366,760` | `3,480` | `805,347` (`68.5%`) | `370,199` (`1,234`) | `360,412` (`1,201`) | `58.2%` | `70.9%` | `10,217` |
+| `dmb_abucnasty_2026_08_28` | `967,858` (`3,226`) | `339,612` | `8,309` | `619,937` (`64.1%`) | `347,918` (`1,160`) | `337,028` (`1,123`) | `59.5%` | `73.0%` | `3,925` |
+| `mrx8024-8M-ammo` | `913,201` (`3,044`) | `116,542` | `11,083` | `785,576` (`86.0%`) | `127,625` (`425`) | `125,575` (`419`) | `78.3%` | `84.9%` | `4,043` |
+| `mrx8024-8M-prom` | `1,912,271` (`6,374`) | `667,234` | `35,766` | `1,209,271` (`63.2%`) | `702,935` (`2,343`) | `681,198` (`2,271`) | `64.6%` | `77.2%` | `21,331` |
+
+- **Stage A2 — Intel 2-save live ablation (`20261226T233610Z-1a111375f1fb`, `1×600`, `--timings all`, `FA_STATS=0`, `8/8 complete`):**
+
+| Run | Mode | `abucnasty` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean | `Asm+Fur` ms/t (`abucnasty` / `8M-prom`, ticks 100–599) |
+|---|---|---:|---:|---:|---|
+| `run0` | `ctrl_craft0` (`FA_CRAFT_OPT=0`) | `141.62` (`+0.00%`) | `62.71` (`+0.00%`) | **`+0.00%`** | `1.1234 (+0.00%)` / `1.7090 (+0.00%)` |
+| `run1` | `craft1_live` (`FA_CRAFT_OPT=1`) | `141.69` (`+0.05%`) | `62.78` (`+0.10%`) | **`+0.08%`** | `1.1271 (+0.33%)` / `1.7054 (-0.21%)` |
+| `run2` | `craft3_fused` (`FA_CRAFT_OPT=3`) | `141.84` (`+0.16%`) | `62.77` (`+0.08%`) | **`+0.12%`** | `1.1231 (-0.03%)` / `1.7039 (-0.30%)` |
+| `run3` | `craft4_cache1` (`FA_CRAFT_OPT=4`) | `141.73` (`+0.08%`) | `62.79` (`+0.13%`) | **`+0.11%`** | `1.1273 (+0.34%)` / `1.7071 (-0.11%)` |
+
+- **Decision:** Null / below budget — **do not enable, skip Stage B/C, no standalone branch.** Three empirical blockers cap the opportunity far below the `+0.6%` bar: (1) only **3,044–6,374** total active electric visits/tick (6×–10× below §18's 14k–57k visits/tick target), (2) **63–86%** of visits have active pollution (`poll_act`), and (3) **29–33%** finish a craft every tick, plus 1-entry cache hit rates are only **58.2%–78.3%**. Kept opt-in (`FA_CRAFT_OPT=0`) on `2.1.28-experiemental`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
