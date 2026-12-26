@@ -64,6 +64,9 @@ static int ensure_init(void) {
         cfg_ac_opt       = target_proc ? env_flag("FA_AC_OPT", 0) : 0;
         cfg_coloc_opt    = target_proc ? env_flag("FA_COLOC_OPT", 0) : 0;
         cfg_radar_opt    = target_proc ? env_flag("FA_RADAR_OPT", 0) : 0;
+        cfg_phase_opt    = target_proc ? env_flag("FA_PHASE_OPT", 0) : 0;
+        cfg_phase_eol_pf = target_proc ? env_flag("FA_PHASE_EOL_PF", 0) : 0;
+        cfg_phase_diag   = target_proc ? env_flag("FA_PHASE_DIAG", 0) : 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
@@ -74,6 +77,9 @@ static int ensure_init(void) {
         if (cfg_ac_opt < 0 || cfg_ac_opt > 2) cfg_ac_opt = 0;
         if (cfg_coloc_opt < 0 || cfg_coloc_opt > 3) cfg_coloc_opt = 0;
         if (cfg_radar_opt < 0 || cfg_radar_opt > 3) cfg_radar_opt = 0;
+        if (fa_phase_decode_flag(cfg_phase_opt) < 0) cfg_phase_opt = 0;
+        if (cfg_phase_eol_pf < 0 || cfg_phase_eol_pf > 1) cfg_phase_eol_pf = 0;
+        if (cfg_phase_diag < 0 || cfg_phase_diag > 1) cfg_phase_diag = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
         if (cfg_pack_21 < 0 || cfg_pack_21 > 3) cfg_pack_21 = 0;
         if (cfg_churn_iso < 0 || cfg_churn_iso > 2) cfg_churn_iso = 0;
@@ -130,7 +136,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -491,8 +497,9 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
         fa_factorio_discover();
+        if (cfg_phase_opt > 0) install_phase_opt();
         if (cfg_cb_opt > 0) install_cbm_detour();
         if (cfg_en_opt > 0 || cfg_en_sparse > 0) install_en_detours();
         if (cfg_surf_part > 0) install_surf_detours();
@@ -555,6 +562,11 @@ static void on_exit_stats(void) {
         fa_radar_format_stats(rbuf, sizeof(rbuf));
         if (rbuf[0]) fa_write_stderr(rbuf, strlen(rbuf));
     }
+    if (cfg_stats >= 2 && (phase_opt_active || cfg_phase_diag > 0)) {
+        char pbuf[512];
+        fa_phase_format_stats(pbuf, sizeof(pbuf));
+        if (pbuf[0]) fa_write_stderr(pbuf, strlen(pbuf));
+    }
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     size_t psize = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -566,7 +578,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -593,7 +605,8 @@ static void on_exit_stats(void) {
         cfg_sp_opt, sp_opt_active,
         cfg_cn_opt, cn_opt_active,
         cfg_ln_opt, ln_opt_active,
-        cfg_radar_opt, radar_opt_active);
+        cfg_radar_opt, radar_opt_active,
+        cfg_phase_opt, phase_opt_active, (unsigned)phase_opt_bytes, cfg_phase_eol_pf);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
@@ -812,6 +825,13 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
         }
         pidx = (uint32_t)np;
         size_t slab_bytes = (size_t)spages << PAGE_SHIFT;
+        size_t phase = a->slot_phase;
+        if (__builtin_expect(phase >= slab_bytes || slab_bytes - phase < a->slot_size, 0)) {
+            futex_unlock(&a->lock);
+            pool_free_pages(pidx, spages);
+            return os_fallback_alloc(req_size, align, zero);
+        }
+        size_t avail_bytes = slab_bytes - phase;
         int want_ckb = (!a->no_color && cfg_color_kb > 0 && spages >= 8U);
         if (want_ckb && cfg_even_color) {
             // Odd-64B classes (>= 192 B) already sweep all L1d/L2 sets naturally;
@@ -821,20 +841,37 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
             if (is_odd64) want_ckb = 0;
         }
         size_t min_slack = want_ckb ? ((size_t)cfg_color_kb << 10) : 0ULL;
-        size_t max_slack = (slab_bytes >> 4) & ~63ULL;
+        size_t max_slack = (avail_bytes >> 4) & ~63ULL;
+        if (max_slack > avail_bytes - a->slot_size) {
+            max_slack = (avail_bytes - a->slot_size) & ~63ULL;
+        }
         if (min_slack > max_slack) min_slack = max_slack;
 
-        uint32_t nslots = (uint32_t)((slab_bytes - min_slack) / a->slot_size);
-        if (nslots == 0U) nslots = 1U;
-        size_t tail_slack = slab_bytes - (size_t)nslots * a->slot_size;
-
-        uint16_t bias = 0;
-        if (!a->no_color && cfg_slack_col && tail_slack >= 64ULL) {
-            uint32_t max_lines = (uint32_t)(tail_slack >> 6);
-            if (max_lines > 1023U) max_lines = 1023U;
-            uint32_t seq = a->color_seq++;
-            bias = (uint16_t)(((seq * 29U) % (max_lines + 1U)) << 6);
+        uint32_t nslots = (uint32_t)((avail_bytes - min_slack) / a->slot_size);
+        if (__builtin_expect(nslots == 0U, 0)) {
+            futex_unlock(&a->lock);
+            pool_free_pages(pidx, spages);
+            return os_fallback_alloc(req_size, align, zero);
         }
+        size_t tail_slack = avail_bytes - (size_t)nslots * a->slot_size;
+
+        size_t color_off = 0;
+        if (!a->no_color && cfg_slack_col && tail_slack >= 64ULL) {
+            size_t max_lines = tail_slack >> 6;
+            size_t bias_lines = ((size_t)UINT16_MAX - phase) >> 6;
+            if (max_lines > bias_lines) max_lines = bias_lines;
+            if (max_lines > 1023ULL) max_lines = 1023ULL;
+            uint32_t seq = a->color_seq++;
+            color_off = (size_t)(((seq * 29U) % ((uint32_t)max_lines + 1U)) << 6);
+        }
+        size_t bias_sz = color_off + phase;
+        if (__builtin_expect(bias_sz > UINT16_MAX ||
+                             bias_sz + (size_t)nslots * a->slot_size > slab_bytes, 0)) {
+            futex_unlock(&a->lock);
+            pool_free_pages(pidx, spages);
+            return os_fallback_alloc(req_size, align, zero);
+        }
+        uint16_t bias = (uint16_t)bias_sz;
 
         uint32_t full_w = nslots >> 6;
         uint32_t rem_b  = nslots & 63U;
@@ -961,6 +998,19 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
     if (__builtin_expect(tls_coloc.active, 0)) {
         void *fp = fused_alloc_slow(size, zero, caller);
         if (fp) return fp;
+    }
+    if (__builtin_expect(phase_inserter_arena != 0xFFFFU && size == fa_phase.req_size, 0)) {
+        int is_loader = (caller == fa_phase.loader_ret_pc);
+        int is_create = (fa_phase.create_ret_pc && caller == fa_phase.create_ret_pc);
+        if (is_loader || is_create) {
+            void *p = arena_alloc(phase_inserter_arena, size, zero);
+            if (__builtin_expect(cfg_stats >= 2 && p != NULL, 0)) {
+                if (is_loader) __atomic_fetch_add(&phase_stat_loader_allocs, 1ULL, __ATOMIC_RELAXED);
+                else           __atomic_fetch_add(&phase_stat_create_allocs, 1ULL, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&phase_stat_alloc_mod64[fa_phase_mod64_bucket((uintptr_t)p)], 1ULL, __ATOMIC_RELAXED);
+            }
+            return p;
+        }
     }
     int bclass = pick_base_class(size);
     if (__builtin_expect(bclass < 0, 0)) {

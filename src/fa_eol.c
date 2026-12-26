@@ -271,7 +271,7 @@ static inline __attribute__((always_inline)) void eol_pf_w(const void *p, int us
 // ----------------------------------------------------------------------------
 // 1. Inserter (node_off = 0xb8)
 // ----------------------------------------------------------------------------
-static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *sent, void **iter_ptr, int deep, int use_w) {
+static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *sent, void **iter_ptr, int deep, int use_w, int pf_2a0, int diag) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.inserter_upd;
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
@@ -296,6 +296,7 @@ static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *se
                     eol_pf_w(e2 + 0x1c0, use_w);
                     eol_pf_w(e2 + 0x240, use_w);
                     __builtin_prefetch(e2 + 0x280, 0, 3);
+                    if (pf_2a0) __builtin_prefetch(e2 + 0x2a0, 0, 3);
                     void *n3 = *(void *const *)n2;
                     if (n3 != sent) __builtin_prefetch(n3, 0, 3);
                 } else {
@@ -326,6 +327,41 @@ static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *se
                 }
             }
         }
+        if (diag) {
+            const uint8_t *ent = (const uint8_t *)cur - 0xb8;
+            phase_diag_visits++;
+            phase_diag_mod64[fa_phase_mod64_bucket((uintptr_t)ent)]++;
+            uintptr_t off = (uintptr_t)ent - (uintptr_t)pool_base;
+            size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+            if (off < psz && phase_inserter_arena != 0xFFFFU) {
+                uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+                uint8_t pkind = page_metas[pidx].kind;
+                if (pkind == KIND_SLAB_HEAD || pkind == KIND_SLAB_TAIL) {
+                    uint32_t head = page_metas[pidx].head_page;
+                    if (page_metas[head].arena_id == phase_inserter_arena) {
+                        phase_diag_in_arena++;
+                    }
+                }
+            }
+            if (n1 != sent) {
+                uintptr_t a = (uintptr_t)cur;
+                uintptr_t b = (uintptr_t)n1;
+                uintptr_t d = (a > b) ? (a - b) : (b - a);
+                if (d == 704U) phase_diag_dist_stride++;
+                else if (d <= (64ULL << 10)) phase_diag_dist_64k++;
+                else if (d <= (2ULL << 20)) phase_diag_dist_2m++;
+                else phase_diag_dist_far++;
+            }
+            uint16_t flg = *(const uint16_t *)(ent + 0x1c4);
+            if (!(flg & 0x40U) && (flg & 0x04U)) phase_diag_moving_flag++;
+            const uint8_t *es = *(const uint8_t *const *)(ent + 0x258);
+            if (es) {
+                uint8_t et = *(es + 0x10);
+                phase_diag_es_type[(et <= 4U) ? et : 5U]++;
+            } else {
+                phase_diag_es_type[5]++;
+            }
+        }
         upd((uint8_t *)cur - 0xb8);
         cur = *iter_ptr;
         count++;
@@ -333,9 +369,12 @@ static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *se
     return count;
 }
 
-static uint32_t fa_eol_inserter_d2(void *s, void **it)  { return eol_inserter_impl(s, it, 0, 0); }
-static uint32_t fa_eol_inserter_d2w(void *s, void **it) { return eol_inserter_impl(s, it, 0, 1); }
-static uint32_t fa_eol_inserter_d3(void *s, void **it)  { return eol_inserter_impl(s, it, 1, 0); }
+static uint32_t fa_eol_inserter_d2(void *s, void **it)          { return eol_inserter_impl(s, it, 0, 0, 0, 0); }
+static uint32_t fa_eol_inserter_d2_2a0(void *s, void **it)      { return eol_inserter_impl(s, it, 0, 0, 1, 0); }
+static uint32_t fa_eol_inserter_d2_diag(void *s, void **it)     { return eol_inserter_impl(s, it, 0, 0, 0, 1); }
+static uint32_t fa_eol_inserter_d2_2a0_diag(void *s, void **it) { return eol_inserter_impl(s, it, 0, 0, 1, 1); }
+static uint32_t fa_eol_inserter_d2w(void *s, void **it)         { return eol_inserter_impl(s, it, 0, 1, 0, 0); }
+static uint32_t fa_eol_inserter_d3(void *s, void **it)          { return eol_inserter_impl(s, it, 1, 0, 0, 0); }
 
 // ----------------------------------------------------------------------------
 // 2. AssemblingMachine (node_off = 0xb8, vcall vt[0x12d8 / 8])
@@ -1457,6 +1496,11 @@ static void install_eol_opt_detours(void) {
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
         if ((mask & (1U << i)) && br[i].valid) {
             void *fn = deep ? fns_d3[i] : (use_w ? fns_d2w[i] : fns_d2[i]);
+            if (i == EOL_IDX_INSERTER && !deep && !use_w) {
+                if (cfg_phase_eol_pf && cfg_phase_diag) fn = (void *)&fa_eol_inserter_d2_2a0_diag;
+                else if (cfg_phase_eol_pf)              fn = (void *)&fa_eol_inserter_d2_2a0;
+                else if (cfg_phase_diag)                fn = (void *)&fa_eol_inserter_d2_diag;
+            }
             ok += install_eol_one_bridge(&br[i], fn);
         }
     }

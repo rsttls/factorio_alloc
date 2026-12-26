@@ -497,6 +497,49 @@ int fa_test_decode_inv_resize(const uint8_t *code, size_t len, uint32_t *out_fie
     return 1;
 }
 
+int fa_test_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
+                            uintptr_t znwm_addr, uintptr_t *out_ret_pc, uint32_t *out_size) {
+    return fa_decode_new_call(code, len, base, znwm_addr, out_ret_pc, out_size);
+}
+
+int fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
+                              uint32_t req_size, int phase_flag) {
+    ensure_init();
+    int prev_target = cfg_target_proc;
+    int prev_unwrap = cfg_unwrap;
+    int prev_phase  = cfg_phase_opt;
+    FaPhaseInfo prev_info = fa_phase;
+    cfg_target_proc = 1;
+    cfg_unwrap = 1;
+    cfg_phase_opt = phase_flag;
+    fa_phase.loader_ret_pc = loader_ret_pc;
+    fa_phase.create_ret_pc = create_ret_pc;
+    fa_phase.req_size = req_size;
+    fa_phase.valid = 1;
+    install_phase_opt();
+    int aid = (phase_inserter_arena != 0xFFFFU) ? (int)phase_inserter_arena : -1;
+    cfg_target_proc = prev_target;
+    cfg_unwrap = prev_unwrap;
+    cfg_phase_opt = prev_phase;
+    if (aid < 0) fa_phase = prev_info;
+    return aid;
+}
+
+int fa_test_arena_phase(int aid) {
+    if (aid < 0 || aid >= (int)MAX_ARENAS) return -1;
+    return (int)arenas[aid].slot_phase;
+}
+
+uint16_t fa_test_slab_bias(const void *p) {
+    if (!p) return 0;
+    size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
+    uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
+    if (off >= psz) return 0;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    uint32_t head = page_metas[pidx].head_page;
+    return page_metas[head].base_bias;
+}
+
 
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"

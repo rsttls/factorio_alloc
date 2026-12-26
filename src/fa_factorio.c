@@ -1726,6 +1726,45 @@ static int fa_decode_chart_being_processed(const uint8_t *code, size_t len,
     return 1;
 }
 
+static int fa_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
+                              uintptr_t znwm_addr, uintptr_t *out_ret_pc,
+                              uint32_t *out_size) {
+    if (!code || len == 0 || !znwm_addr) return 0;
+    size_t limit = (len < 96U) ? len : 96U;
+    size_t off = 0;
+    uint32_t last_rdi_imm = 0;
+    int have_rdi = 0;
+    while (off < limit) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + off, len - off, &ins) || ins.len == 0) return 0;
+        if (ins.is_ret) return 0;
+        if (ins.is_branch && ins.op != 0xe8) return 0;
+
+        if (ins.len == 5 && code[off] == 0xbf) {
+            memcpy(&last_rdi_imm, code + off + 1, 4);
+            have_rdi = 1;
+        } else if (ins.len == 7 && code[off] == 0x48 && code[off + 1] == 0xc7 &&
+                   code[off + 2] == 0xc7) {
+            memcpy(&last_rdi_imm, code + off + 3, 4);
+            have_rdi = 1;
+        } else if (ins.len == 5 && code[off] == 0xe8) {
+            int32_t rel = 0;
+            memcpy(&rel, code + off + 1, 4);
+            uintptr_t target = base + off + 5U + (uintptr_t)(intptr_t)rel;
+            if (target == znwm_addr && have_rdi &&
+                last_rdi_imm >= 256U && last_rdi_imm <= 4096U &&
+                (last_rdi_imm & 63U) == 0U) {
+                if (out_ret_pc) *out_ret_pc = base + off + 5U;
+                if (out_size)   *out_size   = last_rdi_imm;
+                return 1;
+            }
+            return 0;
+        }
+        off += ins.len;
+    }
+    return 0;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -1738,6 +1777,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_cn, 0, sizeof(fa_cn));
     memset(&fa_ln, 0, sizeof(fa_ln));
     memset(&fa_radar, 0, sizeof(fa_radar));
+    memset(&fa_phase, 0, sizeof(fa_phase));
     fa_inv.resize_addr = 0;
     fa_inv.resize_len  = 0;
     fa_inv.valid       = 0;
@@ -1774,6 +1814,9 @@ static void fa_factorio_discover(void) {
 
     const SymEntry *s_ln_area = NULL;
     const SymEntry *s_radar_bp = NULL;
+    const SymEntry *s_znwm = NULL;
+    const SymEntry *s_ins_loader = NULL;
+    const SymEntry *s_ins_create = NULL;
     const SymEntry *s_ac = NULL;
     const SymEntry *s_ac_add = NULL;
     uint32_t eol_cnt = 0;
@@ -1821,6 +1864,12 @@ static void fa_factorio_discover(void) {
             s_ln_area = &sym_table[i];
         } else if (!s_radar_bp && strcmp(name, "_ZNK5Chart14beingProcessedERK13ChunkPosition") == 0) {
             s_radar_bp = &sym_table[i];
+        } else if (!s_znwm && strcmp(name, "_Znwm") == 0) {
+            s_znwm = &sym_table[i];
+        } else if (!s_ins_loader && strcmp(name, coloc_loader_syms[COLOC_INSERTER]) == 0) {
+            s_ins_loader = &sym_table[i];
+        } else if (!s_ins_create && strcmp(name, "_ZNK17InserterPrototype14createInternalERK24EntityCreationParameters") == 0) {
+            s_ins_create = &sym_table[i];
         } else if (!s_ac && strcmp(name, "_ZN13SpacePlatform25prospectChunksToCollectorER17AsteroidCollector") == 0) {
             s_ac = &sym_table[i];
         } else if (!s_ac_add && strcmp(name, "_ZN17AsteroidCollector19addProspectiveChunkER13AsteroidChunk7MapTick") == 0) {
@@ -2000,6 +2049,28 @@ static void fa_factorio_discover(void) {
         size_t flen = (size_t)(s_radar_bp->end - s_radar_bp->start);
         (void)fa_decode_chart_being_processed((const uint8_t *)addr, flen, addr, &fa_radar);
     }
+    if (s_znwm && s_ins_loader) {
+        uintptr_t znwm_addr = exe_load_bias + (uintptr_t)s_znwm->start;
+        uintptr_t ld_addr = exe_load_bias + (uintptr_t)s_ins_loader->start;
+        size_t ld_len = (size_t)(s_ins_loader->end - s_ins_loader->start);
+        uintptr_t ret_pc = 0;
+        uint32_t req_sz = 0;
+        if (fa_decode_new_call((const uint8_t *)ld_addr, ld_len, ld_addr, znwm_addr, &ret_pc, &req_sz)) {
+            fa_phase.loader_ret_pc = ret_pc;
+            fa_phase.req_size      = req_sz;
+            fa_phase.valid         = 1;
+            if (s_ins_create) {
+                uintptr_t cr_addr = exe_load_bias + (uintptr_t)s_ins_create->start;
+                size_t cr_len = (size_t)(s_ins_create->end - s_ins_create->start);
+                uintptr_t cr_ret = 0;
+                uint32_t cr_sz = 0;
+                if (fa_decode_new_call((const uint8_t *)cr_addr, cr_len, cr_addr, znwm_addr, &cr_ret, &cr_sz) &&
+                    cr_sz == req_sz) {
+                    fa_phase.create_ret_pc = cr_ret;
+                }
+            }
+        }
+    }
     if (s_ac && s_ac_add) {
         uintptr_t ac_addr = exe_load_bias + (uintptr_t)s_ac->start;
         size_t ac_len = (size_t)(s_ac->end - s_ac->start);
@@ -2007,6 +2078,11 @@ static void fa_factorio_discover(void) {
         (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
     }
     if (cfg_coloc_opt > 0) {
+        if (s_ins_loader && !fa_coloc.loader_valid[COLOC_INSERTER]) {
+            fa_coloc.loader[COLOC_INSERTER].start = exe_load_bias + (uintptr_t)s_ins_loader->start;
+            fa_coloc.loader[COLOC_INSERTER].end   = exe_load_bias + (uintptr_t)s_ins_loader->end;
+            fa_coloc.loader_valid[COLOC_INSERTER] = 1U;
+        }
         if (s_inv_rs && !fa_coloc.child_valid[0]) {
             fa_coloc.child[0].start = exe_load_bias + (uintptr_t)s_inv_rs->start;
             fa_coloc.child[0].end   = exe_load_bias + (uintptr_t)s_inv_rs->end;
@@ -2025,7 +2101,8 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_en_sparse == 0 && cfg_surf_part == 0 &&
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
-         cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0)) {
+         cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
+         cfg_phase_opt == 0 && cfg_phase_diag == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -2103,6 +2180,15 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "radar:v=%d(on=%d,mode=%d,len=%zu)",
                       fa_radar.valid, radar_opt_active, cfg_radar_opt, fa_radar.func_len);
+    }
+    if ((cfg_phase_opt > 0 || cfg_phase_diag > 0) && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "phase:v=%d(on=%d,ph=%u,sz=%u,aid=%u,cr=%d)",
+                      fa_phase.valid, phase_opt_active, (unsigned)phase_opt_bytes,
+                      fa_phase.req_size, (unsigned)phase_inserter_arena,
+                      fa_phase.create_ret_pc != 0);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

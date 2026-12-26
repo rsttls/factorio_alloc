@@ -84,6 +84,7 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t   min_slab_pages;
     uint8_t   is_nursery;
     uint8_t   no_color;
+    uint8_t   slot_phase;     // 0, 16, 32, or 48 B intra-cache-line phase shift (uses tail pad)
 } Arena;
 _Static_assert(sizeof(Arena) == 64, "Arena must remain 64 bytes");
 
@@ -258,6 +259,12 @@ static int            cfg_coloc_opt    = 0;  // 0=off, 1=all 5, 2=4 excl. Insert
 static int            coloc_detour_active = 0;
 static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
 static int            radar_opt_active = 0;
+static int            cfg_phase_opt    = 0;  // 0=off, 1=phase 0B, 2|16=16B, 3|32=32B, 4|48=48B
+static int            cfg_phase_eol_pf = 0;  // 0=off, 1=also prefetch e2+0x2a0 in Inserter EOL
+static int            cfg_phase_diag   = 0;  // 0=off, 1=sample Inserter EOL layout/distances
+static int            phase_opt_active = 0;
+static uint8_t        phase_opt_bytes  = 0;
+static uint16_t       phase_inserter_arena = 0xFFFFU;
 static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
@@ -566,6 +573,28 @@ typedef struct {
 } FaRadarInfo;
 
 static FaRadarInfo fa_radar;
+
+typedef struct {
+    uintptr_t loader_ret_pc;
+    uintptr_t create_ret_pc;
+    uint32_t  req_size;
+    int       valid;
+} FaPhaseInfo;
+
+static FaPhaseInfo fa_phase;
+
+static uint64_t phase_stat_loader_allocs;
+static uint64_t phase_stat_create_allocs;
+static uint64_t phase_stat_alloc_mod64[5];
+static uint64_t phase_diag_visits;
+static uint64_t phase_diag_in_arena;
+static uint64_t phase_diag_mod64[5];
+static uint64_t phase_diag_dist_stride;
+static uint64_t phase_diag_dist_64k;
+static uint64_t phase_diag_dist_2m;
+static uint64_t phase_diag_dist_far;
+static uint64_t phase_diag_moving_flag;
+static uint64_t phase_diag_es_type[6];
 
 // Surface discovery metadata (used only when FA_SURF_PART > 0).
 typedef struct {

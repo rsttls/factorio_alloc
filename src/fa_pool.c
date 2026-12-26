@@ -456,6 +456,7 @@ static void init_arena(uint16_t aid, uint8_t bclass, uint32_t slot_size,
     a->min_slab_pages = (slot_size <= 1024U) ? 1U : (uint8_t)MED_SLAB_PAGES;
     a->is_nursery     = is_nursery;
     a->no_color       = 0;
+    a->slot_phase     = 0;
 }
 
 static WtlsCache *wtls_alloc_cache(void) {

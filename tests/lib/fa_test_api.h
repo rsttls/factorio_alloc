@@ -96,6 +96,12 @@ FA_TEST_HOOK void     fa_test_scout_begin_eol(void *arr, void *iter);
 FA_TEST_HOOK void     fa_test_scout_end_eol(void);
 FA_TEST_HOOK int      fa_test_decode_eol(const uint8_t *code, size_t len, uint32_t *out_stride, uint32_t *out_cnt_off);
 FA_TEST_HOOK int      fa_test_decode_inv_resize(const uint8_t *code, size_t len, uint32_t *out_fields5);
+FA_TEST_HOOK int      fa_test_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
+                                              uintptr_t znwm_addr, uintptr_t *out_ret_pc, uint32_t *out_size);
+FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
+                                                uint32_t req_size, int phase_flag);
+FA_TEST_HOOK int      fa_test_arena_phase(int aid);
+FA_TEST_HOOK uint16_t fa_test_slab_bias(const void *p);
 #ifdef __cplusplus
 }
 #endif
