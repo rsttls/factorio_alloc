@@ -49,6 +49,8 @@
 #define KIND_SLAB_TAIL    2
 #define KIND_LARGE_HEAD   3
 #define KIND_LARGE_TAIL   4
+#define KIND_FUSED_HEAD   5
+#define KIND_FUSED_TAIL   6
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap storage (bm[-1] holds bm_cap); preserved across reuse
@@ -249,6 +251,8 @@ static int            cfg_ln_opt       = 0;  // 0=off, 1=LogisticNetwork::isInNe
 static int            ln_opt_active    = 0;
 static int            cfg_ac_opt       = 0;  // 0=off, 1=AVX2 4-wide, 2=scalar C ref
 static int            ac_detour_active = 0;
+static int            cfg_coloc_opt    = 0;  // 0=off, 1=all 5, 2=4 excl. Inserter, 3=CraftingMachine+Lab
+static int            coloc_detour_active = 0;
 static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
@@ -434,6 +438,58 @@ typedef struct {
 } FaAcInfo;
 
 static FaAcInfo fa_ac;
+
+#define COLOC_NUM_STREAMS 5
+#define COLOC_NUM_CHILD   3
+#define COLOC_BLOCK_PAGES 4U // 256 KiB fused block
+
+enum {
+    COLOC_ASSEMBLER = 0,
+    COLOC_FURNACE   = 1,
+    COLOC_LAB       = 2,
+    COLOC_INSERTER  = 3,
+    COLOC_ACOLL     = 4
+};
+
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} FaAddrRange;
+
+typedef struct {
+    FaAddrRange loader[COLOC_NUM_STREAMS];
+    FaAddrRange child[COLOC_NUM_CHILD];
+    uint8_t     loader_valid[COLOC_NUM_STREAMS];
+    uint8_t     child_valid[COLOC_NUM_CHILD];
+    uint8_t     active_mask;
+    int         valid;
+} FaColocInfo;
+
+static FaColocInfo fa_coloc;
+
+typedef struct {
+    uint8_t active;      // 0 outside target InstanceLoader
+    uint8_t stream_id;   // 0..COLOC_NUM_STREAMS-1
+    uint8_t have_parent; // 0 before parent alloc, 1 after
+    uint8_t pad;
+} ColocScope;
+
+static __thread __attribute__((tls_model("initial-exec"))) ColocScope tls_coloc;
+
+typedef struct __attribute__((aligned(64))) {
+    int       lock;
+    uint32_t  cur_head;
+    uint32_t  cur_off;
+    uint32_t  cur_end;
+    uint32_t  last_parent_off;
+    uint32_t  live_blocks;
+    uint32_t  peak_blocks;
+    uint64_t  parents_fused;
+    uint64_t  children_fused;
+    uint64_t  children_skipped;
+} ColocStream;
+
+static ColocStream coloc_streams[COLOC_NUM_STREAMS];
 
 // ElectricSourceGroup discovery metadata (used only when FA_EN_OPT > 0).
 typedef struct {

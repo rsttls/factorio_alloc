@@ -48,4 +48,5 @@
 #include "src/fa_cn.c"
 #include "src/fa_ln.c"
 #include "src/fa_ac.c"
+#include "src/fa_coloc.c"
 #include "src/fa_alloc.c"

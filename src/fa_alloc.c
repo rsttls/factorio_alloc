@@ -60,12 +60,14 @@ static int ensure_init(void) {
         cfg_cn_opt       = target_proc ? env_flag("FA_CN_OPT", 0) : 0;
         cfg_ln_opt       = target_proc ? env_flag("FA_LN_OPT", 0) : 0;
         cfg_ac_opt       = target_proc ? env_flag("FA_AC_OPT", 0) : 0;
+        cfg_coloc_opt    = target_proc ? env_flag("FA_COLOC_OPT", 0) : 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_sp_opt < 0 || cfg_sp_opt > 1) cfg_sp_opt = 0;
         if (cfg_cn_opt < 0 || cfg_cn_opt > 1) cfg_cn_opt = 0;
         if (cfg_ln_opt < 0 || cfg_ln_opt > 1) cfg_ln_opt = 0;
         if (cfg_ac_opt < 0 || cfg_ac_opt > 2) cfg_ac_opt = 0;
+        if (cfg_coloc_opt < 0 || cfg_coloc_opt > 3) cfg_coloc_opt = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
         if (cfg_pack_21 < 0 || cfg_pack_21 > 3) cfg_pack_21 = 0;
         if (cfg_churn_iso < 0 || cfg_churn_iso > 2) cfg_churn_iso = 0;
@@ -122,7 +124,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -313,6 +315,7 @@ static int ensure_init(void) {
             arenas[aid].no_color = 1U;
         }
         next_arena = (uint16_t)(first_aligned_arena + ALIGNED_ARENAS);
+        coloc_init_streams();
 
         // Auto-build invariant-safe 16B lookup table: class_slots[size_lut[q]] >= q * 16
         uint32_t cur_c = (class_8b == 0) ? 1U : 0U;
@@ -367,7 +370,12 @@ static void warn_huge_fork(void) {
 // All locks in the order they are taken, NULL after the last one. The number of
 // arenas only changes under the first lock.
 static int *fork_lock(uint32_t k) {
-    static int *const last[] = { &huge_lock, &pool_lock, &meta_lock, &os_lock, NULL };
+    static int *const last[] = {
+        &huge_lock,
+        &coloc_streams[0].lock, &coloc_streams[1].lock, &coloc_streams[2].lock,
+        &coloc_streams[3].lock, &coloc_streams[4].lock,
+        &pool_lock, &meta_lock, &os_lock, NULL
+    };
     uint32_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
     if (k == 0) return &pc_lock;
     return (k <= n) ? &arenas[k - 1U].lock : last[k - n - 1U];
@@ -477,7 +485,7 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0)) {
         fa_factorio_discover();
         if (cfg_cb_opt > 0) install_cbm_detour();
         if (cfg_en_opt > 0) install_en_detours();
@@ -488,6 +496,7 @@ static void on_load(void) {
         if (cfg_cn_opt > 0) install_cn_detours();
         if (cfg_ln_opt > 0) install_ln_detour();
         if (cfg_ac_opt > 0) install_ac_detours();
+        if (cfg_coloc_opt > 0) install_coloc_detours();
     }
     if (!func_arena_table && cfg_churn_iso == 0 && cfg_pack_21 < 2) sym_release();
     remap_exe_huge_segments();
@@ -513,6 +522,11 @@ static void on_exit_stats(void) {
         char abuf[256];
         fa_ac_format_stats(abuf, sizeof(abuf));
         if (abuf[0]) fa_write_stderr(abuf, strlen(abuf));
+    }
+    if (cfg_coloc_opt > 0) {
+        char cbuf[512];
+        fa_coloc_format_stats(cbuf, sizeof(cbuf));
+        if (cbuf[0]) fa_write_stderr(cbuf, strlen(cbuf));
     }
     if (cfg_stats >= 2 && en_detour_active) {
         char ebuf[256];
@@ -925,6 +939,10 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
     if (__builtin_expect(!ensure_init(), 0)) return os_fallback_alloc(size, 16, zero);
     if (__builtin_expect(size > (1ULL << 46), 0)) { errno = ENOMEM; return NULL; }
     if (__builtin_expect(size == 0, 0)) size = 1;
+    if (__builtin_expect(tls_coloc.active, 0)) {
+        void *fp = fused_alloc_slow(size, zero, caller);
+        if (fp) return fp;
+    }
     int bclass = pick_base_class(size);
     if (__builtin_expect(bclass < 0, 0)) {
         return large_span_alloc(size, 16, zero);
@@ -1086,6 +1104,10 @@ static inline void dispatch_free(void *p) {
             return;
         }
 
+        if (pkind == KIND_FUSED_HEAD || pkind == KIND_FUSED_TAIL) {
+            fused_free(p, off, pidx);
+            return;
+        }
         if (pkind == KIND_LARGE_HEAD) {
             PageMeta *pm = &page_metas[pidx];
             uintptr_t expected_off = ((uintptr_t)pidx << PAGE_SHIFT) + pm->base_bias;
@@ -1123,6 +1145,9 @@ static inline size_t query_usable_size(void *p) {
                 return 0;
             }
             return a->slot_size;
+        }
+        if (pkind == KIND_FUSED_HEAD || pkind == KIND_FUSED_TAIL) {
+            return fused_usable_size(p, off, pidx);
         }
         if (pkind == KIND_LARGE_HEAD) {
             PageMeta *pm = &page_metas[pidx];
@@ -1192,6 +1217,7 @@ static int shrink_in_place(void *p, size_t size, size_t cap) {
         return 1;
     }
     int bclass = pick_base_class(size);
+    if (kind == KIND_FUSED_HEAD || kind == KIND_FUSED_TAIL) return 1;
     if (kind == KIND_LARGE_HEAD) {
         if (bclass >= 0) return 0;
         pool_shrink_large((uint32_t)(off >> PAGE_SHIFT), size);

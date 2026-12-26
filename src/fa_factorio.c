@@ -1654,6 +1654,7 @@ static int fa_decode_ac_prospect(const uint8_t *code, size_t len, uintptr_t addr
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
+    memset(&fa_coloc, 0, sizeof(fa_coloc));
     memset(&fa_en, 0, sizeof(fa_en));
     memset(&fa_surf, 0, sizeof(fa_surf));
     memset(&fa_eol, 0, sizeof(fa_eol));
@@ -1681,6 +1682,19 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_sp_upd = NULL;
     const SymEntry *s_cn_nt = NULL;
     const SymEntry *s_cn_sm = NULL;
+    static const char *const coloc_loader_syms[COLOC_NUM_STREAMS] = {
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI17AssemblingMachineJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI7FurnaceJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI3LabJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI8InserterJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI17AsteroidCollectorJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_"
+    };
+    static const char *const coloc_child_syms[COLOC_NUM_CHILD] = {
+        "_ZN9Inventory10resizeDataEt",
+        "_ZNK29ElectricEnergySourcePrototype14createInternalER3MapP6EntityP9EquipmentR15MapDeserialiser",
+        "_ZN21EnergySourcePrototype12loadInstanceEPKS_R3MapP6EntityP9EquipmentR15MapDeserialiser"
+    };
+
     const SymEntry *s_ln_area = NULL;
     const SymEntry *s_ac = NULL;
     const SymEntry *s_ac_add = NULL;
@@ -1729,6 +1743,23 @@ static void fa_factorio_discover(void) {
             s_ac = &sym_table[i];
         } else if (!s_ac_add && strcmp(name, "_ZN17AsteroidCollector19addProspectiveChunkER13AsteroidChunk7MapTick") == 0) {
             s_ac_add = &sym_table[i];
+        } else if (cfg_coloc_opt > 0) {
+            for (int k = 0; k < COLOC_NUM_STREAMS; k++) {
+                if (!fa_coloc.loader_valid[k] && strcmp(name, coloc_loader_syms[k]) == 0) {
+                    fa_coloc.loader[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.loader[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.loader_valid[k] = 1U;
+                    break;
+                }
+            }
+            for (int k = 1; k < COLOC_NUM_CHILD; k++) {
+                if (!fa_coloc.child_valid[k] && strcmp(name, coloc_child_syms[k]) == 0) {
+                    fa_coloc.child[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.child[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.child_valid[k] = 1U;
+                    break;
+                }
+            }
         } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
             fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
@@ -1877,6 +1908,17 @@ static void fa_factorio_discover(void) {
         uintptr_t add_addr = exe_load_bias + (uintptr_t)s_ac_add->start;
         (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
     }
+    if (cfg_coloc_opt > 0) {
+        if (s_inv_rs && !fa_coloc.child_valid[0]) {
+            fa_coloc.child[0].start = exe_load_bias + (uintptr_t)s_inv_rs->start;
+            fa_coloc.child[0].end   = exe_load_bias + (uintptr_t)s_inv_rs->end;
+            fa_coloc.child_valid[0] = 1U;
+        }
+        int any_l = 0, any_c = 0;
+        for (int k = 0; k < COLOC_NUM_STREAMS; k++) any_l |= fa_coloc.loader_valid[k];
+        for (int k = 0; k < COLOC_NUM_CHILD; k++) any_c |= fa_coloc.child_valid[k];
+        fa_coloc.valid = (any_l && any_c);
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
@@ -1885,7 +1927,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
-         cfg_ac_opt == 0)) {
+         cfg_ac_opt == 0 && cfg_coloc_opt == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -1944,6 +1986,18 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       fa_ac.chunks_beg_off, fa_ac.chunks_end_off,
                       fa_ac.chunk_pos_off, fa_ac.chunk_spd_off,
                       fa_ac.plat_speed_off, fa_ac.center_off);
+    }
+    if (cfg_coloc_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "coloc:on=%d(mode=%d,mask=0x%x,l=%d%d%d%d%d,c=%d%d%d)",
+                      coloc_detour_active, cfg_coloc_opt, fa_coloc.active_mask,
+                      fa_coloc.loader_valid[0], fa_coloc.loader_valid[1],
+                      fa_coloc.loader_valid[2], fa_coloc.loader_valid[3],
+                      fa_coloc.loader_valid[4],
+                      fa_coloc.child_valid[0], fa_coloc.child_valid[1],
+                      fa_coloc.child_valid[2]);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';
