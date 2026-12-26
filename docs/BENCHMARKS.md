@@ -200,7 +200,7 @@ Ensure no alternative allocator is preloaded.
 ### Core falloc (THP)
 
 ```bash
-FA_POOL_GB=-1 FA_HUGE_TEXT=0 FA_CB_OPT=0 \
+FA_POOL_GB=-1 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
@@ -210,7 +210,7 @@ FA_POOL_GB=-1 FA_HUGE_TEXT=0 FA_CB_OPT=0 \
 Reserve sufficient 1 GiB huge pages first, following the [huge-page guide](HUGE_PAGES.md). The initial batch explicitly used `FA_POOL_GB=18` on Intel and `FA_POOL_GB=10` on AMD. Adjust the reservation and pool size for your system.
 
 ```bash
-FA_POOL_GB=18 FA_HUGE_TEXT=0 FA_CB_OPT=0 \
+FA_POOL_GB=18\
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```

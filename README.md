@@ -6,7 +6,7 @@ The project focuses on improving CPU cache locality, reducing memory translation
 
 This project was developed with extensive AI assistance, including Gemini, Claude and ChatGPT.
 
-This repository contains the Linux implementation. The [Windows port](https://github.com/rsttls/factorio_alloc_windows) is maintained separately and will be released later.
+This repository contains the Linux implementation. The [Windows port](https://github.com/rsttls/factorio_alloc_windows) is maintained separately.
 
 ## Features
 
@@ -32,7 +32,7 @@ In the initial Linux benchmarks (Factorio 2.1.28 headless, one unmodded save, In
 
 These are geometric means across the two CPUs. The mimalloc baseline is mimalloc 3.7 with huge pages and purging disabled, the fastest tested mimalloc configuration on both machines. All 160 benchmark runs produced matching simulation checksums.
 
-See [benchmarks](docs/BENCHMARKS.md) for detailed per-CPU results, the save download and methodology.
+See [benchmarks](docs/BENCHMARKS.md) for detailed per-CPU results, the save download and methodology. Extended benchmarks on internal saves can be found in the experimental branches.
 
 ## Compatibility
 
