@@ -43,6 +43,8 @@ static int ensure_init(void) {
         cfg_cb_d1        = env_flag("FA_CB_D1",        16);
         cfg_cb_d2        = env_flag("FA_CB_D2",        10);
         cfg_cb_d3        = env_flag("FA_CB_D3",        4);
+        cfg_coloc_opt    = env_flag("FA_COLOC_OPT",    0);
+        if (cfg_coloc_opt < 0 || cfg_coloc_opt > 3) cfg_coloc_opt = 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
@@ -94,7 +96,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && cfg_cb_opt > 0)) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_coloc_opt > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -272,6 +274,7 @@ static int ensure_init(void) {
             arenas[aid].no_color = 1U;
         }
         next_arena = (uint16_t)(first_aligned_arena + ALIGNED_ARENAS);
+        coloc_init_streams();
 
         // Auto-build invariant-safe 16B lookup table: class_slots[size_lut[q]] >= q * 16
         uint32_t cur_c = (class_8b == 0) ? 1U : 0U;
@@ -326,7 +329,12 @@ static void warn_huge_fork(void) {
 // All locks in the order they are taken, NULL after the last one. The number of
 // arenas only changes under the first lock.
 static int *fork_lock(uint32_t k) {
-    static int *const last[] = { &huge_lock, &pool_lock, &meta_lock, &os_lock, NULL };
+    static int *const last[] = {
+        &huge_lock,
+        &coloc_streams[0].lock, &coloc_streams[1].lock, &coloc_streams[2].lock,
+        &coloc_streams[3].lock, &coloc_streams[4].lock,
+        &pool_lock, &meta_lock, &os_lock, NULL
+    };
     uint32_t n = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
     if (k == 0) return &pc_lock;
     return (k <= n) ? &arenas[k - 1U].lock : last[k - n - 1U];
@@ -433,9 +441,10 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && cfg_cb_opt > 0) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_coloc_opt > 0)) {
         fa_factorio_discover();
-        install_cbm_detour();
+        if (cfg_cb_opt > 0) install_cbm_detour();
+        if (cfg_coloc_opt > 0) install_coloc_detours();
     }
     if (!func_arena_table) sym_release();
     remap_exe_huge_segments();
@@ -456,6 +465,11 @@ static void on_exit_stats(void) {
     char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+    if (cfg_coloc_opt > 0) {
+        char cbuf[512];
+        fa_coloc_format_stats(cbuf, sizeof(cbuf));
+        if (cbuf[0]) fa_write_stderr(cbuf, strlen(cbuf));
+    }
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     size_t psize = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -798,6 +812,10 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
     if (__builtin_expect(!ensure_init(), 0)) return os_fallback_alloc(size, 16, zero);
     if (__builtin_expect(size > (1ULL << 46), 0)) { errno = ENOMEM; return NULL; }
     if (__builtin_expect(size == 0, 0)) size = 1;
+    if (__builtin_expect(tls_coloc.active, 0)) {
+        void *fp = fused_alloc_slow(size, zero, caller);
+        if (fp) return fp;
+    }
     int bclass = pick_base_class(size);
     if (__builtin_expect(bclass < 0, 0)) {
         return large_span_alloc(size, 16, zero);
@@ -960,6 +978,10 @@ static inline void dispatch_free(void *p) {
             return;
         }
 
+        if (pkind == KIND_FUSED_HEAD || pkind == KIND_FUSED_TAIL) {
+            fused_free(p, off, pidx);
+            return;
+        }
         if (pkind == KIND_LARGE_HEAD) {
             PageMeta *pm = &page_metas[pidx];
             uintptr_t expected_off = ((uintptr_t)pidx << PAGE_SHIFT) + pm->base_bias;
@@ -997,6 +1019,9 @@ static inline size_t query_usable_size(void *p) {
                 return 0;
             }
             return a->slot_size;
+        }
+        if (pkind == KIND_FUSED_HEAD || pkind == KIND_FUSED_TAIL) {
+            return fused_usable_size(p, off, pidx);
         }
         if (pkind == KIND_LARGE_HEAD) {
             PageMeta *pm = &page_metas[pidx];
@@ -1066,6 +1091,7 @@ static int shrink_in_place(void *p, size_t size, size_t cap) {
         return 1;
     }
     int bclass = pick_base_class(size);
+    if (kind == KIND_FUSED_HEAD || kind == KIND_FUSED_TAIL) return 1;
     if (kind == KIND_LARGE_HEAD) {
         if (bclass >= 0) return 0;
         pool_shrink_large((uint32_t)(off >> PAGE_SHIFT), size);

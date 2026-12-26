@@ -967,12 +967,102 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
 }
 
 // ============================================================================
-// Startup ControlBehaviorManager Symbol Discovery
+// Trampoline Builder & Startup Symbol Discovery
 // ============================================================================
+
+static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
+    if (!addr || func_len < 14U) return NULL;
+    const uint8_t *code = (const uint8_t *)addr;
+    size_t steal = 0;
+    int has_rip = 0;
+    struct { size_t off; uint8_t len; uint64_t target; } rips[8];
+    int nrip = 0;
+
+    while (steal < 14U) {
+        X86Insn ins;
+        if (steal >= func_len || steal >= 48U) return NULL;
+        if (!x86_decode_insn(code + steal, func_len - steal, &ins)) return NULL;
+        if (ins.is_branch || ins.is_ret) return NULL;
+        if (ins.is_rip_rel) {
+            if (!ins.has_disp || ins.has_imm || nrip >= 8) return NULL;
+            has_rip = 1;
+            rips[nrip].off = steal;
+            rips[nrip].len = ins.len;
+            rips[nrip].target = (uint64_t)(addr + steal + ins.len + (intptr_t)ins.disp);
+            nrip++;
+        }
+        steal += ins.len;
+    }
+
+    uint8_t *tr = NULL;
+    if (!has_rip) {
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return NULL;
+        tr = (uint8_t *)m;
+    } else {
+        uintptr_t base = addr & ~0x1FFFFFULL;
+        for (int step = 1; step <= 512 && !tr; step++) {
+            for (int dir = -1; dir <= 1 && !tr; dir += 2) {
+                int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
+                if (cand <= 0x10000LL) continue;
+                void *m = mmap((void *)(uintptr_t)cand, 4096,
+                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED) continue;
+                int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
+                if (diff < 0) diff = -diff;
+                if (diff < 0x70000000LL) {
+                    tr = (uint8_t *)m;
+                } else {
+                    munmap(m, 4096);
+                }
+            }
+        }
+        if (!tr) return NULL;
+    }
+
+    memcpy(tr, code, steal);
+    for (int i = 0; i < nrip; i++) {
+        uintptr_t end_pc = (uintptr_t)tr + rips[i].off + rips[i].len;
+        int64_t rel = (int64_t)rips[i].target - (int64_t)end_pc;
+        if (rel < INT32_MIN || rel > INT32_MAX) {
+            munmap(tr, 4096);
+            return NULL;
+        }
+        int32_t rel32 = (int32_t)rel;
+        memcpy(tr + rips[i].off + rips[i].len - 4U, &rel32, 4);
+    }
+
+    uint8_t *j = tr + steal;
+    j[0] = 0xff; j[1] = 0x25; j[2] = 0; j[3] = 0; j[4] = 0; j[5] = 0;
+    uint64_t cont = (uint64_t)(addr + steal);
+    memcpy(j + 6, &cont, 8);
+    if (mprotect(tr, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(tr, 4096);
+        return NULL;
+    }
+    __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    return tr;
+}
 
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_coloc, 0, sizeof(fa_coloc));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
+
+    static const char *const coloc_loader_syms[COLOC_NUM_STREAMS] = {
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI17AssemblingMachineJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI7FurnaceJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI3LabJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI8InserterJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_",
+        "_ZZN14InstanceLoaderI2IDI15EntityPrototypetEE14registerLoaderI17AsteroidCollectorJEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE13IfNoPrototypeDpOT0_ENUlRKT_R15MapDeserialiserE_8__invokeI23EntityLoadingParametersEEP6EntitySK_SM_"
+    };
+    static const char *const coloc_child_syms[COLOC_NUM_CHILD] = {
+        "_ZN9Inventory10resizeDataEt",
+        "_ZNK29ElectricEnergySourcePrototype14createInternalER3MapP6EntityP9EquipmentR15MapDeserialiser",
+        "_ZN21EnergySourcePrototype12loadInstanceEPKS_R3MapP6EntityP9EquipmentR15MapDeserialiser"
+    };
 
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
@@ -992,7 +1082,30 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (cfg_coloc_opt > 0) {
+            for (int k = 0; k < COLOC_NUM_STREAMS; k++) {
+                if (!fa_coloc.loader_valid[k] && strcmp(name, coloc_loader_syms[k]) == 0) {
+                    fa_coloc.loader[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.loader[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.loader_valid[k] = 1U;
+                    break;
+                }
+            }
+            for (int k = 0; k < COLOC_NUM_CHILD; k++) {
+                if (!fa_coloc.child_valid[k] && strcmp(name, coloc_child_syms[k]) == 0) {
+                    fa_coloc.child[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.child[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.child_valid[k] = 1U;
+                    break;
+                }
+            }
         }
+    }
+    if (cfg_coloc_opt > 0) {
+        int any_l = 0, any_c = 0;
+        for (int k = 0; k < COLOC_NUM_STREAMS; k++) any_l |= fa_coloc.loader_valid[k];
+        for (int k = 0; k < COLOC_NUM_CHILD; k++) any_c |= fa_coloc.child_valid[k];
+        fa_coloc.valid = (any_l && any_c);
     }
 
     if (s_cbm && s_fin) {
@@ -1022,18 +1135,37 @@ static void fa_factorio_discover(void) {
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || cfg_cb_opt == 0) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_coloc_opt == 0)) {
         buf[0] = '\0';
         return;
     }
-    if (!fa_cbm.valid) {
-        snprintf(buf, cap, "[FA DISCOVER] cbm:off\n");
-        return;
+    int n = 0;
+    if (cfg_cb_opt > 0) {
+        if (!fa_cbm.valid) {
+            n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] cbm:off");
+        } else {
+            n += snprintf(buf + n, cap - (size_t)n,
+                          "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)",
+                          fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
+                          fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
+                          fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
+                          fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+        }
     }
-    snprintf(buf, cap,
-             "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
-             fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
-             fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
-             fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
-             fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+    if (cfg_coloc_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "coloc:on=%d(mode=%d,mask=0x%x,l=%d%d%d%d%d,c=%d%d%d)",
+                      coloc_detour_active, cfg_coloc_opt, fa_coloc.active_mask,
+                      fa_coloc.loader_valid[0], fa_coloc.loader_valid[1],
+                      fa_coloc.loader_valid[2], fa_coloc.loader_valid[3],
+                      fa_coloc.loader_valid[4],
+                      fa_coloc.child_valid[0], fa_coloc.child_valid[1],
+                      fa_coloc.child_valid[2]);
+    }
+    if ((size_t)n < cap - 1U) {
+        buf[n++] = '\n';
+        buf[n] = '\0';
+    }
 }

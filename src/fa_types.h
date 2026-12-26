@@ -49,6 +49,8 @@
 #define KIND_SLAB_TAIL    2
 #define KIND_LARGE_HEAD   3
 #define KIND_LARGE_TAIL   4
+#define KIND_FUSED_HEAD   5
+#define KIND_FUSED_TAIL   6
 
 typedef struct {
     uint64_t *bm;             // KIND_SLAB_HEAD: bitmap of the free slots
@@ -220,6 +222,8 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_coloc_opt    = 0;  // 0=off, 1=all 5, 2=4 excl. Inserter, 3=CraftingMachine+Lab
+static int            coloc_detour_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -366,6 +370,58 @@ typedef struct {
 
 static FaCbmInfo fa_cbm;
 
+#define COLOC_NUM_STREAMS 5
+#define COLOC_NUM_CHILD   3
+#define COLOC_BLOCK_PAGES 4U // 256 KiB fused block
+
+enum {
+    COLOC_ASSEMBLER = 0,
+    COLOC_FURNACE   = 1,
+    COLOC_LAB       = 2,
+    COLOC_INSERTER  = 3,
+    COLOC_ACOLL     = 4
+};
+
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} FaAddrRange;
+
+typedef struct {
+    FaAddrRange loader[COLOC_NUM_STREAMS];
+    FaAddrRange child[COLOC_NUM_CHILD];
+    uint8_t     loader_valid[COLOC_NUM_STREAMS];
+    uint8_t     child_valid[COLOC_NUM_CHILD];
+    uint8_t     active_mask;
+    int         valid;
+} FaColocInfo;
+
+static FaColocInfo fa_coloc;
+
+typedef struct {
+    uint8_t active;      // 0 outside target InstanceLoader
+    uint8_t stream_id;   // 0..COLOC_NUM_STREAMS-1
+    uint8_t have_parent; // 0 before parent alloc, 1 after
+    uint8_t pad;
+} ColocScope;
+
+static __thread __attribute__((tls_model("initial-exec"))) ColocScope tls_coloc;
+
+typedef struct __attribute__((aligned(64))) {
+    int       lock;
+    uint32_t  cur_head;
+    uint32_t  cur_off;
+    uint32_t  cur_end;
+    uint32_t  last_parent_off;
+    uint32_t  live_blocks;
+    uint32_t  peak_blocks;
+    uint64_t  parents_fused;
+    uint64_t  children_fused;
+    uint64_t  children_skipped;
+} ColocStream;
+
+static ColocStream coloc_streams[COLOC_NUM_STREAMS];
+
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -401,6 +457,24 @@ static inline void fa_write_stderr_sn(const char *buf, size_t cap, int n) {
 static int fa_has_prefetchw(void) {
     unsigned a, b, c, d;
     return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
+}
+
+static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
+    uintptr_t page = addr & ~4095ULL;
+    size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
+    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    uint8_t *dst = (uint8_t *)addr;
+    dst[0] = 0xff;
+    dst[1] = 0x25;
+    dst[2] = 0;
+    dst[3] = 0;
+    dst[4] = 0;
+    dst[5] = 0;
+    uint64_t taddr = (uint64_t)(uintptr_t)target;
+    memcpy(dst + 6, &taddr, 8);
+    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
+    __builtin___clear_cache((char *)addr, (char *)(addr + 14U));
+    return 1;
 }
 
 static inline void fa_prefetch_write(const void *p) {
