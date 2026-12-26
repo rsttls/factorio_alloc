@@ -163,3 +163,27 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 | `run14` | `FA_CHURN_ISO=2` | `-0.14%` | `-0.57 / +0.10 / +0.01 / -0.12` | `-0.28%` | `-0.41 / -0.12 / -0.02 / -0.56` |
 
 - **Recommendation:** Drop `FA_CHURN_ISO` (`-0.13%` to `-0.28%` on Intel; `churn_iso_2` negative on both). Keep **`FA_PACK_21=1`** (marginal universal positive: `+0.06%` AMD / `+0.12%` Intel, saves ~11.5 MiB peak-live) and **`FA_PACK_21=3`** (positive on all 4 AMD saves `+0.33%`, flat `+0.02%` Intel) for combination testing with `FA_REPACK=2`.
+
+---
+
+### Exp 10 — `FA_EOL_OPT` (Synchronous 8-list AMAC Bridges) & `FA_SCOUT=5` (Full-Body T0) — **Keep (`FA_EOL_OPT=2`, `152961a`)**
+- **Idea:**
+  - `FA_EOL_OPT` (`src/fa_eol.c`): Auto-scanned, zero-hardcoded-VA synchronous main-thread multi-stage AMAC prefetch bridges on `EntityOrderList::update` inner loops (`1`=classic 6-list, `2`=8-list adding `AsteroidCollector` & `Radar`, `3`=deeper 8-list lookahead). Prefetches directly into the main core's own L1/L2 with zero cross-core snoops.
+  - `FA_SCOUT=5` (`src/fa_scout.c`): Original full-body `PREFETCHT0` + 1/2-hop children + auto `L3/16` lead (`1024 KiB` AMD / `1600 KiB` Intel).
+- **Sessions:**
+  - Smoke & activation (`clux`, `1×300`, `FA_STATS=2`): `20261226T040351Z-3c777c901911` (`7/7` `chk=match`, `eol_opt=1(n=6)`, `eol_opt=2/3(n=8)`, `scout=5(on=1)`)
+  - 2-save screen (`clux` + `ammo`, `2×1500`, `FA_STATS=0`, `0` warnings, `0` checksum mismatches): `20261226T040620Z-69bf82a9fe99` (CV `<= 0.71%` AMD, `<= 0.21%` Intel)
+
+| Run | Flags (vs `CB_OPT=1 HUGE_TEXT=2 EN_OPT=1`) | AMD Geomean | AMD `clux` / `ammo` | Intel Geomean | Intel `clux` / `ammo` |
+|---|---|---:|---|---:|---|
+| `run0` | `ctrl` | `+0.00%` | `+0.00 / +0.00` | `+0.00%` | `+0.00 / +0.00` |
+| `run1` | `FA_EOL_OPT=1` (6-list) | `+2.29%` | `+2.35 / +2.24` | `+2.00%` | `+2.51 / +1.48` |
+| `run2` | **`FA_EOL_OPT=2` (8-list)** | **`+2.68%`** | `+2.72 / +2.64` | **`+2.18%`** | `+2.77 / +1.59` |
+| `run3` | `FA_EOL_OPT=3` (deep 8-list) | `+1.92%` | `+2.35 / +1.49` | `+2.16%` | `+2.67 / +1.66` |
+| `run4` | `FA_SCOUT=5` (full-body T0) | `+0.53%` | `+1.36 / -0.30` | `-2.95%` | `-2.10 / -3.79` |
+| `run5` | `FA_EOL_OPT=2 FA_REPACK=2` | `+2.39%` | `+2.70 / +2.08` | **`+2.21%`** | `+2.78 / +1.63` |
+| `run6` | **`FA_EOL_OPT=2 FA_SCOUT=5`** | **`+3.65%`** | `+4.54 / +2.77` | `-1.34%` | `+0.13 / -2.79` |
+
+- **Takeaways:**
+  - **`FA_EOL_OPT=2` is a massive universal win** on top of `CB_OPT=1 HUGE_TEXT=2 EN_OPT=1`: **`+2.68%` AMD / `+2.18%` Intel** (beating classic 6-list `FA_EOL_OPT=1` by `+0.39%` AMD / `+0.18%` Intel).
+  - **`FA_SCOUT=5`** remains strongly AMD-only (`+3.65%` stacked with `FA_EOL_OPT=2`, up to **`+4.54%`** on `clux`) while regressing Intel (`-2.95%` alone, `-1.34%` stacked with `FA_EOL_OPT=2`).
