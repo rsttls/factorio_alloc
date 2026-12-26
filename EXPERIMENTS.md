@@ -261,3 +261,29 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 | `run3` | `FA_COLOC_OPT=3` (`Asm+Furn+Lab`) | **+0.73%** | +0.46% / +0.44% / +0.72% / **+1.29%** | **+0.07%** | +0.40% / +0.07% / -0.25% / +0.07% |
 
 - **Takeaway:** `FA_COLOC_OPT=3` is a universal win (decay-free, 0 leaked blocks); kept on its own `COLOC_OPT` branch off `RC`.
+
+---
+
+## Stacked Winners Comparison (`FA_COLOC_OPT=3` on top of `EN_OPT=1 + EOL_OPT=2`)
+
+- **Previous session:** `20261226T054527Z-eb02f441140a` (`f306bb9`, `2×1500` ticks, all 4 saves, `--tests none --perf none --timings none`).
+- **New session:** `20261226T083415Z-3a63bd42e49f` (`eafb6e9`, `2×1500` ticks, all 4 saves, `--tests none --perf none --timings none`).
+- **Fix applied before run (`eafb6e9`):** In `src/fa_factorio.c`, moved `else if (cfg_coloc_opt > 0)` to the end of the `if / else if` chain in `fa_factorio_discover()` because it previously shadowed `fa_eol_syms.*` whenever `FA_COLOC_OPT > 0`. Smoke check (`20261226T083326Z-5c9b7f04fd9c`, Intel `clux`, `1×300`, `FA_STATS=2`) confirmed all 5 active together (`htext=2(60M)`, `cb=1(on=1)`, `en=1(on=1)`, `eol_opt=2(n=8)`, `coloc:on=1(mode=3,mask=0x7,l=11111,c=111)`, `0` leaked blocks).
+- **Checksums:** 100% identical across both sessions (`clux=4212373921`, `abucnasty=1560402840`, `ammo=1524464054`, `8M-prom=764029196`).
+
+### Geomean Delta vs `baseline` (`run0` of `20261226T054527Z-eb02f441140a`)
+
+| Config | AMD Geomean | AMD `clux` / `abucnasty` / `ammo` / `8M-prom` | Intel Geomean | Intel `clux` / `abucnasty` / `ammo` / `8M-prom` |
+|---|---:|---|---:|---|
+| `baseline` | `+0.00%` | `+0.00 / +0.00 / +0.00 / +0.00` | `+0.00%` | `+0.00 / +0.00 / +0.00 / +0.00` |
+| `CB_OPT=1 HT=2` | `+1.89%` | `+1.16 / +3.62 / +1.53 / +1.28` | `+2.85%` | `+1.48 / +4.15 / +4.19 / +1.61` |
+| `CB_OPT=2 HT=2` | `+2.24%` | `+1.24 / +3.61 / +2.48 / +1.65` | `+2.14%` | `+1.60 / +2.77 / +2.71 / +1.48` |
+| `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2` | `+6.45%` | `+4.03 / +10.47 / +7.28 / +4.13` | `+4.92%` | `+3.60 / +6.89 / +5.81 / +3.41` |
+| `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2` | **`+6.71%`** | `+4.10 / +10.60 / +7.91 / +4.36` | `+4.37%` | `+3.64 / +5.74 / +4.68 / +3.46` |
+| `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2 COLOC_OPT=3` | `+6.44%` | `+4.60 / +9.85 / +7.06 / +4.32` | **`+4.95%`** | `+3.77 / +6.72 / +5.84 / +3.52` |
+| `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2 COLOC_OPT=3` | `+6.62%` | `+4.11 / +10.41 / +7.66 / +4.42` | `+4.36%` | `+3.73 / +5.70 / +4.57 / +3.45` |
+
+### Incremental Impact of `FA_COLOC_OPT=3`
+- On `CB_OPT=1`: AMD **`-0.01%`** (`+0.55 / -0.56 / -0.21 / +0.18`), Intel **`+0.03%`** (`+0.16 / -0.16 / +0.02 / +0.11`).
+- On `CB_OPT=2`: AMD **`-0.08%`** (`+0.01 / -0.17 / -0.23 / +0.06`), Intel **`-0.01%`** (`+0.09 / -0.03 / -0.11 / -0.01`).
+- **Takeaway:** Although `FA_COLOC_OPT=3` gave `+0.73%` AMD / `+0.07%` Intel over `CB_OPT=2 + HT=2` alone, stacking it on top of `EN_OPT=1 + EOL_OPT=2` is flat within noise (`-0.08%` to `+0.03%`) because `EOL_OPT=2`'s synchronous AMAC prefetcher already covers much of the same entity/child cache-miss latency.
