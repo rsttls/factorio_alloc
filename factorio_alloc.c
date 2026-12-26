@@ -41,4 +41,6 @@
 #include "src/fa_cb.c"
 #include "src/fa_en.c"
 #include "src/fa_surf.c"
+#include "src/fa_repack.c"
+#include "src/fa_scout.c"
 #include "src/fa_alloc.c"

@@ -48,6 +48,32 @@ static void page_bm_clear_range(uint32_t p, uint32_t npages) {
     }
 }
 
+static void page_live_bm_set_range(uint32_t p, uint32_t npages) {
+    uint32_t end = p + npages;
+    while (p < end) {
+        uint32_t w = p >> 6;
+        uint32_t b = p & 63U;
+        uint32_t take = 64U - b;
+        if (take > end - p) take = end - p;
+        uint64_t mask = (take == 64U) ? ~0ULL : (((1ULL << take) - 1ULL) << b);
+        __atomic_or_fetch(&page_live_bm[w], mask, __ATOMIC_RELEASE);
+        p += take;
+    }
+}
+
+static void page_live_bm_clear_range(uint32_t p, uint32_t npages) {
+    uint32_t end = p + npages;
+    while (p < end) {
+        uint32_t w = p >> 6;
+        uint32_t b = p & 63U;
+        uint32_t take = 64U - b;
+        if (take > end - p) take = end - p;
+        uint64_t mask = (take == 64U) ? ~0ULL : (((1ULL << take) - 1ULL) << b);
+        __atomic_and_fetch(&page_live_bm[w], ~mask, __ATOMIC_RELEASE);
+        p += take;
+    }
+}
+
 // True when the kernel can reserve a 1 GiB page. A failed MAP_FIXED call leaves a hole
 // in the pool, another thread can map into it and would lose that memory.
 static int huge_1g_available(void) {
@@ -247,6 +273,7 @@ got_pages:;
         futex_unlock(&pool_lock);
         return -1;
     }
+    page_live_bm_set_range(alloc_p, npages);
     if (is_fresh) *is_fresh = fresh;
     return (int32_t)alloc_p;
 }
@@ -256,6 +283,7 @@ static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
 }
 
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {
+    page_live_bm_clear_range(start_page, npages);
     futex_lock(&pool_lock);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[start_page + k].kind, KIND_FREE, __ATOMIC_RELEASE);
@@ -273,6 +301,7 @@ static void pool_free_large(uint32_t head) {
         abort();
     }
     uint32_t npages = pm->free_count;
+    page_live_bm_clear_range(head, npages);
     for (uint32_t k = 0; k < npages; k++) {
         __atomic_store_n(&page_metas[head + k].kind, KIND_FREE, __ATOMIC_RELEASE);
     }
@@ -292,6 +321,7 @@ static void pool_shrink_large(uint32_t head, size_t size) {
     uint32_t keep = (uint32_t)((pm->base_bias + size + PAGE_SIZE - 1ULL) >> PAGE_SHIFT);
     if (keep < pm->free_count) {
         uint32_t drop = pm->free_count - keep;
+        page_live_bm_clear_range(head + keep, drop);
         for (uint32_t k = 0; k < drop; k++) {
             __atomic_store_n(&page_metas[head + keep + k].kind, KIND_FREE, __ATOMIC_RELEASE);
         }

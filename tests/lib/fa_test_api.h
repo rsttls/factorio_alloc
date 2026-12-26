@@ -87,6 +87,13 @@ FA_TEST_HOOK uint8_t fa_test_get_surface_tag(void);
 FA_TEST_HOOK uint32_t fa_test_page_of(const void *p);
 FA_TEST_HOOK uint32_t fa_test_zone1_start_page(void);
 FA_TEST_HOOK void     fa_test_mark_arena_churn(int aid);
+FA_TEST_HOOK void     fa_test_setup_fake_eol(uint32_t list_count, uint32_t entry_stride, uint32_t count_off);
+FA_TEST_HOOK void     fa_test_setup_fake_inv(uintptr_t fake_vptr);
+FA_TEST_HOOK void     fa_test_repack_on_eol(void *arr);
+FA_TEST_HOOK int      fa_test_parse_eol_symbol(const char *mangled, uint32_t *out_cnt, int *out_flag,
+                                               uint64_t *out_hot_lo, uint64_t *out_hot_hi);
+FA_TEST_HOOK void     fa_test_scout_begin_eol(void *arr, void *iter);
+FA_TEST_HOOK void     fa_test_scout_end_eol(void);
 #ifdef __cplusplus
 }
 #endif

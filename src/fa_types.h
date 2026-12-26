@@ -157,6 +157,8 @@ static int            exe_x_count;
 // Global free 64 KiB page bitmap (bit 1 = free, bit 0 = allocated)
 static uint64_t       page_bm_l2[PAGE_BM_WORDS];
 static uint64_t       page_bm_l1[PAGE_BM_L1_WORDS];
+// Lock-free live 64 KiB page bitmap (bit 1 = allocated and materialized)
+static uint64_t       page_live_bm[PAGE_BM_WORDS];
 static uint32_t       large_color_seq;
 
 // Metadata bump pool + size-segregated free lists (64 B .. 64 KiB)
@@ -229,6 +231,13 @@ static int            cfg_churn_iso    = 0;  // 0=off, 1=Zone-1 + 4p cap, 2=+no 
 static uint8_t        arena_is_churn[MAX_ARENAS];
 static uint32_t       zone1_start_page = 0;
 static uint32_t       stat_churn_arenas = 0;
+static int            cfg_repack       = 0;  // 0=off, 1=entity-major POD Inventory repack, 2=field-grouped
+static int            repack_active    = 0;
+static int            eol_detour_active = 0;
+static int            cfg_scout        = 0;  // 0=off, 1=surgical T2, 2=children-only T2, 3=surgical T0, 4=hot-lists T2
+static int            cfg_scout_lead_kb = 0;
+static int            cfg_scout_cpu    = -1;
+static int            scout_active     = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -414,6 +423,39 @@ typedef struct {
 
 static FaSurfInfo fa_surf;
 
+#define FA_MAX_EOL_LISTS 96U
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uint32_t  list_count;
+    uint32_t  entry_stride;
+    uint32_t  count_off;
+    uint64_t  hot_list_mask;
+    uint64_t  hot_list_mask_hi;
+    int       has_flag;
+    int       valid;
+} FaEolInfo;
+
+static FaEolInfo fa_eol;
+
+typedef struct {
+    uintptr_t resize_addr;
+    size_t    resize_len;
+    uint32_t  data_off;
+    uint32_t  size_off;
+    uint32_t  cap_off;
+    uint32_t  stack_stride;
+    uint32_t  cookie_bytes;
+    uint32_t  item_ptr_off;
+    uint32_t  owner_ptr_off;
+    uintptr_t vtables[16];
+    uint32_t  nvtable;
+    int       valid;
+} FaInvInfo;
+
+static FaInvInfo fa_inv;
+
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -484,5 +526,8 @@ static void *mmap_2m_aligned(size_t size, int use_thp) {
 }
 
 static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageMeta *pm);
+static inline void *arena_alloc(uint16_t aid, size_t req_size, int zero);
+static inline int pick_base_class(size_t size);
+static inline void dispatch_free(void *p);
 
 #endif

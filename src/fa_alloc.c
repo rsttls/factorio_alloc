@@ -47,11 +47,17 @@ static int ensure_init(void) {
         cfg_surf_part    = env_flag("FA_SURF_PART",    0);
         cfg_pack_21      = env_flag("FA_PACK_21",      0);
         cfg_churn_iso    = env_flag("FA_CHURN_ISO",    0);
+        cfg_repack       = env_flag("FA_REPACK",       0);
+        cfg_scout        = env_flag("FA_SCOUT",        0);
+        cfg_scout_lead_kb = env_flag("FA_SCOUT_LEAD_KB", 0);
+        cfg_scout_cpu    = env_flag("FA_SCOUT_CPU",    -1);
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 3) cfg_en_opt = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
         if (cfg_pack_21 < 0 || cfg_pack_21 > 3) cfg_pack_21 = 0;
         if (cfg_churn_iso < 0 || cfg_churn_iso > 2) cfg_churn_iso = 0;
+        if (cfg_repack < 0 || cfg_repack > 2) cfg_repack = 0;
+        if (cfg_scout < 0 || cfg_scout > 4) cfg_scout = 0;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
         if (cfg_cb_d1 < 0) cfg_cb_d1 = 0;
@@ -102,7 +108,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -416,6 +422,9 @@ static void require_huge_slices(void) {
 
 static void atfork_child(void) {
     require_huge_slices();
+    scout_started = 0;
+    scout_shutting_down = 0;
+    scout_shared.state = 0;
     uint32_t held = atfork_held;
     if (held == 0) return;
     sigset_t old = atfork_signals;
@@ -454,11 +463,12 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0)) {
         fa_factorio_discover();
         if (cfg_cb_opt > 0) install_cbm_detour();
         if (cfg_en_opt > 0) install_en_detours();
         if (cfg_surf_part > 0) install_surf_detours();
+        if (cfg_repack > 0 || cfg_scout > 0) install_eol_detour();
     }
     if (!func_arena_table && cfg_churn_iso == 0 && cfg_pack_21 < 2) sym_release();
     remap_exe_huge_segments();
@@ -469,6 +479,7 @@ static void on_load(void) {
 
 __attribute__((destructor))
 static void on_exit_stats(void) {
+    fa_scout_shutdown();
     if ((uintptr_t)tls_wtls_ptr > 1ULL) {
         if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
             pthread_setspecific(wtls_key, NULL);
@@ -500,7 +511,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -516,7 +527,12 @@ static void on_exit_stats(void) {
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active,
         cfg_surf_part, surf_detour_active, surf_stat_surfaces,
-        cfg_pack_21, cfg_churn_iso, stat_churn_arenas, zone1_start_page);
+        cfg_pack_21, cfg_churn_iso, stat_churn_arenas, zone1_start_page,
+        cfg_repack, repack_active, (unsigned long)repack_stat_done,
+        (unsigned long)repack_stat_skipped_item, (unsigned long)repack_stat_skipped_owner,
+        cfg_scout, scout_active, scout_pinned_cpu,
+        (unsigned long)scout_stat_walks, (unsigned long)scout_stat_ents,
+        (unsigned long)scout_stat_resyncs, eol_detour_active);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 

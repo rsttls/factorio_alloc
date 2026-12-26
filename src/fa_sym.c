@@ -98,11 +98,26 @@ static void sym_init(void) {
     const Elf64_Sym *syms = (const Elf64_Sym *)(base + sym_sh->sh_offset);
     size_t nsyms = (size_t)(sym_sh->sh_size / sizeof(Elf64_Sym));
     uint32_t nvalid = 0;
+    fa_inv.nvtable = 0;
     for (size_t i = 0; i < nsyms; i++) {
-        if (ELF64_ST_TYPE(syms[i].st_info) == STT_FUNC &&
+        uint8_t st_type = ELF64_ST_TYPE(syms[i].st_info);
+        if (st_type == STT_FUNC &&
             syms[i].st_size > 0 && syms[i].st_value != 0 &&
             syms[i].st_name < str_sh->sh_size) {
             nvalid++;
+        } else if (st_type == STT_OBJECT && syms[i].st_value != 0 &&
+                   syms[i].st_name < str_sh->sh_size && fa_inv.nvtable < 16U) {
+            const char *oname = (const char *)(base + str_sh->sh_offset + syms[i].st_name);
+            if (strcmp(oname, "_ZTV9Inventory") == 0 ||
+                strcmp(oname, "_ZTV16InventoryWithBar") == 0 ||
+                strcmp(oname, "_ZTV20InventoryWithFilters") == 0 ||
+                strcmp(oname, "_ZTV23InventoryWithStackLimit") == 0 ||
+                strcmp(oname, "_ZTV24InventoryWithWeightLimit") == 0 ||
+                strcmp(oname, "_ZTV26InventoryWithFiltersAndBar") == 0 ||
+                strcmp(oname, "_ZTV28InventoryWithCustomStackSize") == 0 ||
+                strcmp(oname, "_ZTV15LinkedInventory") == 0) {
+                fa_inv.vtables[fa_inv.nvtable++] = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            }
         }
     }
     if (nvalid == 0) {

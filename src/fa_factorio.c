@@ -1026,6 +1026,294 @@ static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t ad
 }
 
 // ============================================================================
+// Safe Pool Memory Helpers (used by FA_REPACK and FA_SCOUT)
+// ============================================================================
+
+static inline int fa_safe_mem(const void *p, size_t need_bytes, uintptr_t pbase, size_t hw_bytes) {
+    if (!p || need_bytes == 0ULL) return 0;
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes || need_bytes > hw_bytes - off) return 0;
+    uint32_t p0 = (uint32_t)(off >> PAGE_SHIFT);
+    uint32_t p1 = (need_bytes > 1ULL) ? (uint32_t)((off + need_bytes - 1ULL) >> PAGE_SHIFT) : p0;
+    for (uint32_t pg = p0; pg <= p1; pg++) {
+        if (((__atomic_load_n(&page_live_bm[pg >> 6], __ATOMIC_ACQUIRE) >> (pg & 63U)) & 1ULL) == 0ULL) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int fa_resolve_live_slot_info(const void *p, uintptr_t pbase, size_t hw_bytes,
+                                     uint32_t max_inner_off,
+                                     uint16_t *out_aid, uint8_t **out_base,
+                                     uint32_t *out_ssz, uint32_t *out_inner) {
+    if (!p || (((uintptr_t)p & 7ULL) != 0ULL)) return 0;
+    uintptr_t off = (uintptr_t)p - pbase;
+    if (off >= hw_bytes) return 0;
+    uint32_t pidx = (uint32_t)(off >> PAGE_SHIFT);
+    if (pidx >= pool_total_pages) return 0;
+    if (((__atomic_load_n(&page_live_bm[pidx >> 6], __ATOMIC_ACQUIRE) >> (pidx & 63U)) & 1ULL) == 0ULL) {
+        return 0;
+    }
+    uint8_t pkind = __atomic_load_n(&page_metas[pidx].kind, __ATOMIC_ACQUIRE);
+    if (pkind != KIND_SLAB_HEAD && pkind != KIND_SLAB_TAIL) return 0;
+    uint32_t head = __atomic_load_n(&page_metas[pidx].head_page, __ATOMIC_ACQUIRE);
+    if (head >= pool_total_pages) return 0;
+    PageMeta *pm = &page_metas[head];
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD) return 0;
+    uint8_t spages = __atomic_load_n(&pm->slab_pages, __ATOMIC_ACQUIRE);
+    if (spages == 0U || head + (uint32_t)spages > pool_total_pages) return 0;
+    uint16_t aid = __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE);
+    uint16_t bias = __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE);
+    uint32_t nslots = __atomic_load_n(&pm->num_slots, __ATOMIC_ACQUIRE);
+    if (aid >= MAX_ARENAS || nslots == 0U) return 0;
+    uintptr_t slab_data_off = ((uintptr_t)head << PAGE_SHIFT) + bias;
+    if (off < slab_data_off) return 0;
+    uintptr_t coff = off - slab_data_off;
+    if (coff >= ((uintptr_t)spages << PAGE_SHIFT)) return 0;
+    uint32_t ssz = arenas[aid].slot_size;
+    if (ssz == 0U) return 0;
+    uint32_t slot = (uint32_t)(((uint64_t)coff * arenas[aid].magic_mul) >> 40);
+    while (slot > 0 && (size_t)slot * ssz > coff) slot--;
+    if (slot >= nslots) return 0;
+    uintptr_t inner_off = coff - (size_t)slot * ssz;
+    if (inner_off > (uintptr_t)max_inner_off) return 0;
+    uint64_t *bm = __atomic_load_n(&pm->bm, __ATOMIC_ACQUIRE);
+    if (!bm || (slot >> 6) >= bm[-1]) return 0;
+    if ((__atomic_load_n(&bm[slot >> 6], __ATOMIC_ACQUIRE) & (1ULL << (slot & 63U))) != 0ULL) {
+        return 0;
+    }
+    if (__atomic_load_n(&pm->kind, __ATOMIC_ACQUIRE) != KIND_SLAB_HEAD ||
+        __atomic_load_n(&pm->arena_id, __ATOMIC_ACQUIRE) != aid ||
+        __atomic_load_n(&pm->base_bias, __ATOMIC_ACQUIRE) != bias) {
+        return 0;
+    }
+    if (out_aid)   *out_aid   = aid;
+    if (out_base)  *out_base  = (uint8_t *)(pbase + slab_data_off + (size_t)slot * ssz);
+    if (out_ssz)   *out_ssz   = ssz;
+    if (out_inner) *out_inner = (uint32_t)inner_off;
+    return 1;
+}
+
+static void fa_push_u32_uniq(uint32_t *arr, int *n, int cap, uint32_t v) {
+    for (int i = 0; i < *n; i++) {
+        if (arr[i] == v) return;
+    }
+    if (*n < cap) arr[(*n)++] = v;
+}
+
+static int fa_has_u32(const uint32_t *arr, int n, uint32_t v) {
+    for (int i = 0; i < n; i++) {
+        if (arr[i] == v) return 1;
+    }
+    return 0;
+}
+
+static int fa_is_hot_eol_type(const char *t, size_t len) {
+    static const char *const kHot[] = {
+        "LogisticRobot", "ConstructionRobot", "Inserter", "Roboport", "Loader",
+        "AssemblingMachine", "AgriculturalTower", "Furnace", "MiningDrill",
+        "Lab", "Projectile", "Radar", "RocketSilo", "Turret",
+        "AsteroidCollector", "Asteroid", "Thruster"
+    };
+    for (size_t i = 0; i < sizeof(kHot) / sizeof(kHot[0]); i++) {
+        size_t kl = strlen(kHot[i]);
+        if (len == kl && memcmp(t, kHot[i], kl) == 0) return 1;
+    }
+    return 0;
+}
+
+static int fa_parse_eol_symbol(const char *mangled, uint32_t *out_count, int *out_has_flag,
+                               uint64_t *out_hot_lo, uint64_t *out_hot_hi) {
+    if (!mangled) return 0;
+    static const char pfx[] = "_ZN18EntityOrderHelpers15EntityOrderListIJ";
+    static const char mid[] = "EE6updateERSt5arrayINS_19ActiveEntitiesEntryELm";
+    if (strncmp(mangled, pfx, sizeof(pfx) - 1U) != 0) return 0;
+    if (sym_ends_with(mangled, ".cold")) return 0;
+    const char *m = strstr(mangled, mid);
+    if (!m) return 0;
+    const char *p = m + sizeof(mid) - 1U;
+    uint32_t cnt = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        cnt = cnt * 10U + (uint32_t)(*p - '0');
+        p++;
+        digits++;
+        if (cnt > 256U) return 0;
+    }
+    if (digits == 0 || cnt < 16U || cnt > FA_MAX_EOL_LISTS) return 0;
+    int has_flag = -1;
+    if (strncmp(p, "EEbRN27", 7) == 0) has_flag = 1;
+    else if (strncmp(p, "EERN27", 6) == 0) has_flag = 0;
+    else return 0;
+
+    uint64_t hot_lo = 0, hot_hi = 0;
+    const char *tp = mangled + sizeof(pfx) - 1U;
+    uint32_t idx = 0;
+    while (tp < m && idx < cnt) {
+        if (*tp >= '0' && *tp <= '9') {
+            size_t tlen = 0;
+            while (tp < m && *tp >= '0' && *tp <= '9') {
+                tlen = tlen * 10U + (size_t)(*tp - '0');
+                tp++;
+            }
+            if (tp + tlen > m) break;
+            if (fa_is_hot_eol_type(tp, tlen)) {
+                if (idx < 64U) hot_lo |= (1ULL << idx);
+                else hot_hi |= (1ULL << (idx - 64U));
+            }
+            tp += tlen;
+            idx++;
+        } else {
+            break;
+        }
+    }
+
+    if (out_count)    *out_count    = cnt;
+    if (out_has_flag) *out_has_flag = has_flag;
+    if (out_hot_lo)   *out_hot_lo   = hot_lo;
+    if (out_hot_hi)   *out_hot_hi   = hot_hi;
+    return 1;
+}
+
+static int fa_decode_eol_code(const uint8_t *code, size_t len, FaEolInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    size_t scan = (len < 2560U) ? len : 2560U;
+
+    uint32_t arr_mask = (1U << 7); // %rdi
+    uint32_t lea_disps[64];
+    uint32_t zero32_disps[64];
+    uint32_t store32_disps[64];
+    int n_lea = 0, n_zero = 0, n_store = 0;
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        if (pos < 48U && ins.op_class == 1 && ins.op == 0x89 && ins.mod == 3 &&
+            (ins.rex & 8U) && ins.reg == 7 && ins.rm < 16U) {
+            arr_mask |= (1U << ins.rm);
+        }
+        if (ins.mem_base >= 0 && ins.mem_base < 16 &&
+            ((arr_mask >> ins.mem_base) & 1U) != 0U &&
+            ins.has_disp && ins.disp > 0 && ins.disp < 512) {
+            uint32_t d = (uint32_t)ins.disp;
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U)) {
+                fa_push_u32_uniq(lea_disps, &n_lea, 64, d);
+            } else if (ins.op_class == 1 && ins.op == 0xc7 && (ins.reg & 7U) == 0U &&
+                       !(ins.rex & 8U) && !ins.pfx66 && ins.has_imm && ins.imm == 0) {
+                fa_push_u32_uniq(zero32_disps, &n_zero, 64, d);
+            } else if (ins.op_class == 1 && ins.op == 0x89 && ins.mod != 3 &&
+                       !(ins.rex & 8U) && !ins.pfx66) {
+                fa_push_u32_uniq(store32_disps, &n_store, 64, d);
+            }
+        }
+        pos += ins.len;
+    }
+
+    uint32_t best_stride = 0, best_cnt = 0;
+    int best_exact = 0;
+    for (int i = 0; i < n_zero; i++) {
+        uint32_t c = zero32_disps[i];
+        if (c < 16U || c >= 256U || (c & 3U) != 0U) continue;
+        if (!fa_has_u32(store32_disps, n_store, c)) continue;
+        for (int j = 0; j < n_lea; j++) {
+            uint32_t s = lea_disps[j];
+            if (s <= c || s > 256U || (s & 7U) != 0U) continue;
+            if (!fa_has_u32(lea_disps, n_lea, s * 2U)) continue;
+            if (!fa_has_u32(zero32_disps, n_zero, s + c)) continue;
+            int exact = (c + 8U == s) ? 1 : 0;
+            if (best_stride == 0 ||
+                (exact && !best_exact) ||
+                (exact == best_exact && s < best_stride)) {
+                best_stride = s;
+                best_cnt    = c;
+                best_exact  = exact;
+            }
+        }
+    }
+
+    if (best_stride == 0) return 0;
+    out->entry_stride = best_stride;
+    out->count_off    = best_cnt;
+    out->valid        = 1;
+    return 1;
+}
+
+static int fa_decode_inv_resize(const uint8_t *code, size_t len, FaInvInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    uint32_t size_off = 0, cap_off = 0, data_off = 0;
+    int have_size = 0, have_cap = 0, have_data = 0;
+    int have_stride24 = 0, have_cookie8 = 0, have_owner = 0, have_item = 0;
+
+    size_t pos = 0;
+    size_t scan = (len < 768U) ? len : 768U;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) {
+            pos++;
+            continue;
+        }
+        // movzwl size_off(%rdi), %r15d
+        if (!have_size && ins.op_class == 2 && ins.op == 0xb7 && ins.mem_base == 7 &&
+            ins.has_disp && ins.disp >= 8 && ins.disp < 64) {
+            size_off = (uint32_t)ins.disp;
+            have_size = 1;
+        // movzwl cap_off(%rbx), %eax
+        } else if (!have_cap && have_size && ins.op_class == 2 && ins.op == 0xb7 &&
+                   ins.mem_base == 3 && ins.has_disp && ins.disp >= 8 && ins.disp < 64 &&
+                   (uint32_t)ins.disp != size_off) {
+            cap_off = (uint32_t)ins.disp;
+            have_cap = 1;
+        // mov data_off(%rbx), %r12/%r13
+        } else if (!have_data && have_cap && ins.op_class == 1 && ins.op == 0x8b &&
+                   (ins.rex & 8U) && ins.mem_base == 3 && ins.has_disp &&
+                   ins.disp >= 8 && ins.disp < 64) {
+            data_off = (uint32_t)ins.disp;
+            have_data = 1;
+        // add $0x18, %rdx / %rsi / %r13 (ItemStack stride 24)
+        } else if (ins.op_class == 1 && ins.op == 0x83 && (ins.rex & 8U) &&
+                   ins.mod == 3 && (ins.reg & 7U) == 0U && ins.has_imm && ins.imm == 0x18) {
+            have_stride24 = 1;
+        // add $0x8, %rdi / %rax (8-byte new[] array cookie)
+        } else if (ins.op_class == 1 && ins.op == 0x83 && (ins.rex & 8U) &&
+                   ins.mod == 3 && (ins.reg & 7U) == 0U && ins.has_imm && ins.imm == 0x08 &&
+                   (ins.rm == 7U || ins.rm == 0U)) {
+            have_cookie8 = 1;
+        // mov %rbx, 0x18(%rcx,%rsi,1) (cookie 8 + owner_ptr_off 0x10)
+        } else if (ins.op_class == 1 && ins.op == 0x89 && (ins.rex & 8U) &&
+                   ins.reg == 3U && ins.has_sib && ins.sib_base == 1U && ins.sib_index == 6U &&
+                   ins.has_disp && ins.disp == 0x18) {
+            have_owner = 1;
+        // mov %rdx, 0x38(%rdi) (ItemStack::item back-pointer update in swap loop)
+        } else if (ins.op_class == 1 && ins.op == 0x89 && (ins.rex & 8U) &&
+                   ins.mem_base == 7 && ins.has_disp && ins.disp == 0x38) {
+            have_item = 1;
+        }
+        pos += ins.len;
+    }
+
+    if (!have_size || !have_cap || !have_data ||
+        !have_stride24 || !have_cookie8 || !have_owner || !have_item) {
+        return 0;
+    }
+    if (size_off != 0x10U || cap_off != 0x12U || data_off != 0x08U) return 0;
+
+    out->data_off      = data_off;
+    out->size_off      = size_off;
+    out->cap_off       = cap_off;
+    out->stack_stride  = 24U;
+    out->cookie_bytes  = 8U;
+    out->item_ptr_off  = 0x08U;
+    out->owner_ptr_off = 0x10U;
+    out->valid         = 1;
+    return 1;
+}
+
+// ============================================================================
 // Startup ControlBehaviorManager & ElectricSourceGroup Symbol Discovery
 // ============================================================================
 
@@ -1033,6 +1321,10 @@ static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_en, 0, sizeof(fa_en));
     memset(&fa_surf, 0, sizeof(fa_surf));
+    memset(&fa_eol, 0, sizeof(fa_eol));
+    fa_inv.resize_addr = 0;
+    fa_inv.resize_len  = 0;
+    fa_inv.valid       = 0;
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
@@ -1044,6 +1336,11 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_fm = NULL;
     const SymEntry *s_surf_ld = NULL;
     const SymEntry *s_surf_up = NULL;
+    const SymEntry *s_eol = NULL;
+    const SymEntry *s_inv_rs = NULL;
+    uint32_t eol_cnt = 0;
+    int eol_flag = 0;
+    uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -1068,6 +1365,10 @@ static void fa_factorio_discover(void) {
             s_surf_ld = &sym_table[i];
         } else if (!s_surf_up && strcmp(name, "_ZN7Surface6updateEv") == 0) {
             s_surf_up = &sym_table[i];
+        } else if (!s_eol && fa_parse_eol_symbol(name, &eol_cnt, &eol_flag, &eol_hot_lo, &eol_hot_hi)) {
+            s_eol = &sym_table[i];
+        } else if (!s_inv_rs && strcmp(name, "_ZN9Inventory10resizeDataEt") == 0) {
+            s_inv_rs = &sym_table[i];
         }
     }
 
@@ -1115,11 +1416,31 @@ static void fa_factorio_discover(void) {
         fa_surf.update_len   = (size_t)(s_surf_up->end - s_surf_up->start);
         fa_surf.update_valid = (fa_surf.update_len >= 14U);
     }
+    if (s_eol) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_eol->start;
+        size_t flen = (size_t)(s_eol->end - s_eol->start);
+        fa_eol.addr             = addr;
+        fa_eol.func_len         = flen;
+        fa_eol.list_count       = eol_cnt;
+        fa_eol.has_flag         = eol_flag;
+        fa_eol.hot_list_mask    = eol_hot_lo;
+        fa_eol.hot_list_mask_hi = eol_hot_hi;
+        (void)fa_decode_eol_code((const uint8_t *)addr, flen, &fa_eol);
+    }
+    if (s_inv_rs) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_inv_rs->start;
+        size_t flen = (size_t)(s_inv_rs->end - s_inv_rs->start);
+        fa_inv.resize_addr = addr;
+        fa_inv.resize_len  = flen;
+        (void)fa_decode_inv_resize((const uint8_t *)addr, flen, &fa_inv);
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0)) {
+    if (!cfg_target_proc ||
+        (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
+         cfg_repack == 0 && cfg_scout == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -1152,6 +1473,14 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,
                       "surf:ld=%d,up=%d", fa_surf.load_valid, fa_surf.update_valid);
+    }
+    if ((cfg_repack > 0 || cfg_scout > 0) && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "eol:v=%d(N=%u,s=0x%x,c=0x%x) inv:v=%d(vt=%u)",
+                      fa_eol.valid, fa_eol.list_count, fa_eol.entry_stride,
+                      fa_eol.count_off, fa_inv.valid, fa_inv.nvtable);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

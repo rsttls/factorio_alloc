@@ -433,6 +433,47 @@ void fa_test_mark_arena_churn(int aid) {
     }
 }
 
+void fa_test_setup_fake_eol(uint32_t list_count, uint32_t entry_stride, uint32_t count_off) {
+    memset(&fa_eol, 0, sizeof(fa_eol));
+    fa_eol.list_count   = list_count;
+    fa_eol.entry_stride = entry_stride;
+    fa_eol.count_off    = count_off;
+    fa_eol.has_flag     = 1;
+    fa_eol.valid        = 1;
+}
+
+void fa_test_setup_fake_inv(uintptr_t fake_vptr) {
+    memset(&fa_inv, 0, sizeof(fa_inv));
+    fa_inv.data_off      = 0x08U;
+    fa_inv.size_off      = 0x10U;
+    fa_inv.cap_off       = 0x12U;
+    fa_inv.stack_stride  = 24U;
+    fa_inv.cookie_bytes  = 8U;
+    fa_inv.item_ptr_off  = 0x08U;
+    fa_inv.owner_ptr_off = 0x10U;
+    fa_inv.vtables[0]    = fake_vptr;
+    fa_inv.nvtable       = 1U;
+    fa_inv.valid         = 1;
+}
+
+void fa_test_repack_on_eol(void *arr) {
+    repack_done_cnt = 0;
+    fa_repack_on_eol(arr);
+}
+
+int fa_test_parse_eol_symbol(const char *mangled, uint32_t *out_cnt, int *out_flag,
+                             uint64_t *out_hot_lo, uint64_t *out_hot_hi) {
+    return fa_parse_eol_symbol(mangled, out_cnt, out_flag, out_hot_lo, out_hot_hi);
+}
+
+void fa_test_scout_begin_eol(void *arr, void *iter) {
+    fa_scout_begin_eol(arr, iter);
+}
+
+void fa_test_scout_end_eol(void) {
+    fa_scout_end_eol();
+}
+
 
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"
