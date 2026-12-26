@@ -407,6 +407,39 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+## Best-Stack Full-Save Profile (`2×1500`, All 4 Saves, Differential Mode)
+
+- **Config:** `FA_HUGE_TEXT=2 FA_EN_OPT=1 FA_EOL_OPT=2 FA_EN_SPARSE=1 FA_RADAR_OPT=1 FA_STATS=2`, with `FA_CB_OPT=2` on AMD and `FA_CB_OPT=1` on Intel. `--perf basic,cache,tlb,huge-pages --perf-mode differential --short-ticks 500 --ticks 1500 --repetitions 2 --timings all --tests none`.
+- **Sessions:**
+  - **AMD (`CB_OPT=2`):** `20261226T183831Z-004230480946` (`16/16`, `checksum=match`, `0` failures; `whole` reference: `20261226T182455Z-a4a3013a2821`).
+  - **Intel (`CB_OPT=1`):** `20261226T184842Z-e7a950f8d53f` (`16/16`, `checksum=match`, `0` failures; `whole` reference: `20261226T183116Z-858ced310569`).
+
+| Save | AMD UPS (CV) | AMD `wholeUpdate` mean / p50 / p95 / p99 (ms) | Intel UPS (CV) | Intel `wholeUpdate` mean / p50 / p95 / p99 (ms) |
+|---|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `63.99` (`0.22%`) | `15.62 / 14.53 / 20.31 / 23.70` | `98.10` (`0.07%`) | `10.19 / 9.36 / 13.59 / 15.83` |
+| `dmb_abucnasty_2026_08_28` | `98.75` (`0.57%`) | `10.12 / 9.97 / 10.94 / 11.75` | `142.15` (`0.05%`) | `7.03 / 6.94 / 7.44 / 7.79` |
+| `mrx8024-8M-ammo` | `114.74` (`0.46%`) | `8.71 / 8.46 / 9.83 / 10.85` | `167.73` (`0.16%`) | `5.96 / 5.79 / 6.60 / 7.17` |
+| `mrx8024-8M-prom` | `41.92` (`0.05%`) | `23.84 / 23.15 / 27.95 / 29.60` | `63.54` (`0.21%`) | `15.73 / 15.23 / 18.62 / 19.83` |
+
+### Differential Perf Counters (`(1500 - 500) / 1000` per tick)
+
+| Save | Host | `cyc/t` | `ins/t` | IPC | BrMiss | CacheMiss | L1dMiss | `dTLBm/t` / `iTLBm/t` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | AMD / Intel | 147.9M / 137.0M | 100.8M / 95.2M | **0.681 / 0.695** | 2.22% / 2.19% | 33.8% / 66.2% | 8.79% / n/a | 2.3k/1.5k / n/a |
+| `dmb_abucnasty_2026_08_28` | AMD / Intel | 142.4M / 153.7M | 68.0M / 72.8M | **0.477 / 0.474** | 2.73% / 2.78% | 45.1% / 75.1% | 8.14% / n/a | 1.8k/1.1k / n/a |
+| `mrx8024-8M-ammo` | AMD / Intel | 111.0M / 114.8M | 55.4M / 51.8M | **0.499 / 0.451** | 2.50% / 2.75% | 47.6% / 73.3% | 8.34% / n/a | 2.0k/1.1k / n/a |
+| `mrx8024-8M-prom` | AMD / Intel | 221.3M / 212.8M | 148.8M / 148.3M | **0.672 / 0.697** | 2.09% / 2.06% | 34.9% / 71.0% | 8.29% / n/a | 2.6k/1.5k / n/a |
+
+### Top Phase & Entity Share (% of `wholeUpdate`, `ticks=1500`)
+- **`clux-5M-prom-106`:** `entityUpdate` 61.9% AMD / 61.8% Intel (`Inserter` 18.8%/18.9%, `AsteroidCollector` 10.6%/11.2%, `Asteroid` 6.8%/5.6%, `AssemblingMachine` 6.7%/6.7%, `Projectile` 5.2%/5.5%), `controlBehavior` 7.6%/6.9%, `transportLines` 6.3%/6.5%, `spacePlatforms` 4.7%/5.2%, `electricNetwork` 4.2%/5.3%.
+- **`dmb_abucnasty_2026_08_28`:** `entityUpdate` 46.8%/43.8% (`Inserter` 15.8%/14.8%, `AssemblingMachine` 8.9%/8.2%, `Furnace` 7.8%/7.8%), `controlBehavior` 18.4%/20.3%, `electricNetwork` 11.0%/12.2%, `transportLines` 7.6%/7.4%, `fluidFlow` 5.3%/4.7%.
+- **`mrx8024-8M-ammo`:** `entityUpdate` 46.1%/44.8% (`Inserter` 12.8%/11.5%, `Radar` 9.4%/10.8%, `chartUpdate` 7.9%/7.3%, `AssemblingMachine` 6.9%/6.4%, `Furnace` 4.1%/3.8%), `controlBehavior` 15.8%/17.1%, `electricNetwork` 9.1%/9.9%, `transportLines` 7.1%/6.9%.
+- **`mrx8024-8M-prom`:** `entityUpdate` 62.0%/61.9% (`Inserter` 14.6%/14.2%, `AsteroidCollector` 10.4%/10.8%, `Asteroid` 6.9%/5.6%, `AssemblingMachine` 6.3%/6.3%, `Projectile` 5.0%/5.2%, `Furnace` 4.2%/4.7%, `Radar` 3.2%/4.0%), `controlBehavior` 8.3%/8.0%, `transportLines` 5.4%/5.9%, `spacePlatforms` 4.8%/5.3%.
+
+- **Notes:** Differential mode strips loading overhead and shows true steady-state memory boundedness (`IPC` drops from ~1.0–1.3 whole-run to **`0.45–0.70`**, AMD `L1dMiss` rises to **`8.1–8.8%`**). All 4 perf profiles were collected together, so counters were still multiplexed (`minRun%` 19.0% AMD / 8.0% Intel); AMD also flagged `LLC-load-misses:u` unavailable.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
