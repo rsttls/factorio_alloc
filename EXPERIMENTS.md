@@ -103,13 +103,63 @@ Branched from `origin/RC` (`1962159`). All benchmarks run remotely via `falloc_b
 
 ---
 
-## Pending Benchmarks (Implemented, Awaiting Server Go-Ahead)
+## Ideas 6–9 Isolated Flag Screen (`822aab1`)
 
-Ready-to-run isolated screen config: `/home/rsttls/tmp/benchmarking/runs_ideas6789.toml` (all flags default to `0`, tested separately against `ctrl`: `FA_HUGE_TEXT=2 FA_CB_OPT=1 FA_EN_OPT=1`).
+All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2 FA_CB_OPT=1 FA_EN_OPT=1`, `FA_STATS=0`, `2×1500` ticks, all 4 saves, `--perf none --timings none`, `0` checksum mismatches).
 
-- **Idea 6 — `FA_SURF_PART` (`82d49ef`):** Surface/SpacePlatform-partitioned arenas via auto-discovered `Surface::load` and `Surface::update` trampolines (`0`=off, `1`=all >= 64 B, `2`=classes >= 240 B, `3`=load-time only >= 64 B).
-- **Idea 9 — `FA_PACK_21` & `FA_CHURN_ISO` (`20ce4c2`):**
+- **Smoke & activation check:** `20261226T021224Z-3f36617cc752` (`clux`, `1×300`, `FA_STATS=2`, `15/15` `chk=match`, `0` warnings) — confirmed live activation on all flags:
+  - `surf=1/2/3`: `on=1, n=25`
+  - `repack=1/2`: `eol=1, on=1, n=29119, sk=5112/0`
+  - `scout=1/2/3/4`: `eol=1, on=1, cpu=11, w=7257..7330, e=3.83M..5.55M`
+  - `p21=1/2/3`: active (`p21=1/3` reduced `peak-live` by ~11.5 MiB)
+  - `churn=1/2`: `n=129, z1=147456`
+- **Session A (Ideas 6 & 9):** `20261226T021709Z-870088226ca1` (`72/72` on both hosts, `0` checksum mismatches; AMD `pswpout: 128`, CV `<= 0.81%`; Intel CV `<= 0.27%`)
+- **Session B (Ideas 7 & 8):** `20261226T030938Z-558f2b5f5569` (`56/56` on both hosts, `0` checksum mismatches; AMD `pswpout: 128`, CV `<= 0.64%`; Intel CV `<= 0.96%`; `run0` drift vs Session A: AMD `-0.11%..+0.37%`, Intel `-0.04%..+0.09%`)
+
+### Exp 6 — `FA_SURF_PART` (Surface-partitioned arenas, `82d49ef`) — **Drop**
+- **Idea:** Partition arena keys by active surface/platform via auto-discovered `Surface::load` and `Surface::update` trampolines (`1`=all >= 64 B, `2`=classes >= 240 B, `3`=load-time only >= 64 B).
+
+| Run | Flag | AMD Geomean | AMD `clux` / `abucnasty` / `ammo` / `8M-prom` | Intel Geomean | Intel `clux` / `abucnasty` / `ammo` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run1` | `FA_SURF_PART=1` | `+0.05%` | `-0.65 / +0.02 / +0.66 / +0.17` | `-0.34%` | `-0.25 / -0.31 / -0.53 / -0.27` |
+| `run2` | `FA_SURF_PART=2` | `+0.01%` | `-0.10 / -0.08 / -0.01 / +0.22` | `-0.26%` | `-0.15 / -0.34 / -0.28 / -0.24` |
+| `run3` | `FA_SURF_PART=3` | `+0.15%` | `-0.31 / +0.22 / +0.58 / +0.13` | `-0.27%` | `-0.28 / -0.36 / -0.22 / -0.20` |
+
+- **Recommendation:** Drop. Flat on AMD, consistently negative on Intel (`-0.26%` to `-0.34%`) from extra arena fragmentation.
+
+### Exp 7 — `FA_REPACK` (Online POD `Inventory::data` linear repack, `1999d43`) — **Keep (winner)**
+- **Idea:** Single-pass, per-surface online linear repacking of strictly POD `Inventory::data` arrays (`item == nullptr`, valid owner, 8-byte `new[]` cookie preserved) at the start of `EntityOrderList::update` (`1`=entity-major, `2`=field-grouped).
+
+| Run | Flag | AMD Geomean | AMD `clux` / `abucnasty` / `ammo` / `8M-prom` | Intel Geomean | Intel `clux` / `abucnasty` / `ammo` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run4` | `FA_REPACK=1` | `+0.16%` | `-0.21 / +0.48 / -0.04 / +0.39` | `+0.19%` | `+0.08 / +0.20 / +0.14 / +0.32` |
+| `run5` | `FA_REPACK=2` | **`+0.29%`** | `+0.39 / +0.37 / -0.11 / +0.52` | **`+0.23%`** | `+0.17 / +0.37 / +0.10 / +0.27` |
+
+- **Recommendation:** Keep **`FA_REPACK=2`** — universal win on both AMD (`+0.29%`) and Intel (`+0.23%`), positive on 7/8 save×host pairs. Follow-up: test `FA_REPACK=2` combined with `FA_PACK_21` (`1`/`3`) on `3×2000`.
+
+### Exp 8 — `FA_SCOUT` (PDB-guided surgical entity prefetcher, `1999d43`) — **AMD-only win / Needs Intel fix**
+- **Idea:** Helper-thread surgical entity prefetcher with auto-calibrated `Inventory::data` and 1-hop/2-hop child chasing (`1`=surgical `PREFETCHT2`, `2`=children-only `PREFETCHT2`, `3`=full surgical `PREFETCHT0`, `4`=hot-entity-list-filtered `PREFETCHT2`).
+
+| Run | Flag | AMD Geomean | AMD `clux` / `abucnasty` / `ammo` / `8M-prom` | Intel Geomean | Intel `clux` / `abucnasty` / `ammo` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run6` | `FA_SCOUT=1` | `+0.84%` | `+1.16 / +0.50 / +0.45 / +1.26` | `-2.25%` | `-1.68 / -3.13 / -3.28 / -0.88` |
+| `run7` | `FA_SCOUT=2` | **`+0.88%`** | `+1.32 / +0.39 / +0.32 / +1.52` | `-2.03%` | `-1.74 / -2.66 / -2.38 / -1.33` |
+| `run8` | `FA_SCOUT=3` | `+0.84%` | `+1.13 / +0.44 / -0.01 / +1.82` | `-2.56%` | `-2.40 / -3.49 / -3.54 / -0.78` |
+| `run9` | `FA_SCOUT=4` | `+0.58%` | `+1.15 / +0.20 / +0.03 / +0.93` | `-1.72%` | `-1.39 / -2.65 / -2.13 / -0.69` |
+
+- **Recommendation:** Do **not** enable by default universally yet. Strong win on AMD (`+0.88%` with `FA_SCOUT=2`, up to `+1.82%` on `8M-prom` with `FA_SCOUT=3`), but `-1.72%` to `-2.56%` regression on Intel (likely P-core SMT/L3 contention or E-core auto-pinning). Follow-up: test explicit `FA_SCOUT_CPU` pinning (P-core sibling vs separate P-core vs E-core) and `FA_SCOUT_LEAD_KB` tuning on Intel.
+
+### Exp 9 — `FA_PACK_21` & `FA_CHURN_ISO` (`20ce4c2`) — **Mixed / Test `FA_PACK_21`**
+- **Idea:**
   - `FA_PACK_21`: `1`=exact 2.1.28 tight slots (`464 B` for `Pipe`/`AsteroidCollector`, `624 B` for `Loader`/`Lab`), `2`=targeted `256 -> 320 B` odd-64B anti-aliasing for `Asteroid`/`LogisticCell`, `3`=both.
   - `FA_CHURN_ISO`: `1`=Zone-1 tail slice isolation + 4-page slab cap for churn arenas, `2`=Zone-1 + disable `next_fit` + aggressive empty-slab recycle.
-- **Idea 7 — `FA_REPACK` (`1999d43`):** Single-pass, per-surface online linear repacking of strictly POD `Inventory::data` arrays (`item == nullptr`, valid owner, 8-byte `new[]` cookie preserved) at the start of `EntityOrderList::update` (`1`=entity-major, `2`=field-grouped).
-- **Idea 8 — `FA_SCOUT` (`1999d43`):** PDB-guided surgical entity prefetcher with auto-calibrated `Inventory::data` and non-constant 1-hop/2-hop child chasing (`1`=surgical `PREFETCHT2`, `2`=children-only `PREFETCHT2`, `3`=full surgical `PREFETCHT0`, `4`=hot-entity-list-filtered `PREFETCHT2`). Optional `FA_SCOUT_LEAD_KB` (default `512`) and `FA_SCOUT_CPU` (default auto L3 peer).
+
+| Run | Flag | AMD Geomean | AMD `clux` / `abucnasty` / `ammo` / `8M-prom` | Intel Geomean | Intel `clux` / `abucnasty` / `ammo` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run10` | `FA_PACK_21=1` | `+0.06%` | `+0.18 / +0.09 / -0.55 / +0.55` | **`+0.12%`** | `+0.30 / -0.11 / +0.00 / +0.30` |
+| `run11` | `FA_PACK_21=2` | `+0.14%` | `-0.06 / +0.29 / +0.12 / +0.23` | `-0.07%` | `-0.12 / +0.08 / -0.13 / -0.12` |
+| `run12` | `FA_PACK_21=3` | **`+0.33%`** | `+0.38 / +0.40 / +0.29 / +0.26` | `+0.02%` | `+0.20 / -0.23 / -0.07 / +0.19` |
+| `run13` | `FA_CHURN_ISO=1` | `+0.16%` | `-0.24 / +0.38 / +0.13 / +0.38` | `-0.13%` | `-0.32 / +0.00 / -0.11 / -0.11` |
+| `run14` | `FA_CHURN_ISO=2` | `-0.14%` | `-0.57 / +0.10 / +0.01 / -0.12` | `-0.28%` | `-0.41 / -0.12 / -0.02 / -0.56` |
+
+- **Recommendation:** Drop `FA_CHURN_ISO` (`-0.13%` to `-0.28%` on Intel; `churn_iso_2` negative on both). Keep **`FA_PACK_21=1`** (marginal universal positive: `+0.06%` AMD / `+0.12%` Intel, saves ~11.5 MiB peak-live) and **`FA_PACK_21=3`** (positive on all 4 AMD saves `+0.33%`, flat `+0.02%` Intel) for combination testing with `FA_REPACK=2`.
