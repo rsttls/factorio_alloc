@@ -2,6 +2,21 @@
 
 Branched from `origin/RC` (`1962159`). All benchmarks run remotely via `falloc_benchmarker` on **AMD Ryzen 5 5500** (`amd`) and **Intel Core i7-12700KF** (`intel`) against Factorio **2.1.28** (all saves: `clux-5M-prom-106`, `dmb_abucnasty_2026_08_28`, `mrx8024-8M-ammo`, `mrx8024-8M-prom`). No local Factorio benchmarks, no glibc baselines.
 
+## Repository Branch Map
+
+| Branch | Base | Status | Purpose |
+|---|---|---|---|
+| `main` (`22b329b`) | `origin/main` | Untouched | Release branch |
+| `RC` (`4e907df`) | `origin/RC` | Untouched | Release candidate (`FA_HUGE_TEXT=2`, `FA_CB_OPT=1/2`) |
+| `experimental` (`8729d26`) | `origin/experimental` | Untouched | Prior Linux-only experimental branch |
+| `EN_OPT` (`e308140`) | `RC` | Kept (local) | Standalone universal `FA_EN_OPT` (`ElectricSourceGroup` AVX2 / conditional-store skip) |
+| `EOL_OPT` (`d45e0eb`) | `RC` | Kept (local) | Standalone universal `FA_EOL_OPT` (synchronous main-thread 8-list AMAC prefetcher) |
+| `COLOC_OPT` (`badb0e2`) | `RC` | Kept (local) | Standalone `FA_COLOC_OPT` (constructor-scoped vertical `[Parent | Child]` co-location) |
+| `2.1.28-experiemental` | `RC` | Active (local) | Cumulative experiment log & combined feature branch |
+| `heuristic` | `RC` | Removed | Virtual Page Meshing (regressed `-4.3%` to `-65.8%`) |
+| `heretic` | `RC` | Removed | Speculative CoW Multi-Surface Execution (gate `-1.80%`; fork stalled at 200%) |
+| `AC_OPT` | `RC` | Removed | `prospectChunksToCollector` AVX2 (`< 0.001%` of tick time; merged into `2.1.28-experiemental` as Exp 13) |
+
 ---
 
 ## Flag-Combination Matrix (`FA_HUGE_TEXT`, `FA_CB_OPT`, `FA_EN_OPT`)
@@ -278,6 +293,7 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 | `baseline` | `+0.00%` | `+0.00 / +0.00 / +0.00 / +0.00` | `+0.00%` | `+0.00 / +0.00 / +0.00 / +0.00` |
 | `CB_OPT=1 HT=2` | `+1.89%` | `+1.16 / +3.62 / +1.53 / +1.28` | `+2.85%` | `+1.48 / +4.15 / +4.19 / +1.61` |
 | `CB_OPT=2 HT=2` | `+2.24%` | `+1.24 / +3.61 / +2.48 / +1.65` | `+2.14%` | `+1.60 / +2.77 / +2.71 / +1.48` |
+| `EN_OPT=1 EOL_OPT=2` | `+3.98%` | `+2.79 / +6.20 / +4.38 / +2.57` | `+2.31%` | `+2.26 / +3.03 / +1.99 / +1.94` |
 | `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2` | `+6.45%` | `+4.03 / +10.47 / +7.28 / +4.13` | `+4.92%` | `+3.60 / +6.89 / +5.81 / +3.41` |
 | `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2` | **`+6.71%`** | `+4.10 / +10.60 / +7.91 / +4.36` | `+4.37%` | `+3.64 / +5.74 / +4.68 / +3.46` |
 | `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2 COLOC_OPT=3` | `+6.44%` | `+4.60 / +9.85 / +7.06 / +4.32` | **`+4.95%`** | `+3.77 / +6.72 / +5.84 / +3.52` |
@@ -287,3 +303,31 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 - On `CB_OPT=1`: AMD **`-0.01%`** (`+0.55 / -0.56 / -0.21 / +0.18`), Intel **`+0.03%`** (`+0.16 / -0.16 / +0.02 / +0.11`).
 - On `CB_OPT=2`: AMD **`-0.08%`** (`+0.01 / -0.17 / -0.23 / +0.06`), Intel **`-0.01%`** (`+0.09 / -0.03 / -0.11 / -0.01`).
 - **Takeaway:** Although `FA_COLOC_OPT=3` gave `+0.73%` AMD / `+0.07%` Intel over `CB_OPT=2 + HT=2` alone, stacking it on top of `EN_OPT=1 + EOL_OPT=2` is flat within noise (`-0.08%` to `+0.03%`) because `EOL_OPT=2`'s synchronous AMAC prefetcher already covers much of the same entity/child cache-miss latency.
+- **Best universal stack:** **`CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2`** (`+6.45%` AMD / `+4.92%` Intel). On AMD-only tuning, `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2` peaks at **`+6.71%`**.
+
+---
+
+## Abandoned R&D Branches (Tested & Removed)
+
+### Virtual Page Meshing (`heuristic` branch) — **Removed**
+- **Idea:** Zero-move physical heap compaction via virtual page meshing (`FA_MESH=1/2/3/4`, `FA_MESH_PERIOD=300`, `FA_STATS=2`), from `~/tmp/pdb_enhanced_heretical_r_d_design.md`.
+- **Session:** `20261226T063405Z-6a41854f783c` (`9a2fc91`, `incomplete` — aborted after severe regressions; AMD swap `pswpout: 3072`, Intel `pswpout: 122`).
+
+| Run | Flag | AMD `clux` (vs `diag_zone0`) | Intel `clux` | Intel `8M-prom` | Intel Geomean |
+|---|---|---:|---:|---:|---:|
+| `run0` | `FA_MESH=4` (`diag_zone0`) | `61.29` (`+0.00%`) | `95.43` (`+0.00%`) | `61.21` (`+0.00%`) | `+0.00%` |
+| `run1` | `FA_MESH=1` (`mesh1_pure`) | `58.73` (`-4.18%`) | `91.77` (`-3.83%`) | `58.31` (`-4.74%`) | **`-4.28%`** |
+| `run2` | `FA_MESH=2` (`mesh2_broad`) | `54.81` (`-10.57%`) | `87.75` (`-8.04%`) | `56.18` (`-8.21%`) | **`-8.13%`** |
+| `run3` | `FA_MESH=3` (`mesh3_all`) | incomplete | `52.10` (`-45.41%`) | `13.09` (`-78.62%`) | **`-65.84%`** |
+
+- **Decision:** Scrapped and branch deleted. Page-remapping / TLB overhead far exceeded any physical locality benefit.
+
+### Deterministic Speculative Multi-Surface Execution (`heretic` branch) — **Removed**
+- **Idea:** Parallel multi-surface execution via copy-on-write page-diffing (`FA_HERETIC=1/2`), Intel-only, from `~/tmp/pdb_enhanced_heretical_r_d_design.md`.
+- **Gate session:** `20261226T065843Z-ed0138f3cf81` (`953b184`, Intel, 4 saves, `1×`, `complete`):
+  - `baseline` (`FA_HERETIC=0`): `clux` `94.95`, `abucnasty` `129.80`, `ammo` `152.66`, `8M-prom` `60.90`.
+  - `heretic_gate` (`FA_HERETIC=1 FA_HERETIC_DETAIL=1`): `clux` `93.03` (`-2.02%`), `abucnasty` `127.47` (`-1.80%`), `ammo` `149.23` (`-2.25%`), `8M-prom` `60.22` (`-1.11%`) — Intel geomean **`-1.80%`**.
+- **Parallel CoW fork attempts (Intel):**
+  - `20261226T071707Z-7bd904cba4ae` (`8fe2a11`, `FA_HERETIC=2`, 6 threads guard/fast): `incomplete` (only `run0` `clux` `94.97` completed).
+  - `20261226T072732Z-fb319edfe9d0` (`688f6a8`, `FA_HERETIC=2`, 6t/4t fast): `incomplete` — manually killed after stalling indefinitely at 200% CPU during loading.
+- **Decision:** Stopped and branch deleted.
