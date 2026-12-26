@@ -43,7 +43,18 @@ static int ensure_init(void) {
         cfg_cb_d1        = env_flag("FA_CB_D1",        16);
         cfg_cb_d2        = env_flag("FA_CB_D2",        10);
         cfg_cb_d3        = env_flag("FA_CB_D3",        4);
+        cfg_en_opt           = env_flag("FA_EN_OPT",       0);
+        cfg_en_sparse        = target_proc ? env_flag("FA_EN_SPARSE", 0) : 0;
+        cfg_en_sparse_thresh = target_proc ? env_flag("FA_EN_SPARSE_THRESH", 25) : 25;
+        cfg_en_window        = target_proc ? env_flag("FA_EN_WINDOW", 0) : 0;
+        cfg_en_window_min    = target_proc ? env_flag("FA_EN_WINDOW_MIN", 4096) : 4096;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
+        if (cfg_en_opt < 0 || cfg_en_opt > 3) cfg_en_opt = 0;
+        if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
+        if (cfg_en_sparse_thresh < 1 || cfg_en_sparse_thresh > 100) cfg_en_sparse_thresh = 25;
+        if (cfg_en_window < 0 || cfg_en_window > 5) cfg_en_window = 0;
+        if (cfg_en_window_min < 256) cfg_en_window_min = 256;
+        if (cfg_en_window_min > 65536) cfg_en_window_min = 65536;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
         if (cfg_cb_d1 < 0) cfg_cb_d1 = 0;
@@ -94,7 +105,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && cfg_cb_opt > 0)) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -395,6 +406,7 @@ static void require_huge_slices(void) {
 
 static void atfork_child(void) {
     require_huge_slices();
+    fa_en_window_atfork_child();
     uint32_t held = atfork_held;
     if (held == 0) return;
     sigset_t old = atfork_signals;
@@ -433,9 +445,10 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && cfg_cb_opt > 0) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0)) {
         fa_factorio_discover();
-        install_cbm_detour();
+        if (cfg_cb_opt > 0) install_cbm_detour();
+        if (cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0) install_en_detours();
     }
     if (!func_arena_table) sym_release();
     remap_exe_huge_segments();
@@ -446,6 +459,7 @@ static void on_load(void) {
 
 __attribute__((destructor))
 static void on_exit_stats(void) {
+    fa_en_window_shutdown();
     if ((uintptr_t)tls_wtls_ptr > 1ULL) {
         if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
             pthread_setspecific(wtls_key, NULL);
@@ -456,6 +470,26 @@ static void on_exit_stats(void) {
     char dbuf[512];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+    if (cfg_stats >= 2 && en_detour_active) {
+        char ebuf[256];
+        int en = snprintf(ebuf, sizeof(ebuf),
+                          "[FA EN] gd_zero=%lu/%lu ud_skip=%lu/%lu\n",
+                          (unsigned long)en_stat_gd_zero_blocks,
+                          (unsigned long)en_stat_gd_blocks,
+                          (unsigned long)en_stat_ud_skip_blocks,
+                          (unsigned long)en_stat_ud_blocks);
+        fa_write_stderr_sn(ebuf, sizeof(ebuf), en);
+    }
+    if (cfg_stats >= 2 && en_sparse_active) {
+        char sbuf[512];
+        fa_en_sparse_format_stats(sbuf, sizeof(sbuf));
+        if (sbuf[0]) fa_write_stderr(sbuf, strlen(sbuf));
+    }
+    if (cfg_stats >= 2 && cfg_en_window > 0) {
+        char wbuf[2048];
+        fa_en_window_format_stats(wbuf, sizeof(wbuf));
+        if (wbuf[0]) fa_write_stderr(wbuf, strlen(wbuf));
+    }
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     size_t psize = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -467,7 +501,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -481,7 +515,9 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
-        cb_write_active, fa_cbm.goocb_state_off);
+        cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active,
+        cfg_en_sparse, en_sparse_active, cfg_en_sparse_thresh,
+        cfg_en_window, en_window_active);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
