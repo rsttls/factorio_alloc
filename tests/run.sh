@@ -125,6 +125,7 @@ suite_quick() {
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
     run "cb_ins"                              300 libfa_test.so $T -- $B/cb_ins
     run "eol_trace"                           300 libfa_test.so $T -- $B/eol_trace
+    run "en_window"                           300 libfa_test.so $T -- $B/en_window
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api

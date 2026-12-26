@@ -1306,6 +1306,274 @@ static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t ad
 }
 
 // ============================================================================
+// ElectricNetworkManager::update Window & Priority-Table Decoder (FA_EN_WINDOW)
+// ============================================================================
+
+static int fa_enm_check_nocall_handler(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                       uintptr_t start_addr, uintptr_t loop_next_addr) {
+    if (start_addr < base_addr || start_addr >= base_addr + len) return 0;
+    uintptr_t queue[32];
+    uintptr_t seen[64];
+    int qh = 0, qt = 0, ns = 0;
+    queue[qt++] = start_addr;
+    seen[ns++] = start_addr;
+    int total_insns = 0;
+
+    while (qh < qt) {
+        uintptr_t pc = queue[qh++];
+        while (total_insns < 512) {
+            if (pc == loop_next_addr) break;
+            if (pc < base_addr || pc >= base_addr + len) return 0;
+            size_t off = (size_t)(pc - base_addr);
+            X86Insn ins;
+            if (!x86_decode_insn(code + off, len - off, &ins)) return 0;
+            total_insns++;
+
+            if (ins.is_ret) return 0;
+            if (ins.op_class == 1 && ins.op == 0xe8) return 0; // direct call
+            if (ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 2U) return 0; // indirect call
+            if (ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 4U) return 0; // indirect jmp
+
+            uintptr_t next_pc = pc + ins.len;
+            int is_uncond_jmp = (ins.op_class == 1 && (ins.op == 0xe9 || ins.op == 0xeb));
+            int is_cond_jcc = (ins.op_class == 1 && ins.op >= 0x70 && ins.op <= 0x7f) ||
+                              (ins.op_class == 2 && ins.op >= 0x80 && ins.op <= 0x8f);
+
+            if ((is_uncond_jmp || is_cond_jcc) && ins.has_imm) {
+                uintptr_t tgt = (uintptr_t)((intptr_t)next_pc + (intptr_t)ins.imm);
+                if (tgt != loop_next_addr) {
+                    if (tgt < base_addr || tgt >= base_addr + len) return 0;
+                    int dup = 0;
+                    for (int i = 0; i < ns; i++) {
+                        if (seen[i] == tgt) { dup = 1; break; }
+                    }
+                    if (!dup) {
+                        if (qt >= 32 || ns >= 64) return 0;
+                        queue[qt++] = tgt;
+                        seen[ns++] = tgt;
+                    }
+                }
+                if (is_uncond_jmp) break;
+            }
+            pc = next_pc;
+        }
+        if (total_insns >= 512) return 0;
+    }
+    return 1;
+}
+
+static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                uintptr_t gd_addr, FaEnInfo *out) {
+    if (!code || len < 0x350U || !gd_addr || !out) return 0;
+    size_t scan = (len < 0x450U) ? len : 0x450U;
+
+    int have_busy = 0, have_mgr = 0, have_nets = 0, have_subs = 0;
+    int have_sub_grps = 0, have_delta = 0, have_grp_subs = 0, have_parent = 0;
+    int have_prio = 0, have_pmax = 0, have_jt = 0, have_loop_next = 0;
+
+    uint32_t busy_off = 0, nets_off = 0, subs_off = 0;
+    uint32_t sgb_off = 0, sge_off = 0, sp_off = 0, np_off = 0;
+    uint32_t gsb_off = 0, gse_off = 0, prio_off = 0, pmax = 0;
+    int32_t  node_delta = 0;
+    int mgr_reg = -1, net_reg = -1, sub_node_reg = -1, grp_vec_reg = -1;
+    uintptr_t jt_addr = 0, loop_next_addr = 0;
+
+    int pend_lea_nets_dist = 0; uint32_t pend_lea_nets_off = 0;
+    int pend_lea_subs_dist = 0; uint32_t pend_lea_subs_off = 0;
+    int pend_sgb_dist = 0;      uint32_t pend_sgb_off = 0; int pend_sgb_reg = -1;
+    int saw_grp_rdi_load = 0;
+    int pend_gsb_dist = 0;      uint32_t pend_gsb_off = 0;
+    int pend_sp_dist = 0;       uint32_t pend_sp_off = 0; int pend_sp_reg = -1;
+    int pend_prio_dist = 0, pend_pmax_dist = 0, pend_jt_dist = 0;
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) break;
+        size_t next = pos + ins.len;
+
+        if (pend_lea_nets_dist > 0) pend_lea_nets_dist--;
+        if (pend_lea_subs_dist > 0) pend_lea_subs_dist--;
+        if (pend_sgb_dist > 0) pend_sgb_dist--;
+        if (pend_gsb_dist > 0) pend_gsb_dist--;
+        if (pend_sp_dist > 0) pend_sp_dist--;
+        if (pend_prio_dist > 0) pend_prio_dist--;
+        if (pend_pmax_dist > 0) pend_pmax_dist--;
+        if (pend_jt_dist > 0) pend_jt_dist--;
+
+        if (!have_busy && ins.op_class == 1 && ins.op == 0x86 && ins.mem_base == 7 &&
+            ins.has_disp && ins.disp > 0 && ins.disp < 512) {
+            busy_off = (uint32_t)ins.disp;
+            have_busy = 1;
+        }
+        if (!have_mgr && pos < 64U && ins.op_class == 1 && ins.op == 0x89 &&
+            (ins.rex & 8U) && ins.mod == 3 && ins.reg == 7 && ins.rm < 16U) {
+            mgr_reg = (int)ins.rm;
+            have_mgr = 1;
+        }
+        if (have_mgr && !have_nets) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == mgr_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_lea_nets_off = (uint32_t)ins.disp;
+                pend_lea_nets_dist = 4;
+            } else if (pend_lea_nets_dist > 0 && ins.op_class == 1 && ins.op == 0x8b &&
+                       (ins.rex & 8U) && ins.mem_base == mgr_reg && ins.has_disp &&
+                       (uint32_t)ins.disp == pend_lea_nets_off) {
+                nets_off = pend_lea_nets_off;
+                net_reg = (int)ins.reg;
+                have_nets = 1;
+            }
+        }
+        if (have_nets && !have_subs) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == net_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_lea_subs_off = (uint32_t)ins.disp;
+                pend_lea_subs_dist = 4;
+            } else if (pend_lea_subs_dist > 0 && ins.op_class == 1 && ins.op == 0x8b &&
+                       (ins.rex & 8U) && ins.mem_base == net_reg && ins.has_disp &&
+                       (uint32_t)ins.disp == pend_lea_subs_off) {
+                subs_off = pend_lea_subs_off;
+                sub_node_reg = (int)ins.reg;
+                have_subs = 1;
+            }
+        }
+        if (have_subs && !have_sub_grps && pos >= 0x200U) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == sub_node_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                if (pend_sgb_dist > 0 && (uint32_t)ins.disp == pend_sgb_off + 8U) {
+                    sgb_off = pend_sgb_off;
+                    sge_off = (uint32_t)ins.disp;
+                    grp_vec_reg = pend_sgb_reg;
+                    have_sub_grps = 1;
+                } else {
+                    pend_sgb_off = (uint32_t)ins.disp;
+                    pend_sgb_reg = (int)ins.reg;
+                    pend_sgb_dist = 3;
+                }
+            }
+        }
+        if (have_sub_grps && !have_delta) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == sub_node_reg && ins.has_disp && ins.disp < 0 && ins.disp >= -128) {
+                node_delta = ins.disp;
+                have_delta = 1;
+            }
+        }
+        if (have_sub_grps && !saw_grp_rdi_load) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.reg == 7 && ins.mem_base == grp_vec_reg && (!ins.has_disp || ins.disp == 0)) {
+                saw_grp_rdi_load = 1;
+            }
+        } else if (saw_grp_rdi_load && !have_grp_subs) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == 7 && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                if (pend_gsb_dist > 0 && (uint32_t)ins.disp == pend_gsb_off + 8U) {
+                    gsb_off = pend_gsb_off;
+                    gse_off = (uint32_t)ins.disp;
+                    have_grp_subs = 1;
+                } else {
+                    pend_gsb_off = (uint32_t)ins.disp;
+                    pend_gsb_dist = 3;
+                }
+            }
+        }
+        if (have_delta && have_grp_subs && !have_parent) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == (int8_t)ins.reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_sp_off = (uint32_t)ins.disp;
+                pend_sp_reg = (int)ins.reg;
+                pend_sp_dist = 2;
+            } else if (pend_sp_dist > 0 && ins.op_class == 1 && ins.op == 0x3b &&
+                       (ins.rex & 8U) && ins.reg == (uint8_t)pend_sp_reg &&
+                       ins.mem_base == sub_node_reg && ins.has_disp &&
+                       ins.disp >= 0 && ins.disp < 256 &&
+                       (int32_t)pend_sp_off + node_delta == ins.disp) {
+                sp_off = pend_sp_off;
+                np_off = (uint32_t)ins.disp;
+                have_parent = 1;
+            }
+        }
+        if (have_parent && !have_jt) {
+            if (ins.op_class == 2 && ins.op == 0xb6 && ins.mem_base == 7 &&
+                ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                prio_off = (uint32_t)ins.disp;
+                have_prio = 1;
+                pend_prio_dist = 3;
+            } else if (have_prio && pend_prio_dist > 0 && ins.op_class == 1 && ins.op == 0x83 &&
+                       ins.mod == 3 && (ins.reg & 7U) == 7U && ins.rm == 0 &&
+                       ins.has_imm && ins.imm >= 1 && ins.imm <= 15) {
+                pmax = (uint32_t)ins.imm;
+                have_pmax = 1;
+                pend_pmax_dist = 4;
+            } else if (have_pmax && pend_pmax_dist > 0 && !have_loop_next &&
+                       ins.has_imm && ((ins.op_class == 1 && ins.op == 0x77) ||
+                                       (ins.op_class == 2 && ins.op == 0x87))) {
+                loop_next_addr = base_addr + (uintptr_t)((intptr_t)next + (intptr_t)ins.imm);
+                have_loop_next = 1;
+            } else if (have_pmax && pend_pmax_dist > 0 && ins.op_class == 1 && ins.op == 0x8d &&
+                       ins.is_rip_rel && ins.has_disp) {
+                jt_addr = base_addr + next + (uintptr_t)(intptr_t)ins.disp;
+                have_jt = 1;
+                pend_jt_dist = 5;
+            }
+        } else if (have_jt && pend_jt_dist > 0) {
+            if (ins.op_class == 1 && ins.op == 0xff && ins.mod == 3 && (ins.reg & 7U) == 4U) {
+                break;
+            }
+        }
+        pos = next;
+    }
+
+    if (!have_busy || !have_mgr || !have_nets || !have_subs || !have_sub_grps ||
+        !have_delta || !have_grp_subs || !have_parent || !have_prio || !have_pmax ||
+        !have_jt || !have_loop_next) {
+        return 0;
+    }
+    if (loop_next_addr < base_addr || loop_next_addr >= base_addr + len) return 0;
+
+    uint32_t gd_mask = 0U, nc_mask = 0U;
+    for (uint32_t p = 0U; p <= pmax; p++) {
+        int32_t rel = 0;
+        memcpy(&rel, (const uint8_t *)jt_addr + (size_t)p * 4U, 4);
+        uintptr_t tgt = (uintptr_t)((intptr_t)jt_addr + (intptr_t)rel);
+        if (tgt < base_addr || tgt >= base_addr + len) return 0;
+
+        X86Insn first;
+        size_t toff = (size_t)(tgt - base_addr);
+        if (!x86_decode_insn(code + toff, len - toff, &first)) return 0;
+        if (first.op_class == 1 && first.op == 0xe8 && first.has_imm) {
+            uintptr_t ctgt = (uintptr_t)((intptr_t)(tgt + first.len) + (intptr_t)first.imm);
+            if (ctgt == gd_addr) {
+                gd_mask |= (1U << p);
+            }
+            continue;
+        }
+        if (fa_enm_check_nocall_handler(code, len, base_addr, tgt, loop_next_addr)) {
+            nc_mask |= (1U << p);
+        }
+    }
+
+    if (gd_mask == 0U || (gd_mask & nc_mask) != 0U) return 0;
+
+    out->mgr_busy_off     = busy_off;
+    out->mgr_nets_off     = nets_off;
+    out->net_subs_off     = subs_off;
+    out->sub_node_delta   = node_delta;
+    out->sub_grps_beg_off = sgb_off;
+    out->sub_grps_end_off = sge_off;
+    out->sub_parent_off   = sp_off;
+    out->node_parent_off  = np_off;
+    out->grp_subs_beg_off = gsb_off;
+    out->grp_subs_end_off = gse_off;
+    out->grp_prio_off     = prio_off;
+    out->prio_max         = pmax;
+    out->prio_gd_mask     = gd_mask;
+    out->prio_nocall_mask = nc_mask;
+    out->win_valid        = 1;
+    return 1;
+}
+
+// ============================================================================
 // Safe Pool Memory Helpers (used by FA_REPACK and FA_SCOUT)
 // ============================================================================
 
@@ -2285,6 +2553,10 @@ static void fa_factorio_discover(void) {
                 fa_en.enm_upd_addr  = enm_addr;
                 fa_en.enm_upd_len   = enm_len;
                 fa_en.enm_upd_valid = 1;
+                if (cfg_en_window > 0 && fa_en.gd_valid) {
+                    (void)fa_decode_enm_window((const uint8_t *)enm_addr, enm_len,
+                                               enm_addr, fa_en.gd_addr, &fa_en);
+                }
             }
         }
     }
@@ -2402,7 +2674,7 @@ static void fa_factorio_discover(void) {
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
-        (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_en_sparse == 0 && cfg_surf_part == 0 &&
+        (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_en_sparse == 0 && cfg_en_window == 0 && cfg_surf_part == 0 &&
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
@@ -2507,6 +2779,16 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "eol_tr:req=%d,on=%d,ld=%d",
                       cfg_eol_trace, eol_trace_active, eol_trace_load_hook_ok);
+    }
+    if (cfg_en_window > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "en_win:req=%d,v=%d,on=%d(gd=0x%x,nc=0x%x,nets=0x%x,subs=0x%x,grps=0x%x,d=%d,p=0x%x)",
+                      cfg_en_window, fa_en.win_valid, en_window_active,
+                      fa_en.prio_gd_mask, fa_en.prio_nocall_mask,
+                      fa_en.mgr_nets_off, fa_en.net_subs_off, fa_en.sub_grps_beg_off,
+                      fa_en.sub_node_delta, fa_en.grp_prio_off);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

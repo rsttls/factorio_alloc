@@ -47,6 +47,8 @@ static int ensure_init(void) {
         cfg_en_opt           = env_flag("FA_EN_OPT",       0);
         cfg_en_sparse        = target_proc ? env_flag("FA_EN_SPARSE", 0) : 0;
         cfg_en_sparse_thresh = target_proc ? env_flag("FA_EN_SPARSE_THRESH", 25) : 25;
+        cfg_en_window        = target_proc ? env_flag("FA_EN_WINDOW", 0) : 0;
+        cfg_en_window_min    = target_proc ? env_flag("FA_EN_WINDOW_MIN", 4096) : 4096;
         cfg_surf_part    = env_flag("FA_SURF_PART",    0);
         cfg_pack_21      = env_flag("FA_PACK_21",      0);
         cfg_churn_iso    = env_flag("FA_CHURN_ISO",    0);
@@ -74,6 +76,9 @@ static int ensure_init(void) {
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
         if (cfg_en_sparse_thresh < 1 || cfg_en_sparse_thresh > 100) cfg_en_sparse_thresh = 25;
+        if (cfg_en_window < 0 || cfg_en_window > 5) cfg_en_window = 0;
+        if (cfg_en_window_min < 256) cfg_en_window_min = 256;
+        if (cfg_en_window_min > 65536) cfg_en_window_min = 65536;
         if (cfg_sp_opt < 0 || cfg_sp_opt > 1) cfg_sp_opt = 0;
         if (cfg_cn_opt < 0 || cfg_cn_opt > 1) cfg_cn_opt = 0;
         if (cfg_ln_opt < 0 || cfg_ln_opt > 1) cfg_ln_opt = 0;
@@ -140,7 +145,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -463,6 +468,7 @@ static void atfork_child(void) {
     eol_trace_in_progress = 0;
     __atomic_fetch_add(&eol_trace_owner_gen, 1ULL, __ATOMIC_RELEASE);
     scout_started = 0;
+    fa_en_window_atfork_child();
     scout_shutting_down = 0;
     scout_shared.state = 0;
     uint32_t held = atfork_held;
@@ -503,11 +509,11 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
         if (cfg_cb_opt > 0) install_cbm_detour();
-        if (cfg_en_opt > 0 || cfg_en_sparse > 0) install_en_detours();
+        if (cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0) install_en_detours();
         if (cfg_surf_part > 0) install_surf_detours();
         if (cfg_repack > 0 || cfg_scout > 0) install_eol_detour();
         if (cfg_eol_opt > 0) install_eol_opt_detours();
@@ -528,6 +534,7 @@ static void on_load(void) {
 __attribute__((destructor))
 static void on_exit_stats(void) {
     fa_scout_shutdown();
+    fa_en_window_shutdown();
     if ((uintptr_t)tls_wtls_ptr > 1ULL) {
         if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
             pthread_setspecific(wtls_key, NULL);
@@ -563,6 +570,11 @@ static void on_exit_stats(void) {
         fa_en_sparse_format_stats(sbuf, sizeof(sbuf));
         if (sbuf[0]) fa_write_stderr(sbuf, strlen(sbuf));
     }
+    if (cfg_stats >= 2 && cfg_en_window > 0) {
+        char wbuf[2048];
+        fa_en_window_format_stats(wbuf, sizeof(wbuf));
+        if (wbuf[0]) fa_write_stderr(wbuf, strlen(wbuf));
+    }
     if (cfg_stats >= 2 && radar_opt_active && cfg_radar_opt == 2) {
         char rbuf[256];
         fa_radar_format_stats(rbuf, sizeof(rbuf));
@@ -594,7 +606,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eol_tr=%d(on=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eol_tr=%d(on=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -610,6 +622,7 @@ static void on_exit_stats(void) {
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cb_write_active, fa_cbm.goocb_state_off, cfg_cb_ins, cb_ins_active, cfg_en_opt, en_detour_active, en_prod_active,
         cfg_en_sparse, en_sparse_active, cfg_en_sparse_thresh,
+        cfg_en_window, en_window_active,
         cfg_surf_part, surf_detour_active, surf_stat_surfaces,
         cfg_pack_21, cfg_churn_iso, stat_churn_arenas, zone1_start_page,
         cfg_repack, repack_active, (unsigned long)repack_stat_done,

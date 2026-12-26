@@ -233,6 +233,11 @@ static int            en_detour_active     = 0;
 static int            cfg_en_sparse        = 0;  // 0=off, 1=sparse replay+pf, 2=diag verify (dense), 3=sparse replay no-pf
 static int            cfg_en_sparse_thresh = 25; // max % changed 4-wide blocks for sparse replay (1..100)
 static int            en_sparse_active     = 0;
+static int            cfg_en_window         = 0; // 0=off, 1=2-way LPT, 2=diag, 3=2-way+verify, 4=3-way, 5=4-way
+static int            cfg_en_window_min     = 4096;
+static int            en_window_active      = 0;
+static int            en_window_diag_active = 0;
+static int            en_window_par_active  = 0;
 static int            cfg_surf_part    = 0;  // 0=off, 1=all>=64B, 2=classes>=240B, 3=Surface::load only >=64B
 static int            surf_detour_active = 0;
 static __thread __attribute__((tls_model("initial-exec"))) uint8_t tls_surface_tag;
@@ -556,6 +561,21 @@ typedef struct {
     uintptr_t enm_upd_addr;
     size_t    enm_upd_len;
     int       enm_upd_valid;
+    uint32_t  mgr_busy_off;
+    uint32_t  mgr_nets_off;
+    uint32_t  net_subs_off;
+    int32_t   sub_node_delta;
+    uint32_t  sub_grps_beg_off;
+    uint32_t  sub_grps_end_off;
+    uint32_t  sub_parent_off;
+    uint32_t  node_parent_off;
+    uint32_t  grp_subs_beg_off;
+    uint32_t  grp_subs_end_off;
+    uint32_t  grp_prio_off;
+    uint32_t  prio_max;
+    uint32_t  prio_gd_mask;
+    uint32_t  prio_nocall_mask;
+    int       win_valid;
 } FaEnInfo;
 
 static FaEnInfo fa_en;
@@ -747,6 +767,9 @@ static inline int pick_base_class(size_t size);
 static inline void dispatch_free(void *p);
 static int32_t cb_decode_thunk(const uint8_t *fn, uintptr_t *out_target);
 static void fa_cb_ins_format_stats(char *buf, size_t cap);
+static void fa_en_window_format_stats(char *buf, size_t cap);
+static void fa_en_window_shutdown(void);
+static void fa_en_window_atfork_child(void);
 static int eol_trace_init(void);
 static void *eol_trace_pick_fn(int diag);
 static void fa_eol_trace_format_stats(char *buf, size_t cap);
