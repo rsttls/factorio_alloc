@@ -208,3 +208,28 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
   - **`FA_SP_OPT=1` hurts Intel (`-1.46%`)** — likely AVX2-SSE transition or trampoline/register-spill overhead on Intel's P-cores when called inside the `SpacePlatform::update` loop (`0x28f8082`). **Drop**.
   - **`FA_CN_OPT=1` (`+0.02%` AMD / `-0.13%` Intel)**, **`FA_EN_OPT=4` (`+0.17%` AMD / `-0.05%` Intel)**, and **`FA_LN_OPT=1` (`+0.04%` AMD / `+0.08%` Intel)** are within noise / negligible on these two saves.
   - Confirms the earlier architectural hypothesis: **`FA_EN_OPT=1` (`useDemand` conditional-store skipping)** and **`FA_EOL_OPT=2` (synchronous main-thread 8-list AMAC prefetch)** remain the only large universal wins on 2.1.28.
+
+---
+
+## Exp 12 — Expanded `FA_EOL_OPT` (19 Auto-Discovered Bridges + `PREFETCHW` Mode, `22a53fc`)
+
+- **Idea:** Expanded `FA_EOL_OPT` from 8 bridges (`FA_EOL_OPT=2`) to 16 (`FA_EOL_OPT=4`: +`MiningDrill`, `ConstructionRobot`, `Roboport`, `Loader` (`node_off=0x138`), `Thruster`, `RocketSilo`, `FluidTurret`, `Pump`) and 19 (`FA_EOL_OPT=5`: +`Turret` vcall `vt[0x1290/8]`, `LogisticRobot` custom `logi_pat` 4-call loop with auto-decoded `flag_off=0xd9`, `AgriculturalTower`), plus `FA_EOL_OPT=6` (CPUID-gated `PREFETCHW` on verified dirty lines) and hex `FA_EOL_MASK` ablation support.
+- **Offline 2.1.28 decode test (`tests/cases/eol_opt.c`):** `PASS real 2.1.28 offline decode (eol_bridges=19, lrobot_flag=0xd9)`.
+- **Smoke (`clux-5M-prom-106`, `1×300`, `FA_STATS=2`):** `20261226T051815Z-0de75809c8b7` (`7/7` complete on both hosts; exact bridge counts confirmed: `n=8, 16, 19, 19, 9, 9, 10`).
+- **2-save screen (`clux-5M-prom-106` + `mrx8024-8M-ammo`, `2×1500`, `FA_STATS=0`, vs `ctrl` = `HT=2 CB=1 EN=1 EOL=2`):** `20261226T052111Z-b8b0fc0dcfea` (`28/28` complete on both hosts, `0` failures).
+
+| Run | Flags (vs `ctrl`) | AMD `clux` | AMD `ammo` | AMD geo | Intel `clux` | Intel `ammo` | Intel geo |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `run0` (`ctrl`) | `HT=2 CB=1 EN=1 EOL=2` (8-list) | 63.31 | 106.60 | +0.00% | 98.55 | 161.53 | +0.00% |
+| `run1` (`eol4_16`) | `FA_EOL_OPT=4` (16-list) | +0.34% | -0.90% | -0.28% | -0.03% | -0.61% | -0.32% |
+| `run2` (`eol5_19`) | `FA_EOL_OPT=5` (19-list) | +0.53% | -0.42% | +0.05% | +0.13% | -0.35% | -0.11% |
+| `run3` (`eol6_19w`) | `FA_EOL_OPT=6` (19-list + `PREFETCHW`) | +0.54% | -0.53% | +0.00% | +0.22% | -0.41% | -0.10% |
+| `run4` (`eol_turret`) | `EOL=5 MASK=0x100ff` (8 + `Turret`) | +0.32% | -0.69% | -0.19% | -0.08% | -0.03% | -0.06% |
+| `run5` (`eol_logi`) | `EOL=5 MASK=0x200ff` (8 + `LogisticRobot`) | +0.09% | -0.18% | -0.05% | -0.09% | +0.02% | -0.04% |
+| `run6` (`eol_drill_thr`) | `EOL=5 MASK=0x011ff` (8 + `MiningDrill` + `Thruster`) | +0.34% | -0.13% | **+0.10%** | +0.04% | +0.02% | **+0.03%** |
+
+- **Takeaways:**
+  - The original 8-list **`FA_EOL_OPT=2`** remains the best universal setting.
+  - Adding the 11 extra entity loops gives a small positive signal on `clux` (`+0.34%` to `+0.54%` AMD, `+0.13%` to `+0.22%` Intel), offset by a regression on `ammo` (`-0.42%` to `-0.90%` AMD, `-0.35%` to `-0.61%` Intel), leaving geomean flat-to-slightly-negative.
+  - `MiningDrill + Thruster` (`0x011ff`) was the only positive geomean on both hosts (`+0.10%` AMD / `+0.03%` Intel), within noise.
+  - `PREFETCHW` (`FA_EOL_OPT=6`) offered no measurable gain over regular read prefetch (`FA_EOL_OPT=5`).
