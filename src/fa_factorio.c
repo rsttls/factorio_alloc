@@ -1422,8 +1422,238 @@ static int fa_decode_esg_useprod(const uint8_t *code, size_t len, uintptr_t addr
     return 1;
 }
 
+// ============================================================================
+// SpacePlatform::prospectChunksToCollector Auto-Discovery (FA_AC_OPT)
+// ============================================================================
+
+static int fa_decode_ac_prospect(const uint8_t *code, size_t len, uintptr_t addr,
+                                 uintptr_t add_fn, FaAcInfo *out) {
+    if (!code || len < 0x180 || len > 4096U || !add_fn || !out) return 0;
+
+    // Verify no internal branch jumps into [addr, addr + 14) so a direct entry jump is safe.
+    for (size_t pos = 0; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        if (ins.is_branch && !ins.is_ret && ins.has_imm) {
+            if ((ins.op_class == 1 && (ins.op == 0xeb || ins.op == 0xe9 || (ins.op >= 0x70 && ins.op <= 0x7f))) ||
+                (ins.op_class == 2 && ins.op >= 0x80 && ins.op <= 0x8f)) {
+                uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.imm;
+                if (tgt >= addr && tgt < addr + 14U) return 0;
+            }
+        }
+        pos += ins.len;
+    }
+
+    int got_flags = 0, got_cb = 0, got_cb_filt = 0, got_c1 = 0, got_c2 = 0, got_fvec = 0;
+    int got_needs = 0, got_pmap = 0, got_interval = 0, got_mtick = 0, got_ntick = 0;
+    int got_chunks = 0, got_sar6 = 0, got_proto = 0, got_qual = 0, got_psub = 0;
+    int got_prad = 0, got_qtbl = 0, got_qrad = 0, got_center = 0, got_sqrt2 = 0;
+    int got_add_call = 0, got_cpos = 0, got_cspd = 0, got_pspd = 0;
+
+    uint32_t conn_offs[4] = {0, 0, 0, 0};
+    int nconn = 0;
+    uint32_t fvec_offs[2] = {0, 0};
+    int nfvec = 0;
+    uint32_t chunk_r14_offs[2] = {0, 0};
+    int nchunk_r14 = 0;
+    uint32_t r14_off_seen = 0;
+    int saw_mov_rsi_rbx = 0;
+    int saw_r15_sub_rax = 0;
+
+    for (size_t pos = 0; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        int32_t d = ins.has_disp ? ins.disp : 0;
+
+        // testb $imm8, disp(%rsi)
+        if (!got_flags && pos < 16U && ins.op_class == 1 && ins.op == 0xf6 && (ins.reg & 7U) == 0U &&
+            ins.mod != 3 && ins.mem_base == 6 && ins.has_disp && ins.has_imm) {
+            out->flags_off  = (uint32_t)d;
+            out->flags_mask = (uint8_t)ins.imm;
+            got_flags = 1;
+        }
+        // mov disp(%rsi), %rax (cb_off)
+        else if (!got_cb && got_flags && !saw_mov_rsi_rbx && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.mod != 3 && ins.reg == 0 && ins.mem_base == 6 && ins.has_disp && d >= 0x80) {
+            out->cb_off = (uint32_t)d;
+            got_cb = 1;
+            saw_mov_rsi_rbx = 1;
+        }
+        // cmpb $1, disp(%rax)
+        else if (!got_cb_filt && got_cb && ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                 ins.mod != 3 && ins.mem_base == 0 && ins.has_disp && ins.has_imm && ins.imm == 1) {
+            out->cb_set_filters_off = (uint32_t)d;
+            got_cb_filt = 1;
+        }
+        // 4 wire vector pointer offsets on %rax (two adjacent pairs)
+        else if (got_cb_filt && nconn < 4 && ins.op_class == 1 && (ins.rex & 8U) &&
+                 (ins.op == 0x8b || ins.op == 0x3b || ins.op == 0x39) && ins.mod != 3 &&
+                 ins.mem_base == 0 && ins.has_disp && d >= 0x40 && d < 0x200) {
+            conn_offs[nconn++] = (uint32_t)d;
+        }
+        // 2 filter vector pointer offsets on %rbx
+        else if (nconn == 4 && nfvec < 2 && ins.op_class == 1 && (ins.rex & 8U) &&
+                 (ins.op == 0x8b || ins.op == 0x3b) && ins.mod != 3 &&
+                 ins.mem_base == 3 && ins.has_disp && d >= 0x80 && d < 0x200) {
+            fvec_offs[nfvec++] = (uint32_t)d;
+        }
+        // movb $0, disp(%rbx)
+        else if (!got_needs && nfvec == 2 && ins.op_class == 1 && ins.op == 0xc6 && (ins.reg & 7U) == 0U &&
+                 ins.mod != 3 && ins.mem_base == 3 && ins.has_disp && ins.has_imm && ins.imm == 0) {
+            out->needs_prospect_off = (uint32_t)d;
+            got_needs = 1;
+        }
+        // mov disp(%r14), %rax (plat_map_off)
+        else if (!got_pmap && got_needs && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.mod != 3 && ins.reg == 0 && ins.mem_base == 14 && ins.has_disp) {
+            out->plat_map_off = (uint32_t)d;
+            got_pmap = 1;
+        }
+        // mov $imm32, %ecx (prospect_interval)
+        else if (!got_interval && got_pmap && ins.op_class == 1 && ins.op == 0xb9 && ins.has_imm && ins.imm > 0) {
+            out->prospect_interval = (uint32_t)ins.imm;
+            got_interval = 1;
+        }
+        // add disp(%rax), %rcx (map_tick_off)
+        else if (!got_mtick && got_interval && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x03 && ins.mod != 3 && ins.reg == 1 && ins.mem_base == 0 && ins.has_disp) {
+            out->map_tick_off = (uint32_t)d;
+            got_mtick = 1;
+        }
+        // mov %rcx, disp(%rbx) (next_tick_off)
+        else if (!got_ntick && got_mtick && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x89 && ins.mod != 3 && ins.reg == 1 && ins.mem_base == 3 && ins.has_disp) {
+            out->next_tick_off = (uint32_t)d;
+            got_ntick = 1;
+        }
+        // mov disp(%r14), %r15 / %rax (chunks_end_off / chunks_beg_off)
+        else if (!got_chunks && got_ntick && nchunk_r14 < 2 && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.mod != 3 && ins.mem_base == 14 && ins.has_disp &&
+                 (ins.reg == 15 || ins.reg == 0)) {
+            chunk_r14_offs[nchunk_r14++] = (uint32_t)d;
+        }
+        // sub %rax, %r15
+        else if (!saw_r15_sub_rax && nchunk_r14 == 2 && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x29 && ins.mod == 3 && ins.reg == 0 && ins.rm == 15) {
+            saw_r15_sub_rax = 1;
+            if (chunk_r14_offs[0] == chunk_r14_offs[1] + 8U) {
+                out->chunks_beg_off = chunk_r14_offs[1];
+                out->chunks_end_off = chunk_r14_offs[0];
+                got_chunks = 1;
+            }
+        }
+        // sar $6, %r15
+        else if (!got_sar6 && got_chunks && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0xc1 && (ins.reg & 7U) == 7U && ins.rm == 15 && ins.has_imm && ins.imm == 6) {
+            got_sar6 = 1;
+        }
+        // mov disp(%rbx), %rax (ent_proto_off)
+        else if (!got_proto && got_sar6 && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.mod != 3 && ins.reg == 0 && ins.mem_base == 3 && ins.has_disp) {
+            out->ent_proto_off = (uint32_t)d;
+            got_proto = 1;
+        }
+        // movzbl disp(%rbx), %ecx (ent_qual_off)
+        else if (!got_qual && got_proto && ins.op_class == 2 && ins.op == 0xb6 &&
+                 ins.mod != 3 && ins.mem_base == 3 && ins.has_disp) {
+            out->ent_qual_off = (uint32_t)d;
+            got_qual = 1;
+        }
+        // mov disp(%rax), %rax (proto_sub_off)
+        else if (!got_psub && got_qual && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.mod != 3 && ins.reg == 0 && ins.mem_base == 0 && ins.has_disp) {
+            out->proto_sub_off = (uint32_t)d;
+            got_psub = 1;
+        }
+        // movsd disp(%rax), %xmm5 (proto_radius_off)
+        else if (!got_prad && got_psub && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+                 ins.mod != 3 && ins.mem_base == 0 && ins.has_disp) {
+            out->proto_radius_off = (uint32_t)d;
+            got_prad = 1;
+        }
+        // mov qual_table(%rip), %rax
+        else if (!got_qtbl && got_prad && ins.op_class == 1 && (ins.rex & 8U) &&
+                 ins.op == 0x8b && ins.is_rip_rel && ins.has_disp) {
+            out->qual_table_addr = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+            got_qtbl = 1;
+        }
+        // addsd disp(%rax), %xmm5 (qual_radius_off)
+        else if (!got_qrad && got_qtbl && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x58 &&
+                 ins.mod != 3 && ins.mem_base == 0 && ins.has_disp) {
+            out->qual_radius_off = (uint32_t)d;
+            got_qrad = 1;
+        }
+        // movupd disp(%rbx), %xmm6 (center_off)
+        else if (!got_center && got_qrad && ins.pfx66 && ins.op_class == 2 && ins.op == 0x10 &&
+                 ins.mod != 3 && ins.mem_base == 3 && ins.has_disp) {
+            out->center_off = (uint32_t)d;
+            got_center = 1;
+        }
+        // mulsd sqrt2(%rip), %xmm5
+        else if (!got_sqrt2 && got_center && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x59 &&
+                 ins.is_rip_rel && ins.has_disp) {
+            uintptr_t caddr = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+            uint64_t bits = 0;
+            memcpy(&bits, (const void *)caddr, 8);
+            if (bits == 0x3ff6a09e667f3bcdULL) got_sqrt2 = 1;
+        }
+        // call addProspectiveChunk
+        else if (!got_add_call && got_sqrt2 && ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == add_fn) {
+                out->add_fn = tgt;
+                got_add_call = 1;
+            }
+        }
+        // movupd disp(%rsi,%r12,1), %xmm* (chunk_pos_off, chunk_spd_off)
+        else if (got_add_call && ins.pfx66 && ins.op_class == 2 && ins.op == 0x10 &&
+                 ins.has_sib && ins.sib_base == 6 && ins.sib_index == 12 && ins.sib_scale == 1 && ins.has_disp) {
+            if (!got_cpos) {
+                out->chunk_pos_off = (uint32_t)d;
+                got_cpos = 1;
+            } else if (!got_cspd) {
+                out->chunk_spd_off = (uint32_t)d;
+                got_cspd = 1;
+            }
+        }
+        // movhpd disp(%r14), %xmm2 (plat_speed_off)
+        else if (!got_pspd && got_cspd && ins.pfx66 && ins.op_class == 2 && ins.op == 0x16 &&
+                 ins.mod != 3 && ins.mem_base == 14 && ins.has_disp) {
+            out->plat_speed_off = (uint32_t)d;
+            got_pspd = 1;
+        }
+        (void)r14_off_seen;
+        pos += ins.len;
+    }
+
+    if (nconn == 4) {
+        if (conn_offs[1] + 8U == conn_offs[0]) { out->conn1_a = conn_offs[1]; out->conn1_b = conn_offs[0]; got_c1 = 1; }
+        else if (conn_offs[0] + 8U == conn_offs[1]) { out->conn1_a = conn_offs[0]; out->conn1_b = conn_offs[1]; got_c1 = 1; }
+        if (conn_offs[2] + 8U == conn_offs[3]) { out->conn2_a = conn_offs[2]; out->conn2_b = conn_offs[3]; got_c2 = 1; }
+        else if (conn_offs[3] + 8U == conn_offs[2]) { out->conn2_a = conn_offs[3]; out->conn2_b = conn_offs[2]; got_c2 = 1; }
+    }
+    if (nfvec == 2) {
+        if (fvec_offs[0] + 8U == fvec_offs[1]) { out->filters_beg_off = fvec_offs[0]; out->filters_end_off = fvec_offs[1]; got_fvec = 1; }
+        else if (fvec_offs[1] + 8U == fvec_offs[0]) { out->filters_beg_off = fvec_offs[1]; out->filters_end_off = fvec_offs[0]; got_fvec = 1; }
+    }
+
+    if (!got_flags || !got_cb || !got_cb_filt || !got_c1 || !got_c2 || !got_fvec ||
+        !got_needs || !got_pmap || !got_interval || !got_mtick || !got_ntick ||
+        !got_chunks || !got_sar6 || !got_proto || !got_qual || !got_psub ||
+        !got_prad || !got_qtbl || !got_qrad || !got_center || !got_sqrt2 ||
+        !got_add_call || !got_cpos || !got_cspd || !got_pspd) {
+        return 0;
+    }
+
+    out->addr     = addr;
+    out->func_len = len;
+    out->valid    = 1;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_ac, 0, sizeof(fa_ac));
     memset(&fa_en, 0, sizeof(fa_en));
     memset(&fa_surf, 0, sizeof(fa_surf));
     memset(&fa_eol, 0, sizeof(fa_eol));
@@ -1452,6 +1682,8 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_cn_nt = NULL;
     const SymEntry *s_cn_sm = NULL;
     const SymEntry *s_ln_area = NULL;
+    const SymEntry *s_ac = NULL;
+    const SymEntry *s_ac_add = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
     uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
@@ -1493,6 +1725,10 @@ static void fa_factorio_discover(void) {
             s_cn_sm = &sym_table[i];
         } else if (!s_ln_area && strcmp(name, "_ZNK15LogisticNetwork15isInNetworkAreaE11MapPosition") == 0) {
             s_ln_area = &sym_table[i];
+        } else if (!s_ac && strcmp(name, "_ZN13SpacePlatform25prospectChunksToCollectorER17AsteroidCollector") == 0) {
+            s_ac = &sym_table[i];
+        } else if (!s_ac_add && strcmp(name, "_ZN17AsteroidCollector19addProspectiveChunkER13AsteroidChunk7MapTick") == 0) {
+            s_ac_add = &sym_table[i];
         } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
             fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
@@ -1635,6 +1871,12 @@ static void fa_factorio_discover(void) {
             fa_ln.valid     = 1;
         }
     }
+    if (s_ac && s_ac_add) {
+        uintptr_t ac_addr = exe_load_bias + (uintptr_t)s_ac->start;
+        size_t ac_len = (size_t)(s_ac->end - s_ac->start);
+        uintptr_t add_addr = exe_load_bias + (uintptr_t)s_ac_add->start;
+        (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
@@ -1642,7 +1884,8 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if (!cfg_target_proc ||
         (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
-         cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0)) {
+         cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
+         cfg_ac_opt == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -1690,6 +1933,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "sp:v=%d cn:v=%d ln:v=%d",
                       fa_sp.valid, fa_cn.valid, fa_ln.valid);
+    }
+    if (cfg_ac_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "ac:on=%d(v=%d,mode=%d,flg=0x%x,cb=0x%x,ch=0x%x/0x%x,pos=0x%x,spd=0x%x,pspd=0x%x,ctr=0x%x)",
+                      ac_detour_active, fa_ac.valid, cfg_ac_opt,
+                      fa_ac.flags_off, fa_ac.cb_off,
+                      fa_ac.chunks_beg_off, fa_ac.chunks_end_off,
+                      fa_ac.chunk_pos_off, fa_ac.chunk_spd_off,
+                      fa_ac.plat_speed_off, fa_ac.center_off);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

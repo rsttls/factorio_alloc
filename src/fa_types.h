@@ -247,6 +247,8 @@ static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTic
 static int            cn_opt_active    = 0;
 static int            cfg_ln_opt       = 0;  // 0=off, 1=LogisticNetwork::isInNetworkArea AVX2
 static int            ln_opt_active    = 0;
+static int            cfg_ac_opt       = 0;  // 0=off, 1=AVX2 4-wide, 2=scalar C ref
+static int            ac_detour_active = 0;
 static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
@@ -396,6 +398,42 @@ typedef struct {
 } FaCbmInfo;
 
 static FaCbmInfo fa_cbm;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uintptr_t add_fn;
+    uintptr_t qual_table_addr;
+    uint32_t  flags_off;
+    uint8_t   flags_mask;
+    uint32_t  cb_off;
+    uint32_t  cb_set_filters_off;
+    uint32_t  conn1_a;
+    uint32_t  conn1_b;
+    uint32_t  conn2_a;
+    uint32_t  conn2_b;
+    uint32_t  filters_beg_off;
+    uint32_t  filters_end_off;
+    uint32_t  needs_prospect_off;
+    uint32_t  plat_map_off;
+    uint32_t  map_tick_off;
+    uint32_t  next_tick_off;
+    uint32_t  prospect_interval;
+    uint32_t  chunks_beg_off;
+    uint32_t  chunks_end_off;
+    uint32_t  ent_proto_off;
+    uint32_t  ent_qual_off;
+    uint32_t  proto_sub_off;
+    uint32_t  proto_radius_off;
+    uint32_t  qual_radius_off;
+    uint32_t  center_off;
+    uint32_t  chunk_pos_off;
+    uint32_t  chunk_spd_off;
+    uint32_t  plat_speed_off;
+    int       valid;
+} FaAcInfo;
+
+static FaAcInfo fa_ac;
 
 // ElectricSourceGroup discovery metadata (used only when FA_EN_OPT > 0).
 typedef struct {

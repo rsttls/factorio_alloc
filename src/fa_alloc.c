@@ -59,11 +59,13 @@ static int ensure_init(void) {
         cfg_sp_opt       = target_proc ? env_flag("FA_SP_OPT", 0) : 0;
         cfg_cn_opt       = target_proc ? env_flag("FA_CN_OPT", 0) : 0;
         cfg_ln_opt       = target_proc ? env_flag("FA_LN_OPT", 0) : 0;
+        cfg_ac_opt       = target_proc ? env_flag("FA_AC_OPT", 0) : 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_sp_opt < 0 || cfg_sp_opt > 1) cfg_sp_opt = 0;
         if (cfg_cn_opt < 0 || cfg_cn_opt > 1) cfg_cn_opt = 0;
         if (cfg_ln_opt < 0 || cfg_ln_opt > 1) cfg_ln_opt = 0;
+        if (cfg_ac_opt < 0 || cfg_ac_opt > 2) cfg_ac_opt = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
         if (cfg_pack_21 < 0 || cfg_pack_21 > 3) cfg_pack_21 = 0;
         if (cfg_churn_iso < 0 || cfg_churn_iso > 2) cfg_churn_iso = 0;
@@ -120,7 +122,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -475,7 +477,7 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0)) {
         fa_factorio_discover();
         if (cfg_cb_opt > 0) install_cbm_detour();
         if (cfg_en_opt > 0) install_en_detours();
@@ -485,6 +487,7 @@ static void on_load(void) {
         if (cfg_sp_opt > 0) install_sp_detour();
         if (cfg_cn_opt > 0) install_cn_detours();
         if (cfg_ln_opt > 0) install_ln_detour();
+        if (cfg_ac_opt > 0) install_ac_detours();
     }
     if (!func_arena_table && cfg_churn_iso == 0 && cfg_pack_21 < 2) sym_release();
     remap_exe_huge_segments();
@@ -503,9 +506,14 @@ static void on_exit_stats(void) {
         wtls_flush_thread(tls_wtls_ptr);
     }
     if (!cfg_stats) return;
-    char dbuf[512];
+    char dbuf[1024];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+    if (cfg_ac_opt > 0 && cfg_stats >= 2) {
+        char abuf[256];
+        fa_ac_format_stats(abuf, sizeof(abuf));
+        if (abuf[0]) fa_write_stderr(abuf, strlen(abuf));
+    }
     if (cfg_stats >= 2 && en_detour_active) {
         char ebuf[256];
         int en = snprintf(ebuf, sizeof(ebuf),
