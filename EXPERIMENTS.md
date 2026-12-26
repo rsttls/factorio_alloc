@@ -347,6 +347,40 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 16 — `FA_RADAR_OPT`: BMI2 `PDEP` replacement for `Chart::beingProcessed`
+- **Commit:** `e7f916a` (`src/fa_radar.c`, `tests/cases/radar_opt.c`, `src/fa_factorio.c`, `src/fa_alloc.c`, `src/fa_types.h`).
+- **Goal:** Replace the 8-load `Util::mortonTable` lookup in `_ZNK5Chart14beingProcessedERK13ChunkPosition` (`0x295d4b0`, 186 B, verified ABI `RDI=begin, RSI=end, EDX=x, ECX=y -> AL`) with two hardware BMI2 `PDEP` deposits (`0x5555555555555555` and `0xaaaaaaaaaaaaaaaa`) and an early `begin == end` check.
+- **Modes:** `FA_RADAR_OPT=1` (in-place 84 B zero-stack BMI2 stub), `2` (diagnostic `rdtsc` + exactness verifier via trampoline), `3` (detour `jmp` to C BMI2).
+- **Unit tests:** `PASS radar_opt (stub_len=84)` — bit-by-bit Morton key equivalence over `[-150, 150]^2`, signed extrema, and 1M random pairs; lookup equivalence across word counts `1..1024`, empty vectors, and explicit upper-32-bit garbage in `rdx`/`rcx`; decoder negative checks.
+- **Stage A — Intel diagnostic & mode probe (`20261226T101107Z-7f9b9384a1d6`, `1×300`, `ammo` + `8M-prom`, `FA_STATS=2`):**
+  - `radar:v=1(on=1,len=186)`, co-active with `htext=2 cb=1 en=1 eol_opt=2(n=8) ensp=1(on=1,th=25)`.
+  - `ammo`: `calls=20,624,400`, `empty=2,362`, `oob=18,684`, `hits=339,447`, **`mismatch=0`**, **`orig_cyc=47.4 → bmi2_cyc=19.8`** (2.39× faster).
+  - `8M-prom`: `calls=19,314,600`, `empty=2,523`, `oob=46,855`, `hits=705,918`, **`mismatch=0`**, **`orig_cyc=49.8 → bmi2_cyc=19.8`** (2.52× faster).
+  - Mode 1 (in-place): `+1.68%` geomean (`ammo +2.35%`, `8M-prom +1.02%`) vs mode 3 (detour): `+1.44%` (`ammo +2.11%`, `8M-prom +0.78%`).
+- **Stage B — `CB_OPT=1` 4-config 2-save screen (`20261226T101445Z-35781500b0fd`, `2×1500`, `ammo` + `8M-prom`, `FA_STATS=0`):**
+
+| Run | Config | AMD Geomean | AMD `ammo` / `8M-prom` | Intel Geomean | Intel `ammo` / `8M-prom` |
+|---|---|---:|---|---:|---|
+| `run0` | `CB_OPT=1 HT=2` | `+0.00%` | `102.38 / 40.63` | `+0.00%` | `160.22 / 62.16` |
+| `run1` | `CB_OPT=1 HT=2 RADAR_OPT=1` | **`+1.15%`** | `+1.51% / +0.79%` | **`+1.67%`** | `+2.50% / +0.85%` |
+| `run2` | `CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1` | `+5.78%` | `+7.96% / +3.64%` | `+3.38%` | `+4.20% / +2.58%` |
+| `run3` | **`CB_OPT=1 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1 RADAR_OPT=1`** | **`+6.79%`** | **`+9.61% / +4.04%`** | **`+5.25%`** | **`+6.87% / +3.65%`** |
+
+  - Incremental gain over `run2` (`stack_cb1`): **AMD `+0.96%`**, **Intel `+1.81%`**.
+- **Stage C — AMD `CB_OPT=2` stacked confirmation (`20261226T102820Z-4653d698e7fa`, `2×1500`, `ammo` + `8M-prom`, `FA_STATS=0`):**
+
+| Run | Config | AMD Geomean | AMD `ammo` / `8M-prom` |
+|---|---|---:|---|
+| `run0` | `CB_OPT=2 HT=2` | `+0.00%` | `101.77 / 40.57` |
+| `run1` | `CB_OPT=2 HT=2 RADAR_OPT=1` | **`+1.45%`** | `+1.90% / +0.99%` |
+| `run2` | `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1` | `+7.38%` | `+10.97% / +3.90%` |
+| `run3` | **`CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1 RADAR_OPT=1`** | **`+8.66%`** | **`+12.83% / +4.64%`** |
+
+  - Incremental gain over `run2` (`stack_cb2`): **AMD `+1.19%`**.
+- **Decision:** Clear universal win on both AMD and Intel (far exceeds `+0.6%` standalone branch bar). Cut standalone `RADAR_OPT` branch off `RC`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
