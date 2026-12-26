@@ -795,6 +795,275 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
     return 0;
 }
 
+static uint8_t fa_cb_ins_map_setcc(uint8_t op2) {
+    switch (op2) {
+    case 0x9f: return CB_CMP_GT;
+    case 0x9c: return CB_CMP_LT;
+    case 0x94: return CB_CMP_EQ;
+    case 0x9d: return CB_CMP_GE;
+    case 0x9e: return CB_CMP_LE;
+    case 0x95: return CB_CMP_NE;
+    default:   return CB_CMP_NONE;
+    }
+}
+
+static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_len,
+                            uintptr_t cmp_addr, size_t cmp_len,
+                            uintptr_t fulf_addr, size_t fulf_len,
+                            uintptr_t getval_addr, size_t getval_len,
+                            uintptr_t ztv_addr, size_t ztv_size,
+                            FaCbmInfo *out) {
+    if (!out || !out->valid || !out->goocb_valid) return 0;
+    if (out->goocb_delta != -512 || out->goocb_red_off != 0xb8U ||
+        out->goocb_grn_off != 0x140U || out->goocb_state_off != 0x1d8U) {
+        return 0;
+    }
+    if (!thn_addr || !upd_addr || upd_len < 128U ||
+        !cmp_addr || cmp_len < 128U ||
+        !fulf_addr || fulf_len < 128U ||
+        !getval_addr || getval_len < 128U ||
+        !ztv_addr || ztv_size < 32U) {
+        return 0;
+    }
+
+    uintptr_t target = 0;
+    int32_t delta = cb_decode_thunk((const uint8_t *)thn_addr, &target);
+    if (delta != -512 || target != upd_addr) return 0;
+
+    // Locate the unique secondary vtable address point for offset -512 whose
+    // slot [out->vt_idx] equals thn_addr.
+    uintptr_t found_vt = 0;
+    size_t slot_off = (size_t)out->vt_idx * 8U;
+    int matches = 0;
+    for (size_t k = 16U; k + slot_off + 8U <= ztv_size; k += 8U) {
+        int64_t off_to_top = 0;
+        uintptr_t slot_fn = 0;
+        memcpy(&off_to_top, (const void *)(ztv_addr + k - 16U), 8);
+        memcpy(&slot_fn, (const void *)(ztv_addr + k + slot_off), 8);
+        if (off_to_top == -512 && slot_fn == thn_addr) {
+            found_vt = ztv_addr + k;
+            matches++;
+        }
+    }
+    if (matches != 1 || !found_vt) return 0;
+
+    // 1. Verify GenericOnOffControlBehavior::computeOnOffState
+    {
+        const uint8_t *code = (const uint8_t *)cmp_addr;
+        int got_11 = 0, got_1b8 = 0, got_1f8 = 0, got_29 = 0, got_2a = 0;
+        int got_net28 = 0, got_160 = 0, got_lea20 = 0, got_lea1bc = 0;
+        int got_call = 0, got_1d8w = 0, got_1d9w = 0, got_1d9c = 0;
+        uint32_t wire_mask = 0;
+        for (size_t pos = 0; pos < cmp_len; ) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, cmp_len - pos, &ins) || ins.len == 0) {
+                pos++;
+                continue;
+            }
+            if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                ins.mem_base == 7 && ins.has_disp && ins.has_imm) {
+                if (ins.disp == 0x11 && ins.imm == 1) got_11 = 1;
+                else if (ins.disp == 0x1b8 && ins.imm == 1) got_1b8 = 1;
+                else if (ins.disp == 0x29 && ins.imm == 1) got_29 = 1;
+                else if (ins.disp == 0x2a && ins.imm == 1) got_2a = 1;
+                else if (ins.disp == 0x1d9 && ins.imm == 0) got_1d9c = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                       ins.mem_base == 0 && ins.has_disp && ins.disp == 0x28 &&
+                       ins.has_imm && ins.imm == 0) {
+                got_net28++;
+            } else if (ins.op_class == 1 && (ins.rex & 8U) &&
+                       (ins.op == 0x8b || ins.op == 0x33) && ins.mem_base == 7 && ins.has_disp) {
+                if (ins.disp == 0x98)  wire_mask |= 1U;
+                else if (ins.disp == 0xa0)  wire_mask |= 2U;
+                else if (ins.disp == 0x120) wire_mask |= 4U;
+                else if (ins.disp == 0x128) wire_mask |= 8U;
+                else if (ins.op == 0x8b && ins.reg == 0 && ins.disp == 0x160) got_160 = 1;
+            } else if (ins.op_class == 2 && ins.op == 0xb6 && ins.mem_base == 7 &&
+                       ins.has_disp && ins.disp == 0x1f8) {
+                got_1f8 = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                       ins.mem_base == 7 && ins.has_disp) {
+                if (ins.reg == 6 && ins.disp == 0x20) got_lea20 = 1;
+                else if (ins.reg == 0 && ins.disp == 0x1bc) got_lea1bc = 1;
+            } else if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+                uintptr_t tgt = cmp_addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+                if (tgt == fulf_addr) got_call = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x88 && ins.reg == 0 &&
+                       ins.has_disp && ins.disp == 0x1d8) {
+                got_1d8w = 1;
+            } else if (ins.op_class == 1 && ins.op == 0xc6 && (ins.reg & 7U) == 0U &&
+                       ins.has_disp && ins.disp == 0x1d9 && ins.has_imm && ins.imm == 0) {
+                got_1d9w = 1;
+            }
+            pos += ins.len;
+        }
+        if (!got_11 || !got_1b8 || wire_mask != 0x0fU || !got_1f8 ||
+            !got_29 || !got_2a || got_net28 < 2 || !got_160 ||
+            !got_lea20 || !got_lea1bc || !got_call ||
+            !got_1d8w || !got_1d9w || !got_1d9c) {
+            return 0;
+        }
+    }
+
+    // 2. Verify InserterControlBehavior::update
+    {
+        const uint8_t *code = (const uint8_t *)upd_addr;
+        int got_call = 0, got_1f9 = 0, got_20e = 0, got_20c = 0, got_20d = 0, got_228 = 0;
+        int got_29 = 0, got_2a = 0, got_160 = 0;
+        uint32_t out_mask = 0;
+        for (size_t pos = 0; pos < upd_len; ) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, upd_len - pos, &ins) || ins.len == 0) {
+                pos++;
+                continue;
+            }
+            if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+                uintptr_t tgt = upd_addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+                if (tgt == cmp_addr) got_call = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x38 && ins.reg == 0 &&
+                       ins.mem_base == 14 && ins.has_disp && ins.disp == 0x1f9) {
+                got_1f9 = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                       ins.mem_base == 14 && ins.has_disp && ins.has_imm) {
+                if (ins.disp == 0x20e && ins.imm == 1) got_20e = 1;
+                else if (ins.disp == 0x20c && ins.imm == 0) got_20c = 1;
+                else if (ins.disp == 0x20d && ins.imm == 1) got_20d = 1;
+                else if (ins.disp == 0x228 && ins.imm == 1) got_228 = 1;
+                else if (ins.disp == 0x29 && ins.imm == 1) got_29 = 1;
+                else if (ins.disp == 0x2a && ins.imm == 1) got_2a = 1;
+            } else if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x8b &&
+                       ins.mem_base == 14 && ins.has_disp) {
+                if (ins.disp == 0x148) out_mask |= 1U;
+                else if (ins.disp == 0x150) out_mask |= 2U;
+                else if (ins.disp == 0x210) out_mask |= 4U;
+                else if (ins.disp == 0x218) out_mask |= 8U;
+                else if (ins.reg == 0 && ins.disp == 0x160) got_160 = 1;
+            }
+            pos += ins.len;
+        }
+        if (!got_call || !got_1f9 || !got_20e || !got_20c || !got_20d || !got_228 ||
+            out_mask != 0x0fU || !got_29 || !got_2a || !got_160) {
+            return 0;
+        }
+    }
+
+    // 3. Verify CircuitCondition::fulfilled and decode comparator jump table
+    uint8_t cmp_map[6] = {0, 0, 0, 0, 0, 0};
+    {
+        const uint8_t *code = (const uint8_t *)fulf_addr;
+        int got_mask16 = 0, got_rhs_sel = 0, got_rhs_const = 0;
+        int got_kind_mask = 0, got_kind_cmp = 0, got_getval = 0;
+        int got_cmp_load = 0, got_cmp5 = 0;
+        uintptr_t tbl_addr = 0;
+        for (size_t pos = 0; pos < fulf_len; ) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, fulf_len - pos, &ins) || ins.len == 0) {
+                pos++;
+                continue;
+            }
+            if (ins.op_class == 1 && ins.op == 0x81 && (ins.reg & 7U) == 4U &&
+                ins.mod == 3 && ins.has_imm) {
+                if ((uint32_t)ins.imm == 0xffffU) got_mask16 = 1;
+                else if ((uint32_t)ins.imm == 0xff0000U) got_kind_mask = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x81 && (ins.reg & 7U) == 7U &&
+                       ins.mod == 3 && ins.has_imm && (uint32_t)ins.imm == 0x20000U) {
+                got_kind_cmp = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                       ins.mem_base == 14 && ins.has_disp && ins.disp == 0xc &&
+                       ins.has_imm && ins.imm == 0) {
+                got_rhs_sel = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x8b && ins.reg == 3 &&
+                       ins.mem_base == 14 && ins.has_disp && ins.disp == 0x10) {
+                got_rhs_const = 1;
+            } else if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+                uintptr_t tgt = fulf_addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+                if (tgt == getval_addr) got_getval = 1;
+            } else if (ins.op_class == 2 && ins.op == 0xb6 && ins.mem_base == 14 &&
+                       ins.has_disp && ins.disp == 0x8) {
+                got_cmp_load = 1;
+            } else if (got_cmp_load && ins.op_class == 1 && ins.op == 0x83 &&
+                       (ins.reg & 7U) == 7U && ins.mod == 3 && ins.rm == 1 &&
+                       ins.has_imm && ins.imm == 5) {
+                got_cmp5 = 1;
+            } else if (got_cmp5 && !tbl_addr && ins.op_class == 1 && ins.op == 0x8d &&
+                       ins.is_rip_rel && ins.reg == 2 && ins.has_disp) {
+                tbl_addr = fulf_addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+            }
+            pos += ins.len;
+        }
+        if (!got_mask16 || !got_rhs_sel || !got_rhs_const ||
+            !got_kind_mask || !got_kind_cmp || !got_getval ||
+            !got_cmp_load || !got_cmp5 || !tbl_addr) {
+            return 0;
+        }
+        for (int i = 0; i < 6; i++) {
+            int32_t rel = 0;
+            memcpy(&rel, (const void *)(tbl_addr + (size_t)i * 4U), 4);
+            uintptr_t tgt = tbl_addr + (uintptr_t)(intptr_t)rel;
+            if (tgt < fulf_addr || tgt + 5U > fulf_addr + fulf_len) return 0;
+            const uint8_t *arm = (const uint8_t *)tgt;
+            if (arm[0] != 0x39 || arm[1] != 0xd8 || arm[2] != 0x0f || arm[4] != 0xc0) return 0;
+            uint8_t op = fa_cb_ins_map_setcc(arm[3]);
+            if (op == CB_CMP_NONE) return 0;
+            cmp_map[i] = op;
+        }
+        if (cmp_map[0] != CB_CMP_GT) return 0;
+    }
+
+    // 4. Verify CircuitConnector::getValue
+    {
+        const uint8_t *code = (const uint8_t *)getval_addr;
+        int got_grn_net = 0, got_grn_en = 0, got_red_net = 0, got_red_en = 0;
+        int got_vec_beg = 0, got_vec_end = 0, got_sar3 = 0, got_cmp10 = 0;
+        int got_key_cmp = 0, got_val_load = 0;
+        for (size_t pos = 0; pos < getval_len; ) {
+            X86Insn ins;
+            if (!x86_decode_insn(code + pos, getval_len - pos, &ins) || ins.len == 0) {
+                pos++;
+                continue;
+            }
+            if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x8b &&
+                ins.mem_base == 7 && ins.has_disp) {
+                if (ins.disp == 0x120) got_grn_net = 1;
+                else if (ins.disp == 0x98) got_red_net = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                       ins.mem_base == 7 && ins.has_disp && ins.has_imm && ins.imm == 0) {
+                if (ins.disp == 0xa) got_grn_en = 1;
+                else if (ins.disp == 0x9) got_red_en = 1;
+            } else if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x8b &&
+                       ins.has_disp && (ins.disp == 0x10 || ins.disp == 0x18)) {
+                if (ins.disp == 0x10) got_vec_beg = 1;
+                else got_vec_end = 1;
+            } else if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0xc1 &&
+                       (ins.reg & 7U) == 7U && ins.mod == 3 && ins.has_imm && ins.imm == 3) {
+                got_sar3 = 1;
+            } else if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x83 &&
+                       (ins.reg & 7U) == 7U && ins.mod == 3 && ins.has_imm && ins.imm == 10) {
+                got_cmp10 = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x39 && ins.reg == 6 &&
+                       ins.mem_base == 2 && !ins.has_disp) {
+                got_key_cmp = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x8b && ins.reg == 0 &&
+                       ins.mem_base == 2 && ins.has_disp && ins.disp == 4) {
+                got_val_load = 1;
+            }
+            pos += ins.len;
+        }
+        if (!got_grn_net || !got_grn_en || !got_red_net || !got_red_en ||
+            !got_vec_beg || !got_vec_end || !got_sar3 || !got_cmp10 ||
+            !got_key_cmp || !got_val_load) {
+            return 0;
+        }
+    }
+
+    out->ins_vtable   = found_vt;
+    out->ins_upd_addr = upd_addr;
+    out->ins_delta    = delta;
+    memcpy(out->ins_cmp_op, cmp_map, sizeof(cmp_map));
+    out->ins_valid    = 1;
+    return 1;
+}
+
 // ============================================================================
 // ElectricSourceGroup Decoder & Near-Text Trampoline Builder
 // ============================================================================
@@ -1787,6 +2056,9 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
+    const SymEntry *s_ins_upd = NULL;
+    const SymEntry *s_cc_fulf = NULL;
+    const SymEntry *s_cc_getval = NULL;
     const SymEntry *s_gd = NULL;
     const SymEntry *s_ud = NULL;
     const SymEntry *s_up = NULL;
@@ -1836,6 +2108,12 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (!s_ins_upd && strcmp(name, "_ZN23InserterControlBehavior6updateE7MapTickR20MultithreadingOutput") == 0) {
+            s_ins_upd = &sym_table[i];
+        } else if (!s_cc_fulf && strcmp(name, "_ZNK16CircuitCondition9fulfilledEPK16CircuitConnector") == 0) {
+            s_cc_fulf = &sym_table[i];
+        } else if (!s_cc_getval && strcmp(name, "_ZNK16CircuitConnector8getValueE17OptimizedSignalID") == 0) {
+            s_cc_getval = &sym_table[i];
         } else if (!s_gd && strcmp(name, "_ZN19ElectricSourceGroup9getDemandEv") == 0) {
             s_gd = &sym_table[i];
         } else if (!s_ud && strcmp(name, "_ZN19ElectricSourceGroup9useDemandEdR31ElectricNetworkStatisticsBuffer") == 0) {
@@ -1954,7 +2232,22 @@ static void fa_factorio_discover(void) {
             if (d > 0 && d <= 4096) {
                 uintptr_t gaddr = exe_load_bias + (uintptr_t)s_goocb_cmp->start;
                 size_t glen = (size_t)(s_goocb_cmp->end - s_goocb_cmp->start);
-                (void)fa_decode_goocb_code((const uint8_t *)gaddr, glen, -d, &fa_cbm);
+                if (fa_decode_goocb_code((const uint8_t *)gaddr, glen, -d, &fa_cbm) &&
+                    cfg_cb_ins > 0 && s_ins_upd && s_cc_fulf && s_cc_getval && fa_cbm_ins_ztv_addr) {
+                    uintptr_t thn_addr = exe_load_bias + (uintptr_t)s_goocb_thn->start;
+                    uintptr_t upd_addr = exe_load_bias + (uintptr_t)s_ins_upd->start;
+                    size_t upd_len = (size_t)(s_ins_upd->end - s_ins_upd->start);
+                    uintptr_t fulf_addr = exe_load_bias + (uintptr_t)s_cc_fulf->start;
+                    size_t fulf_len = (size_t)(s_cc_fulf->end - s_cc_fulf->start);
+                    uintptr_t getval_addr = exe_load_bias + (uintptr_t)s_cc_getval->start;
+                    size_t getval_len = (size_t)(s_cc_getval->end - s_cc_getval->start);
+                    (void)fa_decode_cb_ins(thn_addr, upd_addr, upd_len,
+                                           gaddr, glen,
+                                           fulf_addr, fulf_len,
+                                           getval_addr, getval_len,
+                                           fa_cbm_ins_ztv_addr, fa_cbm_ins_ztv_size,
+                                           &fa_cbm);
+                }
             }
         }
     }
@@ -2189,6 +2482,13 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       fa_phase.valid, phase_opt_active, (unsigned)phase_opt_bytes,
                       fa_phase.req_size, (unsigned)phase_inserter_arena,
                       fa_phase.create_ret_pc != 0);
+    }
+    if (cfg_cb_ins > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "cb_ins:req=%d,v=%d,on=%d",
+                      cfg_cb_ins, fa_cbm.ins_valid, cb_ins_active);
     }
     if (cfg_eol_trace > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

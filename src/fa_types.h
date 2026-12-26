@@ -224,6 +224,10 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_cb_ins       = 0;  // 0=off, 1=v1 strict, 2=diag+shadow, 3=ext, 4=ext+bypass
+static int            cb_ins_active    = 0;
+static uintptr_t      fa_cbm_ins_ztv_addr = 0;
+static size_t         fa_cbm_ins_ztv_size = 0;
 static int            cfg_en_opt           = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
 static int            en_detour_active     = 0;
 static int            cfg_en_sparse        = 0;  // 0=off, 1=sparse replay+pf, 2=diag verify (dense), 3=sparse replay no-pf
@@ -399,6 +403,16 @@ static void meta_free(void *p, size_t bytes) {
 
 
 // CB discovery metadata (used only when the optional CB detour is enabled).
+enum {
+    CB_CMP_NONE = 0,
+    CB_CMP_GT   = 1,
+    CB_CMP_LT   = 2,
+    CB_CMP_EQ   = 3,
+    CB_CMP_GE   = 4,
+    CB_CMP_LE   = 5,
+    CB_CMP_NE   = 6
+};
+
 typedef struct {
     uintptr_t addr;
     size_t    func_len;
@@ -416,6 +430,11 @@ typedef struct {
     uint32_t  goocb_state_off; // optional prefetch target only, zero if unknown
     int       valid;
     int       goocb_valid;
+    uintptr_t ins_vtable;
+    uintptr_t ins_upd_addr;
+    int32_t   ins_delta;
+    uint8_t   ins_cmp_op[6];
+    int       ins_valid;
 } FaCbmInfo;
 
 static FaCbmInfo fa_cbm;
@@ -726,6 +745,8 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
 static inline void *arena_alloc(uint16_t aid, size_t req_size, int zero);
 static inline int pick_base_class(size_t size);
 static inline void dispatch_free(void *p);
+static int32_t cb_decode_thunk(const uint8_t *fn, uintptr_t *out_target);
+static void fa_cb_ins_format_stats(char *buf, size_t cap);
 static int eol_trace_init(void);
 static void *eol_trace_pick_fn(int diag);
 static void fa_eol_trace_format_stats(char *buf, size_t cap);

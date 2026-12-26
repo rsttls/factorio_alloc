@@ -82,6 +82,10 @@ FA_TEST_HOOK int    fa_test_cb_write_gate(void);
 FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d3,
                                           int n_items, int n_workers,
                                           int *out_visits, int *out_finishes, int *out_errors);
+FA_TEST_HOOK int    fa_test_cb_ins_try(void *b, uint64_t tick, int mode, const uint8_t cmp_op[6]);
+FA_TEST_HOOK int    fa_test_cb_ins_batch_run(int cb_mode, int ins_mode, int n_items, int n_workers,
+                                             int *out_native, int *out_errs,
+                                             uint64_t *out_checked, uint64_t *out_mismatches);
 FA_TEST_HOOK void    fa_test_set_surface_tag(uint8_t tag);
 FA_TEST_HOOK uint8_t fa_test_get_surface_tag(void);
 FA_TEST_HOOK uint32_t fa_test_page_of(const void *p);

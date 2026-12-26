@@ -38,6 +38,7 @@ static int ensure_init(void) {
         cfg_sym          = env_flag("FA_SYM",          1);
         cfg_huge_text    = env_flag("FA_HUGE_TEXT",    0);
         cfg_cb_opt       = env_flag("FA_CB_OPT",       0);
+        cfg_cb_ins       = target_proc ? env_flag("FA_CB_INS", 0) : 0;
         cfg_cb_prefetchw = env_flag("FA_CB_PREFETCHW", 1) == 1;
         cfg_cb_batch     = env_flag("FA_CB_BATCH",     64);
         cfg_cb_d1        = env_flag("FA_CB_D1",        16);
@@ -69,6 +70,7 @@ static int ensure_init(void) {
         cfg_phase_eol_pf = target_proc ? env_flag("FA_PHASE_EOL_PF", 0) : 0;
         cfg_phase_diag   = target_proc ? env_flag("FA_PHASE_DIAG", 0) : 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
+        if (cfg_cb_ins < 0 || cfg_cb_ins > 4) cfg_cb_ins = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
         if (cfg_en_sparse_thresh < 1 || cfg_en_sparse_thresh > 100) cfg_en_sparse_thresh = 25;
@@ -571,6 +573,11 @@ static void on_exit_stats(void) {
         fa_phase_format_stats(pbuf, sizeof(pbuf));
         if (pbuf[0]) fa_write_stderr(pbuf, strlen(pbuf));
     }
+    if (cfg_stats >= 2 && cfg_cb_ins == 2 && cb_ins_active) {
+        char ibuf[1536];
+        fa_cb_ins_format_stats(ibuf, sizeof(ibuf));
+        if (ibuf[0]) fa_write_stderr(ibuf, strlen(ibuf));
+    }
     if (cfg_stats >= 2 && (eol_trace_active || cfg_eol_trace > 0)) {
         char tbuf[512];
         fa_eol_trace_format_stats(tbuf, sizeof(tbuf));
@@ -587,7 +594,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eol_tr=%d(on=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eol_tr=%d(on=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -601,7 +608,7 @@ static void on_exit_stats(void) {
         cfg_sym, sym_count,
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
-        cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active, en_prod_active,
+        cb_write_active, fa_cbm.goocb_state_off, cfg_cb_ins, cb_ins_active, cfg_en_opt, en_detour_active, en_prod_active,
         cfg_en_sparse, en_sparse_active, cfg_en_sparse_thresh,
         cfg_surf_part, surf_detour_active, surf_stat_surfaces,
         cfg_pack_21, cfg_churn_iso, stat_churn_arenas, zone1_start_page,

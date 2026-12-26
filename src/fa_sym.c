@@ -106,16 +106,21 @@ static void sym_init(void) {
             syms[i].st_name < str_sh->sh_size) {
             nvalid++;
         } else if (st_type == STT_OBJECT && syms[i].st_value != 0 &&
-                   syms[i].st_name < str_sh->sh_size && fa_inv.nvtable < 16U) {
+                   syms[i].st_name < str_sh->sh_size) {
             const char *oname = (const char *)(base + str_sh->sh_offset + syms[i].st_name);
-            if (strcmp(oname, "_ZTV9Inventory") == 0 ||
-                strcmp(oname, "_ZTV16InventoryWithBar") == 0 ||
-                strcmp(oname, "_ZTV20InventoryWithFilters") == 0 ||
-                strcmp(oname, "_ZTV23InventoryWithStackLimit") == 0 ||
-                strcmp(oname, "_ZTV24InventoryWithWeightLimit") == 0 ||
-                strcmp(oname, "_ZTV26InventoryWithFiltersAndBar") == 0 ||
-                strcmp(oname, "_ZTV28InventoryWithCustomStackSize") == 0 ||
-                strcmp(oname, "_ZTV15LinkedInventory") == 0) {
+            if (strcmp(oname, "_ZTV23InserterControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cbm_ins_ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cbm_ins_ztv_size = (size_t)syms[i].st_size;
+            }
+            if (fa_inv.nvtable < 16U &&
+                (strcmp(oname, "_ZTV9Inventory") == 0 ||
+                 strcmp(oname, "_ZTV16InventoryWithBar") == 0 ||
+                 strcmp(oname, "_ZTV20InventoryWithFilters") == 0 ||
+                 strcmp(oname, "_ZTV23InventoryWithStackLimit") == 0 ||
+                 strcmp(oname, "_ZTV24InventoryWithWeightLimit") == 0 ||
+                 strcmp(oname, "_ZTV26InventoryWithFiltersAndBar") == 0 ||
+                 strcmp(oname, "_ZTV28InventoryWithCustomStackSize") == 0 ||
+                 strcmp(oname, "_ZTV15LinkedInventory") == 0)) {
                 fa_inv.vtables[fa_inv.nvtable++] = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             }
         }

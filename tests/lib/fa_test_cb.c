@@ -378,3 +378,260 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     munmap(tpage, 4096);
     return 0;
 }
+
+int fa_test_cb_ins_try(void *b, uint64_t tick, int mode, const uint8_t cmp_op[6]) {
+    if (mode == 1) return cb_ins_try_v1((uint8_t *)b, tick);
+    if (mode == 3) return cb_ins_try_ext((uint8_t *)b, tick, cmp_op);
+    return 0;
+}
+
+static int g_cbi_native_calls;
+static uint8_t g_cbi_cmp_op[6] = { CB_CMP_GT, CB_CMP_LT, CB_CMP_EQ, CB_CMP_GE, CB_CMP_LE, CB_CMP_NE };
+
+static void cbi_test_ins_upd(void *base_ptr, uint64_t tick, void *mt_out) {
+    __atomic_add_fetch(&g_cbi_native_calls, 1, __ATOMIC_RELAXED);
+    uint8_t *b = (uint8_t *)base_ptr;
+    (void)mt_out;
+    // Minimal faithful reference for the synthetic test objects:
+    // if active & enabled & red/grn input, evaluate condition and update +1d8/+1d9/+1f9.
+    if (b[0x11] != 1U) return;
+    uint8_t red_in = b[0x29], grn_in = b[0x2a];
+    const uint8_t *net = NULL;
+    if (red_in == 1U && grn_in == 0U && cb_ins_ld_u64(b + 0x98) != cb_ins_ld_u64(b + 0xa0))
+        net = cb_ins_ld_ptr(b + 0xb8);
+    else if (grn_in == 1U && red_in == 0U && cb_ins_ld_u64(b + 0x120) != cb_ins_ld_u64(b + 0x128))
+        net = cb_ins_ld_ptr(b + 0x140);
+    if (!net) return;
+    uint64_t last = cb_ins_ld_u64(b + 0x160);
+    int refresh = (net[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
+    int c = b[0x1d8];
+    if (refresh) {
+        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+        uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
+        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
+        int32_t x = 0;
+        (void)cb_ins_lookup_any(a, z, key, &x);
+        c = cb_ins_eval_cmp(g_cbi_cmp_op[b[0x1c4]], x, cb_ins_ld_i32(b + 0x1cc));
+        b[0x1d8] = (uint8_t)c;
+        b[0x1d9] = 0U;
+    }
+    if (b[0x1f9] != (uint8_t)(1 + c)) {
+        b[0x1f9] = (uint8_t)(1 + c);
+        void **endp = (void **)((uint8_t *)mt_out + 8);
+        *endp = (uint8_t *)(*endp) + 32;
+    }
+}
+
+static void cbi_test_other_upd(void *base_ptr, uint64_t tick, void *mt_out) {
+    (void)base_ptr; (void)tick; (void)mt_out;
+    __atomic_add_fetch(&g_cbi_native_calls, 1, __ATOMIC_RELAXED);
+}
+
+static void cbi_test_finish(void *mt_out, size_t start) {
+    (void)mt_out; (void)start;
+}
+
+int fa_test_cb_ins_batch_run(int cb_mode, int ins_mode, int n_items, int n_workers,
+                             int *out_native, int *out_errs,
+                             uint64_t *out_checked, uint64_t *out_mismatches) {
+    ensure_init();
+    if (n_workers < 1 || n_workers > 4 || n_items < 0 || n_items > 1024) return -1;
+
+    uint8_t *tpage = (uint8_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tpage == MAP_FAILED) return -2;
+
+    int32_t d0 = -512;
+    uint8_t *th_ins = tpage;
+    th_ins[0] = 0x48; th_ins[1] = 0x81; th_ins[2] = 0xc7;
+    memcpy(th_ins + 3, &d0, 4);
+    th_ins[7] = 0xeb; th_ins[8] = (uint8_t)(32 - 9);
+    uint8_t *stub_ins = tpage + 32;
+    stub_ins[0] = 0xff; stub_ins[1] = 0x25;
+    memset(stub_ins + 2, 0, 4);
+    uintptr_t fn_ins = (uintptr_t)&cbi_test_ins_upd;
+    memcpy(stub_ins + 6, &fn_ins, 8);
+
+    uint8_t *th_oth = tpage + 64;
+    th_oth[0] = 0x48; th_oth[1] = 0x81; th_oth[2] = 0xc7;
+    memcpy(th_oth + 3, &d0, 4);
+    th_oth[7] = 0xeb; th_oth[8] = (uint8_t)(96 - (64 + 9));
+    uint8_t *stub_oth = tpage + 96;
+    stub_oth[0] = 0xff; stub_oth[1] = 0x25;
+    memset(stub_oth + 2, 0, 4);
+    uintptr_t fn_oth = (uintptr_t)&cbi_test_other_upd;
+    memcpy(stub_oth + 6, &fn_oth, 8);
+
+    __builtin___clear_cache((char *)tpage, (char *)(tpage + 128));
+    if (mprotect(tpage, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(tpage, 4096);
+        return -3;
+    }
+
+    uintptr_t vt_ins[4] = { 0, (uintptr_t)th_ins, 0, 0 };
+    uintptr_t vt_oth[4] = { 0, (uintptr_t)th_oth, 0, 0 };
+
+    uint8_t *objs = (uint8_t *)calloc((size_t)(n_items > 0 ? n_items : 1), 576);
+    uint8_t *nets = (uint8_t *)calloc(4, 192);
+    void **vec = (void **)calloc((size_t)(n_items > 0 ? n_items : 1), sizeof(void *));
+    uint8_t *mt_buf = (uint8_t *)calloc((size_t)n_workers, 128);
+    if (!objs || !nets || !vec || !mt_buf) {
+        free(objs); free(nets); free(vec); free(mt_buf);
+        munmap(tpage, 4096);
+        return -4;
+    }
+    for (int n = 0; n < 4; n++) {
+        uint8_t *net = nets + n * 192;
+        net[0x28] = 1U;
+        uint8_t *sigs = net + 112;
+        for (int j = 0; j < 4; j++) {
+            uint32_t k = (uint32_t)(j + 1) << 8;
+            int32_t v = 10 + j;
+            memcpy(sigs + j * 8, &k, 4);
+            memcpy(sigs + j * 8 + 4, &v, 4);
+        }
+        uint8_t *e = sigs + 32;
+        memcpy(net + 0x10, &sigs, 8);
+        memcpy(net + 0x18, &e, 8);
+    }
+
+    for (int i = 0; i < n_items; i++) {
+        uint8_t *b = objs + (size_t)i * 576;
+        uint8_t *net = nets + (i % 4) * 192;
+        if (i % 5 == 4) {
+            // Sibling GOOCB with same -512 delta, MUST NOT be treated as is_ins.
+            uintptr_t vt = (uintptr_t)vt_oth;
+            memcpy(b + 512, &vt, 8);
+            vec[i] = b + 512;
+            continue;
+        }
+        uintptr_t vt = (uintptr_t)vt_ins;
+        memcpy(b + 512, &vt, 8);
+        b[0x11] = 1U;
+        b[0x1b8] = 1U;
+        uint32_t sig = 2U;
+        memcpy(b + 0x1bc, &sig, 4);
+        int32_t rhs = 5;
+        memcpy(b + 0x1cc, &rhs, 4);
+        if (i % 5 == 0 || i % 5 == 1) {
+            // v1 eligible: red-only, cmp=0 (GT), 11 > 5 -> c=1 -> state=2
+            b[0x29] = 1U;
+            uintptr_t dummy = (uintptr_t)(b + 16);
+            memcpy(b + 0xa0, &dummy, 8);
+            memcpy(b + 0xb8, &net, 8);
+            b[0x1c4] = 0U;
+            b[0x1d8] = 0U;
+            b[0x1d9] = 1U;
+            b[0x1f9] = 2U;
+        } else if (i % 5 == 2) {
+            // ext-only eligible: green-only, cmp=2 (EQ), rhs=11, 11==11 -> c=1 -> state=2
+            b[0x2a] = 1U;
+            uintptr_t dummy = (uintptr_t)(b + 16);
+            memcpy(b + 0x128, &dummy, 8);
+            memcpy(b + 0x140, &net, 8);
+            b[0x1c4] = 2U;
+            rhs = 11;
+            memcpy(b + 0x1cc, &rhs, 4);
+            b[0x1d8] = 1U;
+            b[0x1d9] = 0U;
+            b[0x1f9] = 2U;
+        } else {
+            // rejected (hand read)
+            b[0x29] = 1U;
+            uintptr_t dummy = (uintptr_t)(b + 16);
+            memcpy(b + 0xa0, &dummy, 8);
+            memcpy(b + 0xb8, &net, 8);
+            b[0x20e] = 1U;
+            b[0x1f9] = 2U;
+        }
+        vec[i] = b + 512;
+    }
+
+    struct {
+        void   **begin;
+        void   **end;
+        uint64_t map_tick;
+        uint8_t *mt_out;
+        size_t   atomic_idx;
+    } cbm;
+    cbm.begin = vec;
+    cbm.end = vec + n_items;
+    cbm.map_tick = 100ULL;
+    cbm.mt_out = mt_buf;
+    cbm.atomic_idx = 0;
+
+    FaCbmInfo saved_cbm = fa_cbm;
+    int s_opt = cfg_cb_opt, s_ins = cfg_cb_ins, s_batch = cfg_cb_batch;
+    int s_d1 = cfg_cb_d1, s_d2 = cfg_cb_d2, s_d3 = cfg_cb_d3;
+    memset(cb_ins_wstats, 0, sizeof(cb_ins_wstats));
+    g_cbi_native_calls = 0;
+
+    memset(&fa_cbm, 0, sizeof(fa_cbm));
+    fa_cbm.begin_off = (uint32_t)offsetof(typeof(cbm), begin);
+    fa_cbm.end_off = (uint32_t)offsetof(typeof(cbm), end);
+    fa_cbm.tick_off = (uint32_t)offsetof(typeof(cbm), map_tick);
+    fa_cbm.mt_out_off = (uint32_t)offsetof(typeof(cbm), mt_out);
+    fa_cbm.mt_stride = 128;
+    fa_cbm.atomic_off = (uint32_t)offsetof(typeof(cbm), atomic_idx);
+    fa_cbm.vt_idx = 1;
+    fa_cbm.finish_addr = (uintptr_t)&cbi_test_finish;
+    fa_cbm.goocb_delta = -512;
+    fa_cbm.goocb_red_off = 0xb8;
+    fa_cbm.goocb_grn_off = 0x140;
+    fa_cbm.goocb_state_off = 0x1d8;
+    fa_cbm.goocb_valid = 1;
+    fa_cbm.valid = 1;
+    fa_cbm.ins_vtable = (uintptr_t)vt_ins;
+    fa_cbm.ins_upd_addr = (uintptr_t)stub_ins;
+    fa_cbm.ins_delta = -512;
+    memcpy(fa_cbm.ins_cmp_op, g_cbi_cmp_op, sizeof(g_cbi_cmp_op));
+    fa_cbm.ins_valid = 1;
+
+    cfg_cb_opt = cb_mode;
+    cfg_cb_ins = ins_mode;
+    cfg_cb_batch = 64;
+    cfg_cb_d1 = 16; cfg_cb_d2 = 10; cfg_cb_d3 = 4;
+
+    cb_worker_fn update = cb_select_update();
+    if (n_workers == 1) {
+        memset(cb_vt_cache, 0, sizeof(cb_vt_cache));
+        update(&cbm, 0);
+    } else {
+        pthread_t th[4];
+        CbRunArg args[4];
+        for (int w = 0; w < n_workers; w++) {
+            args[w].cbm = &cbm;
+            args[w].widx = (uint32_t)w;
+            args[w].update = update;
+            pthread_create(&th[w], NULL, cb_run_worker, &args[w]);
+        }
+        for (int w = 0; w < n_workers; w++) pthread_join(th[w], NULL);
+    }
+
+    int errs = 0;
+    uint64_t checked = 0, mm = 0;
+    for (int w = 0; w < 64; w++) {
+        checked += cb_ins_wstats[w].shadow_checked;
+        mm += cb_ins_wstats[w].shadow_mismatch;
+    }
+    for (int i = 0; i < n_items; i++) {
+        uint8_t *b = objs + (size_t)i * 576;
+        if (i % 5 == 0 || i % 5 == 1) {
+            if (b[0x1d8] != 1U || b[0x1d9] != 0U || b[0x1f9] != 2U) errs++;
+        } else if (i % 5 == 2) {
+            if (b[0x1d8] != 1U || b[0x1d9] != 0U || b[0x1f9] != 2U) errs++;
+        }
+    }
+    if (out_native) *out_native = g_cbi_native_calls;
+    if (out_errs) *out_errs = errs;
+    if (out_checked) *out_checked = checked;
+    if (out_mismatches) *out_mismatches = mm;
+
+    fa_cbm = saved_cbm;
+    cfg_cb_opt = s_opt; cfg_cb_ins = s_ins; cfg_cb_batch = s_batch;
+    cfg_cb_d1 = s_d1; cfg_cb_d2 = s_d2; cfg_cb_d3 = s_d3;
+    free(objs); free(nets); free(vec); free(mt_buf);
+    munmap(tpage, 4096);
+    return 0;
+}

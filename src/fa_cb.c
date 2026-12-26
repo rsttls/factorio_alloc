@@ -24,7 +24,8 @@ typedef struct {
     int32_t      delta;
     uint32_t     is_goocb;
     cb_update_fn real_fn;
-    uint64_t     padding;
+    uint32_t     is_ins;
+    uint32_t     padding;
 } CbVtEntry;
 
 _Static_assert(sizeof(CbVtEntry) == 32, "two complete entries per cache line");
@@ -107,10 +108,17 @@ static inline CbVtEntry cb_lookup_vt(uintptr_t vt, const FaCbmInfo *layout) {
     const uint8_t *fn = (const uint8_t *)((const uintptr_t *)vt)[layout->vt_idx];
     uintptr_t target = 0;
     int32_t delta = cb_decode_thunk(fn, &target);
+    uint32_t is_goocb = (uint32_t)(layout->goocb_valid && delta == layout->goocb_delta);
+    uint32_t is_ins = (uint32_t)(is_goocb && layout->ins_valid &&
+                                 vt == layout->ins_vtable &&
+                                 delta == layout->ins_delta &&
+                                 target == layout->ins_upd_addr);
     *entry = (CbVtEntry){
         .vt = vt, .delta = delta,
-        .is_goocb = layout->goocb_valid && delta == layout->goocb_delta,
-        .real_fn = delta == 0 ? (cb_update_fn)fn : (cb_update_fn)target
+        .is_goocb = is_goocb,
+        .real_fn = delta == 0 ? (cb_update_fn)fn : (cb_update_fn)target,
+        .is_ins = is_ins,
+        .padding = 0
     };
     return *entry;
 }
@@ -133,7 +141,7 @@ void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
     if (__builtin_expect(vt != last->vt, 0)) *last = cb_lookup_vt(vt, layout);
     uint8_t *b = p + last->delta;
     ring[slot] = (CbPending){ b, last->real_fn };
-    flags[slot] = (uint8_t)last->is_goocb;
+    flags[slot] = (uint8_t)(last->is_goocb | (last->is_ins << 1));
 
     if (!last->is_goocb) {
         cb_prefetch_body(b, profile);
@@ -159,13 +167,486 @@ void cb_stage1(uint8_t *p, size_t slot, CbPending *ring, uint8_t *flags,
 
 static inline void cb_stage2(size_t slot, const CbPending *ring, const uint8_t *flags,
                              const FaCbmInfo *layout) {
-    if (__builtin_expect(flags[slot], 1)) {
+    if (__builtin_expect(flags[slot] != 0, 1)) {
         const uint8_t *b = ring[slot].base;
         const void *red = *(const void *const *)(b + layout->goocb_red_off);
         const void *grn = *(const void *const *)(b + layout->goocb_grn_off);
         __builtin_prefetch(red ? red : b, 0, 3);
         __builtin_prefetch(grn ? grn : b, 0, 3);
     }
+}
+
+// ============================================================================
+// FA_CB_INS: Evaluate simple InserterControlBehavior controls once
+// ============================================================================
+
+#define CB_INS_OBJ_SIZE 568U
+
+static inline uint32_t cb_ins_ld_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline int32_t cb_ins_ld_i32(const uint8_t *p) {
+    int32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline uint64_t cb_ins_ld_u64(const uint8_t *p) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static inline const uint8_t *cb_ins_ld_ptr(const uint8_t *p) {
+    const uint8_t *v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline int cb_ins_eval_cmp(uint8_t op, int32_t x, int32_t rhs) {
+    switch (op) {
+    case CB_CMP_GT: return x > rhs;
+    case CB_CMP_LT: return x < rhs;
+    case CB_CMP_EQ: return x == rhs;
+    case CB_CMP_GE: return x >= rhs;
+    case CB_CMP_LE: return x <= rhs;
+    case CB_CMP_NE: return x != rhs;
+    default:        return -1;
+    }
+}
+
+static inline int cb_ins_lookup_any(const uint8_t *a, const uint8_t *z, uint32_t key,
+                                    int32_t *out_val) {
+    if (a == z) {
+        *out_val = 0;
+        return 1;
+    }
+    uintptr_t ua = (uintptr_t)a;
+    uintptr_t uz = (uintptr_t)z;
+    if (uz < ua) return 0;
+    uintptr_t span = uz - ua;
+    if ((span & 7U) != 0U) return 0;
+    size_t n = (size_t)(span >> 3);
+    const uint8_t *cur = a;
+    if (n < 10U) {
+        while (cur != z && cb_ins_ld_u32(cur) < key) cur += 8;
+    } else {
+        size_t len = n;
+        while (len > 0) {
+            size_t half = len >> 1;
+            const uint8_t *mid = cur + (half << 3);
+            if (cb_ins_ld_u32(mid) < key) {
+                cur = mid + 8;
+                len = len - half - 1U;
+            } else {
+                len = half;
+            }
+        }
+    }
+    *out_val = (cur != z && cb_ins_ld_u32(cur) == key) ? cb_ins_ld_i32(cur + 4) : 0;
+    return 1;
+}
+
+static inline int cb_ins_try_v1(uint8_t *b, uint64_t tick) {
+    if (b[0x11] != 1U || b[0x1b8] != 1U || b[0x1f8] != 0U ||
+        b[0x20c] != 0U || b[0x20d] != 0U || b[0x20e] != 0U || b[0x228] != 0U) {
+        return 0;
+    }
+    if (cb_ins_ld_u64(b + 0x148) != cb_ins_ld_u64(b + 0x150) ||
+        cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
+        return 0;
+    }
+    if (b[0x29] != 1U || b[0x2a] != 0U) return 0;
+    const uint8_t *net = cb_ins_ld_ptr(b + 0xb8);
+    if (!net || cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) return 0;
+
+    uint64_t last = cb_ins_ld_u64(b + 0x160);
+    int refresh = (net[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
+    int c;
+    if (refresh) {
+        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+        if ((uint16_t)id == 0U || (id & 0xff0000U) == 0x20000U) return 0;
+        if (b[0x1c8] != 0U || b[0x1c4] != 0U) return 0;
+        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
+        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
+        int32_t x = 0;
+        if (a != z) {
+            uintptr_t ua = (uintptr_t)a;
+            uintptr_t uz = (uintptr_t)z;
+            if (uz < ua) return 0;
+            uintptr_t span = uz - ua;
+            if ((span & 7U) != 0U || span > 72U) return 0;
+            uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+            while (a != z && cb_ins_ld_u32(a) < key) a += 8;
+            if (a != z && cb_ins_ld_u32(a) == key) x = cb_ins_ld_i32(a + 4);
+        }
+        c = (x > cb_ins_ld_i32(b + 0x1cc)) ? 1 : 0;
+    } else {
+        c = (int)b[0x1d8];
+        if ((unsigned)c > 1U) return 0;
+    }
+    if (b[0x1f9] != (uint8_t)(1 + c)) return 0;
+    if (refresh) {
+        b[0x1d8] = (uint8_t)c;
+        b[0x1d9] = 0U;
+    }
+    return 1;
+}
+
+static inline int cb_ins_try_ext(uint8_t *b, uint64_t tick, const uint8_t cmp_op[6]) {
+    if (b[0x11] != 1U || b[0x1b8] != 1U || b[0x1f8] != 0U ||
+        b[0x20c] != 0U || b[0x20d] != 0U || b[0x20e] != 0U || b[0x228] != 0U) {
+        return 0;
+    }
+    if (cb_ins_ld_u64(b + 0x148) != cb_ins_ld_u64(b + 0x150) ||
+        cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
+        return 0;
+    }
+    uint8_t red_in = b[0x29];
+    uint8_t grn_in = b[0x2a];
+    if ((red_in ^ grn_in) != 1U) return 0;
+    const uint8_t *net = NULL;
+    if (red_in == 1U) {
+        if (cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) return 0;
+        net = cb_ins_ld_ptr(b + 0xb8);
+    } else {
+        if (cb_ins_ld_u64(b + 0x120) == cb_ins_ld_u64(b + 0x128)) return 0;
+        net = cb_ins_ld_ptr(b + 0x140);
+    }
+    if (!net) return 0;
+
+    uint64_t last = cb_ins_ld_u64(b + 0x160);
+    int refresh = (net[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
+    int c;
+    if (refresh) {
+        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+        if ((uint16_t)id == 0U || (id & 0xff0000U) == 0x20000U) return 0;
+        if (b[0x1c8] != 0U) return 0;
+        uint8_t cmp_idx = b[0x1c4];
+        if (cmp_idx >= 6U) return 0;
+        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
+        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
+        int32_t x = 0;
+        uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+        if (!cb_ins_lookup_any(a, z, key, &x)) return 0;
+        c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
+        if (c < 0) return 0;
+    } else {
+        c = (int)b[0x1d8];
+        if ((unsigned)c > 1U) return 0;
+    }
+    if (b[0x1f9] != (uint8_t)(1 + c)) return 0;
+    if (refresh) {
+        b[0x1d8] = (uint8_t)c;
+        b[0x1d9] = 0U;
+    }
+    return 1;
+}
+
+typedef struct __attribute__((aligned(64))) {
+    uint64_t total_items;
+    uint64_t ins_items;
+    uint64_t other_goocb;
+    uint64_t other_cb;
+    uint64_t total_cyc;
+    uint64_t ins_cyc;
+    uint64_t ins_v1_cyc;
+    uint64_t ins_ext_only_cyc;
+    uint64_t ins_rej_cyc;
+    uint64_t other_cyc;
+    uint64_t v1_elig;
+    uint64_t ext_elig;
+    uint64_t rej_inactive;
+    uint64_t rej_no_circ_en;
+    uint64_t rej_logistics;
+    uint64_t rej_reval;
+    uint64_t rej_set_filters;
+    uint64_t rej_hand_read;
+    uint64_t rej_set_stack;
+    uint64_t rej_out_vec;
+    uint64_t rej_wire_both;
+    uint64_t rej_wire_none;
+    uint64_t rej_bad_bool;
+    uint64_t rej_zero_id;
+    uint64_t rej_virt_sig;
+    uint64_t rej_rhs_sig;
+    uint64_t rej_cmp_nz;
+    uint64_t rej_vlen_gt9;
+    uint64_t rej_state_trans;
+    uint64_t wire_red;
+    uint64_t wire_grn;
+    uint64_t no_refresh;
+    uint64_t ref_net_chg;
+    uint64_t ref_tick;
+    uint64_t ref_dirty;
+    uint64_t cmp_hist[7];
+    uint64_t vlen_hist[5];
+    uint64_t batch_cnt;
+    uint64_t batch_ins_sum;
+    uint64_t batch_ext_bins[6];
+    uint64_t run_bins[5];
+    uint64_t shadow_checked;
+    uint64_t shadow_mismatch;
+    uint32_t first_mm_off;
+    uint32_t first_mm_mt;
+    uint32_t first_mm_flags;
+} CbInsWorkerStats;
+
+static CbInsWorkerStats cb_ins_wstats[64];
+
+static inline uint64_t cb_ins_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+static inline void cb_ins_record_run(CbInsWorkerStats *ws, uint32_t run_len) {
+    if (run_len == 0U) return;
+    if (run_len == 1U) ws->run_bins[0]++;
+    else if (run_len <= 3U) ws->run_bins[1]++;
+    else if (run_len <= 7U) ws->run_bins[2]++;
+    else if (run_len <= 15U) ws->run_bins[3]++;
+    else ws->run_bins[4]++;
+}
+
+static int cb_ins_classify_ro(const uint8_t *b, uint64_t tick, const uint8_t cmp_op[6],
+                               CbInsWorkerStats *ws, uint8_t *expected_snap,
+                               int *out_v1, int *out_ext) {
+    *out_v1 = 0;
+    *out_ext = 0;
+    if (b[0x11] != 1U) { ws->rej_inactive++; return 0; }
+    if (b[0x1b8] != 1U) { ws->rej_no_circ_en++; return 0; }
+    if (b[0x1f8] != 0U) { ws->rej_logistics++; return 0; }
+    if (b[0x20c] != 0U) { ws->rej_reval++; return 0; }
+    if (b[0x20d] != 0U) { ws->rej_set_filters++; return 0; }
+    if (b[0x20e] != 0U) { ws->rej_hand_read++; return 0; }
+    if (b[0x228] != 0U) { ws->rej_set_stack++; return 0; }
+    if (cb_ins_ld_u64(b + 0x148) != cb_ins_ld_u64(b + 0x150) ||
+        cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
+        ws->rej_out_vec++;
+        return 0;
+    }
+    uint8_t red_in = b[0x29];
+    uint8_t grn_in = b[0x2a];
+    if (red_in == 1U && grn_in == 1U) { ws->rej_wire_both++; return 0; }
+    if ((red_in ^ grn_in) != 1U) { ws->rej_wire_none++; return 0; }
+    const uint8_t *net = NULL;
+    if (red_in == 1U) {
+        if (cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) { ws->rej_wire_none++; return 0; }
+        net = cb_ins_ld_ptr(b + 0xb8);
+        if (!net) { ws->rej_wire_none++; return 0; }
+        ws->wire_red++;
+    } else {
+        if (cb_ins_ld_u64(b + 0x120) == cb_ins_ld_u64(b + 0x128)) { ws->rej_wire_none++; return 0; }
+        net = cb_ins_ld_ptr(b + 0x140);
+        if (!net) { ws->rej_wire_none++; return 0; }
+        ws->wire_grn++;
+    }
+
+    uint64_t last = cb_ins_ld_u64(b + 0x160);
+    int r_net = (net[0x28] != 0U);
+    int r_tk  = (last == tick) || (last == tick - 1ULL);
+    int r_dir = (b[0x1d9] != 0U);
+    int refresh = r_net || r_tk || r_dir;
+    if (!refresh) {
+        ws->no_refresh++;
+    } else {
+        if (r_net) ws->ref_net_chg++;
+        if (r_tk)  ws->ref_tick++;
+        if (r_dir) ws->ref_dirty++;
+    }
+
+    int c = 0;
+    int vlen_ok_v1 = 1;
+    int cmp_ok_v1 = 1;
+    if (refresh) {
+        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+        if ((uint16_t)id == 0U) { ws->rej_zero_id++; return 0; }
+        if ((id & 0xff0000U) == 0x20000U) { ws->rej_virt_sig++; return 0; }
+        if (b[0x1c8] != 0U) { ws->rej_rhs_sig++; return 0; }
+        uint8_t cmp_idx = b[0x1c4];
+        ws->cmp_hist[(cmp_idx < 6U) ? cmp_idx : 6U]++;
+        if (cmp_idx >= 6U) { ws->rej_cmp_nz++; return 0; }
+        if (cmp_idx != 0U) cmp_ok_v1 = 0;
+
+        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
+        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
+        size_t n = 0;
+        if (a != z) {
+            if ((uintptr_t)z < (uintptr_t)a || (((uintptr_t)z - (uintptr_t)a) & 7U) != 0U) {
+                ws->rej_vlen_gt9++;
+                return 0;
+            }
+            n = (size_t)(((uintptr_t)z - (uintptr_t)a) >> 3);
+        }
+        if (n == 0U) ws->vlen_hist[0]++;
+        else if (n <= 4U) ws->vlen_hist[1]++;
+        else if (n <= 9U) ws->vlen_hist[2]++;
+        else if (n <= 32U) ws->vlen_hist[3]++;
+        else ws->vlen_hist[4]++;
+        if (n > 9U) vlen_ok_v1 = 0;
+
+        int32_t x = 0;
+        uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+        if (!cb_ins_lookup_any(a, z, key, &x)) return 0;
+        c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
+        if (c < 0) return 0;
+    } else {
+        c = (int)b[0x1d8];
+        if ((unsigned)c > 1U) { ws->rej_bad_bool++; return 0; }
+    }
+
+    if (b[0x1f9] != (uint8_t)(1 + c)) {
+        ws->rej_state_trans++;
+        return 0;
+    }
+
+    *out_ext = 1;
+    ws->ext_elig++;
+    if (red_in == 1U && cmp_ok_v1 && vlen_ok_v1) {
+        *out_v1 = 1;
+        ws->v1_elig++;
+    } else if (!cmp_ok_v1) {
+        ws->rej_cmp_nz++;
+    } else if (!vlen_ok_v1) {
+        ws->rej_vlen_gt9++;
+    }
+
+    if (expected_snap) {
+        memcpy(expected_snap, b, CB_INS_OBJ_SIZE);
+        if (refresh) {
+            expected_snap[0x1d8] = (uint8_t)c;
+            expected_snap[0x1d9] = 0U;
+        }
+    }
+    return 1;
+}
+
+static void fa_cb_ins_format_stats(char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    CbInsWorkerStats sum;
+    memset(&sum, 0, sizeof(sum));
+    uint64_t max_tot = 0, max_ins = 0, max_ext = 0;
+    for (int i = 0; i < 64; i++) {
+        const CbInsWorkerStats *w = &cb_ins_wstats[i];
+        if (w->total_items == 0) continue;
+        sum.total_items += w->total_items;
+        sum.ins_items += w->ins_items;
+        sum.other_goocb += w->other_goocb;
+        sum.other_cb += w->other_cb;
+        sum.total_cyc += w->total_cyc;
+        sum.ins_cyc += w->ins_cyc;
+        sum.ins_v1_cyc += w->ins_v1_cyc;
+        sum.ins_ext_only_cyc += w->ins_ext_only_cyc;
+        sum.ins_rej_cyc += w->ins_rej_cyc;
+        sum.other_cyc += w->other_cyc;
+        sum.v1_elig += w->v1_elig;
+        sum.ext_elig += w->ext_elig;
+        sum.rej_inactive += w->rej_inactive;
+        sum.rej_no_circ_en += w->rej_no_circ_en;
+        sum.rej_logistics += w->rej_logistics;
+        sum.rej_reval += w->rej_reval;
+        sum.rej_set_filters += w->rej_set_filters;
+        sum.rej_hand_read += w->rej_hand_read;
+        sum.rej_set_stack += w->rej_set_stack;
+        sum.rej_out_vec += w->rej_out_vec;
+        sum.rej_wire_both += w->rej_wire_both;
+        sum.rej_wire_none += w->rej_wire_none;
+        sum.rej_bad_bool += w->rej_bad_bool;
+        sum.rej_zero_id += w->rej_zero_id;
+        sum.rej_virt_sig += w->rej_virt_sig;
+        sum.rej_rhs_sig += w->rej_rhs_sig;
+        sum.rej_cmp_nz += w->rej_cmp_nz;
+        sum.rej_vlen_gt9 += w->rej_vlen_gt9;
+        sum.rej_state_trans += w->rej_state_trans;
+        sum.wire_red += w->wire_red;
+        sum.wire_grn += w->wire_grn;
+        sum.no_refresh += w->no_refresh;
+        sum.ref_net_chg += w->ref_net_chg;
+        sum.ref_tick += w->ref_tick;
+        sum.ref_dirty += w->ref_dirty;
+        for (int k = 0; k < 7; k++) sum.cmp_hist[k] += w->cmp_hist[k];
+        for (int k = 0; k < 5; k++) sum.vlen_hist[k] += w->vlen_hist[k];
+        sum.batch_cnt += w->batch_cnt;
+        sum.batch_ins_sum += w->batch_ins_sum;
+        for (int k = 0; k < 6; k++) sum.batch_ext_bins[k] += w->batch_ext_bins[k];
+        for (int k = 0; k < 5; k++) sum.run_bins[k] += w->run_bins[k];
+        sum.shadow_checked += w->shadow_checked;
+        sum.shadow_mismatch += w->shadow_mismatch;
+        if (w->shadow_mismatch && !sum.first_mm_flags) {
+            sum.first_mm_off = w->first_mm_off;
+            sum.first_mm_mt = w->first_mm_mt;
+            sum.first_mm_flags = w->first_mm_flags;
+        }
+        if (w->total_cyc > max_tot) {
+            max_tot = w->total_cyc;
+            max_ins = w->ins_cyc;
+            max_ext = w->ins_v1_cyc + w->ins_ext_only_cyc;
+        }
+    }
+    double inv_tot = sum.total_items ? 100.0 / (double)sum.total_items : 0.0;
+    double inv_ins = sum.ins_items ? 100.0 / (double)sum.ins_items : 0.0;
+    double inv_cyc = sum.total_cyc ? 100.0 / (double)sum.total_cyc : 0.0;
+    double inv_max = max_tot ? 100.0 / (double)max_tot : 0.0;
+    int n = 0;
+    n += snprintf(buf + n, cap - (size_t)n,
+        "[FA CB INS] items=%lu ins=%lu(%.1f%%) other_g=%lu other=%lu | v1_elig=%lu(%.1f%%) ext_elig=%lu(%.1f%%) shadow=%lu mm=%lu(off=0x%x,mt=%u,f=%u)\n",
+        (unsigned long)sum.total_items, (unsigned long)sum.ins_items, sum.ins_items * inv_tot,
+        (unsigned long)sum.other_goocb, (unsigned long)sum.other_cb,
+        (unsigned long)sum.v1_elig, sum.v1_elig * inv_ins,
+        (unsigned long)sum.ext_elig, sum.ext_elig * inv_ins,
+        (unsigned long)sum.shadow_checked, (unsigned long)sum.shadow_mismatch,
+        sum.first_mm_off, sum.first_mm_mt, sum.first_mm_flags);
+    if ((size_t)n < cap)
+        n += snprintf(buf + n, cap - (size_t)n,
+            "[FA CB INS CYC] sum_ins=%.1f%% v1=%.1f%% ext_only=%.1f%% rej=%.1f%% other=%.1f%% | maxw_ins=%.1f%% maxw_ext=%.1f%% | cyc/it: v1=%.0f ext_only=%.0f rej=%.0f other=%.0f\n",
+            sum.ins_cyc * inv_cyc, sum.ins_v1_cyc * inv_cyc, sum.ins_ext_only_cyc * inv_cyc,
+            sum.ins_rej_cyc * inv_cyc, sum.other_cyc * inv_cyc,
+            max_ins * inv_max, max_ext * inv_max,
+            sum.v1_elig ? (double)sum.ins_v1_cyc / (double)sum.v1_elig : 0.0,
+            (sum.ext_elig > sum.v1_elig) ? (double)sum.ins_ext_only_cyc / (double)(sum.ext_elig - sum.v1_elig) : 0.0,
+            (sum.ins_items > sum.ext_elig) ? (double)sum.ins_rej_cyc / (double)(sum.ins_items - sum.ext_elig) : 0.0,
+            (sum.total_items > sum.ins_items) ? (double)sum.other_cyc / (double)(sum.total_items - sum.ins_items) : 0.0);
+    if ((size_t)n < cap)
+        n += snprintf(buf + n, cap - (size_t)n,
+            "[FA CB INS REJ] inact=%lu nocirc=%lu logi=%lu reval=%lu filt=%lu hand=%lu stk=%lu out=%lu wboth=%lu wnone=%lu bbool=%lu zid=%lu vsig=%lu rhss=%lu cmpnz=%lu vgt9=%lu trans=%lu\n",
+            (unsigned long)sum.rej_inactive, (unsigned long)sum.rej_no_circ_en,
+            (unsigned long)sum.rej_logistics, (unsigned long)sum.rej_reval,
+            (unsigned long)sum.rej_set_filters, (unsigned long)sum.rej_hand_read,
+            (unsigned long)sum.rej_set_stack, (unsigned long)sum.rej_out_vec,
+            (unsigned long)sum.rej_wire_both, (unsigned long)sum.rej_wire_none,
+            (unsigned long)sum.rej_bad_bool, (unsigned long)sum.rej_zero_id,
+            (unsigned long)sum.rej_virt_sig, (unsigned long)sum.rej_rhs_sig,
+            (unsigned long)sum.rej_cmp_nz, (unsigned long)sum.rej_vlen_gt9,
+            (unsigned long)sum.rej_state_trans);
+    if ((size_t)n < cap)
+        n += snprintf(buf + n, cap - (size_t)n,
+            "[FA CB INS DIST] wire=[r=%lu,g=%lu] ref=[no=%lu,net=%lu,tk=%lu,dir=%lu] cmp=[%lu,%lu,%lu,%lu,%lu,%lu,%lu] vlen=[0:%lu,1-4:%lu,5-9:%lu,10-32:%lu,>32:%lu]\n",
+            (unsigned long)sum.wire_red, (unsigned long)sum.wire_grn,
+            (unsigned long)sum.no_refresh, (unsigned long)sum.ref_net_chg,
+            (unsigned long)sum.ref_tick, (unsigned long)sum.ref_dirty,
+            (unsigned long)sum.cmp_hist[0], (unsigned long)sum.cmp_hist[1],
+            (unsigned long)sum.cmp_hist[2], (unsigned long)sum.cmp_hist[3],
+            (unsigned long)sum.cmp_hist[4], (unsigned long)sum.cmp_hist[5],
+            (unsigned long)sum.cmp_hist[6],
+            (unsigned long)sum.vlen_hist[0], (unsigned long)sum.vlen_hist[1],
+            (unsigned long)sum.vlen_hist[2], (unsigned long)sum.vlen_hist[3],
+            (unsigned long)sum.vlen_hist[4]);
+    if ((size_t)n < cap)
+        n += snprintf(buf + n, cap - (size_t)n,
+            "[FA CB INS BATCH] batches=%lu avg_ins=%.1f bins[0,1-25,26-50,51-75,76-99,100]=[%lu,%lu,%lu,%lu,%lu,%lu] runs[1,2-3,4-7,8-15,16+]=[%lu,%lu,%lu,%lu,%lu]\n",
+            (unsigned long)sum.batch_cnt,
+            sum.batch_cnt ? (double)sum.batch_ins_sum / (double)sum.batch_cnt : 0.0,
+            (unsigned long)sum.batch_ext_bins[0], (unsigned long)sum.batch_ext_bins[1],
+            (unsigned long)sum.batch_ext_bins[2], (unsigned long)sum.batch_ext_bins[3],
+            (unsigned long)sum.batch_ext_bins[4], (unsigned long)sum.batch_ext_bins[5],
+            (unsigned long)sum.run_bins[0], (unsigned long)sum.run_bins[1],
+            (unsigned long)sum.run_bins[2], (unsigned long)sum.run_bins[3],
+            (unsigned long)sum.run_bins[4]);
 }
 
 static inline void cb_dispatch(void *p, uint32_t vt_idx, uint64_t tick, void *out) {
@@ -179,17 +660,103 @@ static inline void cb_run_pending(CbPending pending, void *const *items, size_t 
     else cb_dispatch(items[k], vt_idx, tick, out);
 }
 
+static inline void cb_dispatch_pending(CbPending pending, uint8_t flag,
+                                       void *const *items, size_t k,
+                                       const FaCbmInfo *layout, uint64_t map_tick,
+                                       void *mt_out, int ins_mode,
+                                       CbInsWorkerStats *ws,
+                                       uint32_t *batch_ins, uint32_t *batch_ext,
+                                       uint32_t *cur_run, uint32_t *consec_rej) {
+    if (ins_mode == 0) {
+        cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+        return;
+    }
+    if (ins_mode == 1) {
+        if ((flag & 2U) != 0U && cb_ins_try_v1(pending.base, map_tick)) return;
+        cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+        return;
+    }
+    if (ins_mode == 3) {
+        if ((flag & 2U) != 0U && cb_ins_try_ext(pending.base, map_tick, layout->ins_cmp_op)) return;
+        cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+        return;
+    }
+    if (ins_mode == 4) {
+        if ((flag & 2U) != 0U && *consec_rej < 2U) {
+            if (cb_ins_try_ext(pending.base, map_tick, layout->ins_cmp_op)) {
+                *consec_rej = 0U;
+                return;
+            }
+            (*consec_rej)++;
+        }
+        cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+        return;
+    }
+    // ins_mode == 2: diagnostic telemetry + 568-byte shadow exactness verifier
+    ws->total_items++;
+    if ((flag & 2U) == 0U) {
+        if (flag & 1U) ws->other_goocb++;
+        else ws->other_cb++;
+        cb_ins_record_run(ws, *cur_run);
+        *cur_run = 0U;
+        uint64_t t0 = cb_ins_rdtsc();
+        cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+        uint64_t dt = cb_ins_rdtsc() - t0;
+        ws->total_cyc += dt;
+        ws->other_cyc += dt;
+        return;
+    }
+    ws->ins_items++;
+    (*batch_ins)++;
+    uint8_t snap[CB_INS_OBJ_SIZE];
+    int pred_v1 = 0, pred_ext = 0;
+    (void)cb_ins_classify_ro(pending.base, map_tick, layout->ins_cmp_op, ws, snap, &pred_v1, &pred_ext);
+    const void *mt_end_before = *(const void *const *)((const uint8_t *)mt_out + 8);
+    uint64_t t0 = cb_ins_rdtsc();
+    cb_run_pending(pending, items, k, layout->vt_idx, map_tick, mt_out);
+    uint64_t dt = cb_ins_rdtsc() - t0;
+    ws->total_cyc += dt;
+    ws->ins_cyc += dt;
+    if (pred_ext) {
+        (*batch_ext)++;
+        (*cur_run)++;
+        if (pred_v1) ws->ins_v1_cyc += dt;
+        else ws->ins_ext_only_cyc += dt;
+        ws->shadow_checked++;
+        const void *mt_end_after = *(const void *const *)((const uint8_t *)mt_out + 8);
+        int mt_diff = (mt_end_after != mt_end_before);
+        if (mt_diff || memcmp(snap, pending.base, CB_INS_OBJ_SIZE) != 0) {
+            if (ws->shadow_mismatch == 0U) {
+                uint32_t off = CB_INS_OBJ_SIZE;
+                for (uint32_t i = 0; i < CB_INS_OBJ_SIZE; i++) {
+                    if (snap[i] != pending.base[i]) { off = i; break; }
+                }
+                ws->first_mm_off = off;
+                ws->first_mm_mt = (uint32_t)mt_diff;
+                ws->first_mm_flags = (uint32_t)(pred_v1 ? 1U : 2U);
+            }
+            ws->shadow_mismatch++;
+        }
+    } else {
+        ws->ins_rej_cyc += dt;
+        cb_ins_record_run(ws, *cur_run);
+        *cur_run = 0U;
+    }
+}
+
 // Each installed worker has one compile-time body profile.
 // Keep the last vtable across batches, but only pending work needs ring slots.
 static inline __attribute__((always_inline))
-void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
-                       CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
-                       void *mt_out, CbProfile profile, int write_state) {
+void cb_prefetch_batch_mode(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
+                            CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
+                            void *mt_out, CbProfile profile, int write_state,
+                            int ins_mode, CbInsWorkerStats *ws) {
     // Stage 1 writes k+d2 before dispatch reads k. Keep strictly more
     // than d2 slots, including for custom distances up to batch-1 (127).
     const size_t mask = d2 < 32 ? 31 : 127;
     CbPending ring[128];
     uint8_t flags[128];
+    uint32_t batch_ins = 0U, batch_ext = 0U, cur_run = 0U, consec_rej = 0U;
 
     for (size_t j = 0; j < d1 - d2; j++) {
         __builtin_prefetch(items[j], 0, 3);
@@ -210,19 +777,41 @@ void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, siz
         __builtin_prefetch(items[k + d1], 0, 3);
         cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile, write_state);
         cb_stage2((k + d3) & mask, ring, flags, layout);
-        cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
+        cb_dispatch_pending(ring[k & mask], flags[k & mask], items, k, layout, map_tick, mt_out,
+                            ins_mode, ws, &batch_ins, &batch_ext, &cur_run, &consec_rej);
     }
     for (size_t k = steady_end; k < len; k++) {
         if (k + d2 < len)
             cb_stage1(items[k + d2], (k + d2) & mask, ring, flags, last, layout, profile, write_state);
         if (k + d3 < len) cb_stage2((k + d3) & mask, ring, flags, layout);
-        cb_run_pending(ring[k & mask], items, k, layout->vt_idx, map_tick, mt_out);
+        cb_dispatch_pending(ring[k & mask], flags[k & mask], items, k, layout, map_tick, mt_out,
+                            ins_mode, ws, &batch_ins, &batch_ext, &cur_run, &consec_rej);
+    }
+    if (ins_mode == 2 && ws && batch_ins > 0U) {
+        cb_ins_record_run(ws, cur_run);
+        ws->batch_cnt++;
+        ws->batch_ins_sum += batch_ins;
+        uint32_t pct = (batch_ext * 100U) / batch_ins;
+        if (batch_ext == 0U) ws->batch_ext_bins[0]++;
+        else if (pct <= 25U) ws->batch_ext_bins[1]++;
+        else if (pct <= 50U) ws->batch_ext_bins[2]++;
+        else if (pct <= 75U) ws->batch_ext_bins[3]++;
+        else if (batch_ext < batch_ins) ws->batch_ext_bins[4]++;
+        else ws->batch_ext_bins[5]++;
     }
 }
 
 static inline __attribute__((always_inline))
-void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
-                        int write_state) {
+void cb_prefetch_batch(void *const *items, size_t len, size_t d1, size_t d2, size_t d3,
+                       CbVtEntry *last, const FaCbmInfo *layout, uint64_t map_tick,
+                       void *mt_out, CbProfile profile, int write_state) {
+    cb_prefetch_batch_mode(items, len, d1, d2, d3, last, layout, map_tick, mt_out,
+                           profile, write_state, 0, NULL);
+}
+
+static inline __attribute__((always_inline))
+void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
+                             int write_state, int ins_mode) {
     // A worker uses one decoded layout across all indirect update calls.
     const FaCbmInfo layout = fa_cbm;
     uint8_t *cbm = (uint8_t *)cbm_ptr;
@@ -240,6 +829,9 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
     const size_t d3 = (size_t)cfg_cb_d3;
 
     CbVtEntry last = {0};
+    CbInsWorkerStats *ws = (ins_mode == 2)
+        ? &cb_ins_wstats[worker_idx < 64U ? worker_idx : 63U]
+        : NULL;
 
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
@@ -254,7 +846,8 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
         if (profile == CB_BATCH_ONLY || len <= d1) {
             for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
         } else {
-            cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile, write_state);
+            cb_prefetch_batch_mode(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out,
+                                   profile, write_state, ins_mode, ws);
         }
         finish_fn(mt_out, start);
     }
@@ -262,22 +855,50 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
 
 // Only the selected entry is installed. Keep all profile decisions out of
 // the worker loop, including the batch-only bypass.
-#define CB_WORKER(name, profile, state)                                        \
+#define CB_WORKER(name, profile, state, ins)                                   \
     static void fa_cbm_update_##name(void *cbm, uint32_t worker) {             \
-        fa_cbm_update_impl(cbm, worker, profile, state);                       \
+        fa_cbm_update_impl_mode(cbm, worker, profile, state, ins);             \
     }
-CB_WORKER(batch_only, CB_BATCH_ONLY, 0)
-CB_WORKER(full_t0, CB_FULL_T0, 0)
-CB_WORKER(full_nta, CB_FULL_NTA, 0)
-CB_WORKER(full_nta_write, CB_FULL_NTA, 1)
+CB_WORKER(batch_only, CB_BATCH_ONLY, 0, 0)
+CB_WORKER(full_t0, CB_FULL_T0, 0, 0)
+CB_WORKER(full_nta, CB_FULL_NTA, 0, 0)
+CB_WORKER(full_nta_write, CB_FULL_NTA, 1, 0)
+CB_WORKER(full_t0_ins1, CB_FULL_T0, 0, 1)
+CB_WORKER(full_t0_ins2, CB_FULL_T0, 0, 2)
+CB_WORKER(full_t0_ins3, CB_FULL_T0, 0, 3)
+CB_WORKER(full_t0_ins4, CB_FULL_T0, 0, 4)
+CB_WORKER(full_nta_ins1, CB_FULL_NTA, 0, 1)
+CB_WORKER(full_nta_ins2, CB_FULL_NTA, 0, 2)
+CB_WORKER(full_nta_ins3, CB_FULL_NTA, 0, 3)
+CB_WORKER(full_nta_ins4, CB_FULL_NTA, 0, 4)
+CB_WORKER(full_nta_write_ins1, CB_FULL_NTA, 1, 1)
+CB_WORKER(full_nta_write_ins2, CB_FULL_NTA, 1, 2)
+CB_WORKER(full_nta_write_ins3, CB_FULL_NTA, 1, 3)
+CB_WORKER(full_nta_write_ins4, CB_FULL_NTA, 1, 4)
 #undef CB_WORKER
 
 static cb_worker_fn cb_select_update(void) {
     if (cfg_cb_opt == 3) return fa_cbm_update_batch_only;
-    if (cfg_cb_opt != 2) return fa_cbm_update_full_t0;
-    if (cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, fa_has_prefetchw()))
-        return fa_cbm_update_full_nta_write;
-    return fa_cbm_update_full_nta;
+    int use_ins = (cfg_cb_ins >= 1 && cfg_cb_ins <= 4 && fa_cbm.ins_valid);
+    if (cfg_cb_opt != 2) {
+        if (!use_ins) return fa_cbm_update_full_t0;
+        if (cfg_cb_ins == 1) return fa_cbm_update_full_t0_ins1;
+        if (cfg_cb_ins == 2) return fa_cbm_update_full_t0_ins2;
+        if (cfg_cb_ins == 3) return fa_cbm_update_full_t0_ins3;
+        return fa_cbm_update_full_t0_ins4;
+    }
+    if (cfg_cb_prefetchw && cb_can_write_state(&fa_cbm, fa_has_prefetchw())) {
+        if (!use_ins) return fa_cbm_update_full_nta_write;
+        if (cfg_cb_ins == 1) return fa_cbm_update_full_nta_write_ins1;
+        if (cfg_cb_ins == 2) return fa_cbm_update_full_nta_write_ins2;
+        if (cfg_cb_ins == 3) return fa_cbm_update_full_nta_write_ins3;
+        return fa_cbm_update_full_nta_write_ins4;
+    }
+    if (!use_ins) return fa_cbm_update_full_nta;
+    if (cfg_cb_ins == 1) return fa_cbm_update_full_nta_ins1;
+    if (cfg_cb_ins == 2) return fa_cbm_update_full_nta_ins2;
+    if (cfg_cb_ins == 3) return fa_cbm_update_full_nta_ins3;
+    return fa_cbm_update_full_nta_ins4;
 }
 
 static void install_cbm_detour(void) {
@@ -285,7 +906,12 @@ static void install_cbm_detour(void) {
     if (!fa_cbm.valid || !fa_cbm.finish_addr) return;
     cb_worker_fn update = cb_select_update();
     if (install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)update)) {
-        cb_write_active = update == fa_cbm_update_full_nta_write;
+        cb_write_active = (update == fa_cbm_update_full_nta_write ||
+                           update == fa_cbm_update_full_nta_write_ins1 ||
+                           update == fa_cbm_update_full_nta_write_ins2 ||
+                           update == fa_cbm_update_full_nta_write_ins3 ||
+                           update == fa_cbm_update_full_nta_write_ins4);
+        cb_ins_active = (cfg_cb_ins > 0 && fa_cbm.ins_valid && cfg_cb_opt != 3);
         cb_detour_active = 1;
     } else if (cfg_stats) {
         static const char msg[] = "[FA] warn: cbm_update prologue rejected, detour skipped\n";
