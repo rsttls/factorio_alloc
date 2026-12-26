@@ -1743,23 +1743,6 @@ static void fa_factorio_discover(void) {
             s_ac = &sym_table[i];
         } else if (!s_ac_add && strcmp(name, "_ZN17AsteroidCollector19addProspectiveChunkER13AsteroidChunk7MapTick") == 0) {
             s_ac_add = &sym_table[i];
-        } else if (cfg_coloc_opt > 0) {
-            for (int k = 0; k < COLOC_NUM_STREAMS; k++) {
-                if (!fa_coloc.loader_valid[k] && strcmp(name, coloc_loader_syms[k]) == 0) {
-                    fa_coloc.loader[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
-                    fa_coloc.loader[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
-                    fa_coloc.loader_valid[k] = 1U;
-                    break;
-                }
-            }
-            for (int k = 1; k < COLOC_NUM_CHILD; k++) {
-                if (!fa_coloc.child_valid[k] && strcmp(name, coloc_child_syms[k]) == 0) {
-                    fa_coloc.child[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
-                    fa_coloc.child[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
-                    fa_coloc.child_valid[k] = 1U;
-                    break;
-                }
-            }
         } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
             fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
@@ -1802,6 +1785,23 @@ static void fa_factorio_discover(void) {
             fa_eol_syms.lrobot_work = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.robot_charge && strcmp(name, "_ZN26RobotWithLogisticInterface27handleChargingAndStationingEv") == 0) {
             fa_eol_syms.robot_charge = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (cfg_coloc_opt > 0) {
+            for (int k = 0; k < COLOC_NUM_STREAMS; k++) {
+                if (!fa_coloc.loader_valid[k] && strcmp(name, coloc_loader_syms[k]) == 0) {
+                    fa_coloc.loader[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.loader[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.loader_valid[k] = 1U;
+                    break;
+                }
+            }
+            for (int k = 1; k < COLOC_NUM_CHILD; k++) {
+                if (!fa_coloc.child_valid[k] && strcmp(name, coloc_child_syms[k]) == 0) {
+                    fa_coloc.child[k].start = exe_load_bias + (uintptr_t)sym_table[i].start;
+                    fa_coloc.child[k].end   = exe_load_bias + (uintptr_t)sym_table[i].end;
+                    fa_coloc.child_valid[k] = 1U;
+                    break;
+                }
+            }
         }
     }
 
