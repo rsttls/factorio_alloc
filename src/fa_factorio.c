@@ -2102,7 +2102,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
-         cfg_phase_opt == 0 && cfg_phase_diag == 0)) {
+         cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -2189,6 +2189,13 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       fa_phase.valid, phase_opt_active, (unsigned)phase_opt_bytes,
                       fa_phase.req_size, (unsigned)phase_inserter_arena,
                       fa_phase.create_ret_pc != 0);
+    }
+    if (cfg_eol_trace > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "eol_tr:req=%d,on=%d,ld=%d",
+                      cfg_eol_trace, eol_trace_active, eol_trace_load_hook_ok);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

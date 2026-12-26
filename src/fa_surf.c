@@ -64,6 +64,7 @@ static uint8_t surf_tag_of(const void *surf) {
 }
 
 static void fa_surf_load_wrapper(void *surf, void *des, void *a2, uint32_t a3, void *a4) {
+    __atomic_fetch_add(&eol_trace_owner_gen, 1ULL, __ATOMIC_RELEASE);
     uint8_t prev = tls_surface_tag;
     tls_surface_tag = surf_tag_of(surf);
     if (__builtin_expect(cfg_stats >= 2, 0)) {

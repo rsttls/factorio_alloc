@@ -502,7 +502,27 @@ int fa_test_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
     return fa_decode_new_call(code, len, base, znwm_addr, out_ret_pc, out_size);
 }
 
-int fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
+FA_TEST_HOOK void fa_test_eol_trace_reset(void) {
+    fa_eol_trace_test_reset();
+}
+
+FA_TEST_HOOK uint32_t fa_test_eol_trace_run(void *sent, void **iter_ptr, void (*upd_fn)(void *), int mode, int diag) {
+    return fa_eol_trace_test_run(sent, iter_ptr, upd_fn, mode, diag);
+}
+
+FA_TEST_HOOK void fa_test_eol_trace_bump_gen(void) {
+    fa_eol_trace_test_bump_gen();
+}
+
+FA_TEST_HOOK int fa_test_eol_trace_validate_off(uint64_t off, uint32_t span) {
+    return fa_eol_trace_test_validate_off(off, span);
+}
+
+FA_TEST_HOOK void fa_test_eol_trace_get_stats(uint64_t out[20]) {
+    fa_eol_trace_test_get_stats(out);
+}
+
+FA_TEST_HOOK int fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                               uint32_t req_size, int phase_flag) {
     ensure_init();
     int prev_target = cfg_target_proc;

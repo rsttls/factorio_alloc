@@ -98,6 +98,11 @@ FA_TEST_HOOK int      fa_test_decode_eol(const uint8_t *code, size_t len, uint32
 FA_TEST_HOOK int      fa_test_decode_inv_resize(const uint8_t *code, size_t len, uint32_t *out_fields5);
 FA_TEST_HOOK int      fa_test_decode_new_call(const uint8_t *code, size_t len, uintptr_t base,
                                               uintptr_t znwm_addr, uintptr_t *out_ret_pc, uint32_t *out_size);
+FA_TEST_HOOK void     fa_test_eol_trace_reset(void);
+FA_TEST_HOOK uint32_t fa_test_eol_trace_run(void *sent, void **iter_ptr, void (*upd_fn)(void *), int mode, int diag);
+FA_TEST_HOOK void     fa_test_eol_trace_bump_gen(void);
+FA_TEST_HOOK int      fa_test_eol_trace_validate_off(uint64_t off, uint32_t span);
+FA_TEST_HOOK void     fa_test_eol_trace_get_stats(uint64_t out[20]);
 FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                                                 uint32_t req_size, int phase_flag);
 FA_TEST_HOOK int      fa_test_arena_phase(int aid);

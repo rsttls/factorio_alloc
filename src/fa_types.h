@@ -247,6 +247,11 @@ static int            scout_active     = 0;
 static int            cfg_eol_opt      = 0;
 static uint32_t       cfg_eol_mask     = 0;
 static int            eol_opt_count    = 0;
+static int            cfg_eol_trace    = 0;  // 0=off, 1=guard8, 2=record-only, 3=guard4, 4=unguard8, 5=cool8
+static int            eol_trace_active = 0;
+static int            eol_trace_load_hook_ok = 0;
+static uint64_t       eol_trace_owner_gen = 1ULL;
+static int            eol_trace_in_progress = 0;
 static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
 static int            sp_opt_active    = 0;
 static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTick + SignalMapping::operator+= AVX2
@@ -721,5 +726,8 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
 static inline void *arena_alloc(uint16_t aid, size_t req_size, int zero);
 static inline int pick_base_class(size_t size);
 static inline void dispatch_free(void *p);
+static int eol_trace_init(void);
+static void *eol_trace_pick_fn(int diag);
+static void fa_eol_trace_format_stats(char *buf, size_t cap);
 
 #endif

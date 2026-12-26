@@ -123,6 +123,7 @@ suite_quick() {
     run "sym grouping stripped"      300 libfa_test.so $T FA_SYM=1 -- $B/sym_grouping_stripped 0
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
+    run "eol_trace"                           300 libfa_test.so $T -- $B/eol_trace
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
