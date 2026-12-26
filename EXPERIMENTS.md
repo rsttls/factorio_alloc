@@ -458,14 +458,14 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 - **Stage A2 — Intel mode ablation (`20261226T193316Z-6e2d7f9734b1`, `1×600`, `clux` + `8M-prom`, `FA_STATS=0`, `--timings all`):**
 
-| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean |
-|---|---|---:|---:|---:|
-| `run0` | `ctrl_eol2` (`FA_EOL_TRACE=0`) | `97.74` (`+0.00%`) | `62.97` (`+0.00%`) | **`+0.00%`** |
-| `run1` | `trace2_record_only` (`FA_EOL_TRACE=2`) | `97.71` (`-0.03%`) | `62.71` (`-0.41%`) | **`-0.22%`** |
-| `run2` | `trace1_guard8` (`FA_EOL_TRACE=1`) | `97.42` (`-0.32%`) | `62.71` (`-0.40%`) | **`-0.36%`** |
-| `run3` | `trace3_guard4` (`FA_EOL_TRACE=3`) | `97.42` (`-0.33%`) | `62.80` (`-0.27%`) | **`-0.30%`** |
-| `run4` | `trace4_unguard8` (`FA_EOL_TRACE=4`) | `95.75` (`-2.03%`) | `62.07` (`-1.42%`) | **`-1.73%`** |
-| `run5` | `trace5_cool8` (`FA_EOL_TRACE=5`) | `97.82` (`+0.09%`) | `62.86` (`-0.17%`) | **`-0.04%`** |
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean | `Inserter` ms/t (`clux` / `8M-prom`) |
+|---|---|---:|---:|---:|---|
+| `run0` | `ctrl_eol2` (`FA_EOL_TRACE=0`) | `97.74` (`+0.00%`) | `62.97` (`+0.00%`) | **`+0.00%`** | `1.9490 (+0.00%)` / `2.2769 (+0.00%)` |
+| `run1` | `trace2_record_only` (`FA_EOL_TRACE=2`) | `97.71` (`-0.03%`) | `62.71` (`-0.41%`) | **`-0.22%`** | `1.9632 (+0.73%)` / `2.3093 (+1.42%)` |
+| `run2` | `trace1_guard8` (`FA_EOL_TRACE=1`) | `97.42` (`-0.32%`) | `62.71` (`-0.40%`) | **`-0.36%`** | `1.9913 (+2.17%)` / `2.3362 (+2.60%)` |
+| `run3` | `trace3_guard4` (`FA_EOL_TRACE=3`) | `97.42` (`-0.33%`) | `62.80` (`-0.27%`) | **`-0.30%`** | `1.9891 (+2.06%)` / `2.3372 (+2.65%)` |
+| `run4` | `trace4_unguard8` (`FA_EOL_TRACE=4`) | `95.75` (`-2.03%`) | `62.07` (`-1.42%`) | **`-1.73%`** | `2.1489 (+10.25%)` / `2.4672 (+8.36%)` |
+| `run5` | `trace5_cool8` (`FA_EOL_TRACE=5`) | `97.82` (`+0.09%`) | `62.86` (`-0.17%`) | **`-0.04%`** | `1.9551 (+0.31%)` / `2.2913 (+0.63%)` |
 
 - **Decision:** Negative / null — **do not enable, skip Stage B/C, no standalone branch.** Real-world Inserter lists shift constantly from tick-to-tick activation/deactivation (`83–89%` of visits miss the `±4` index window). Unguarded lead-8 regresses `-1.73%`; guarded lead-8 reverts `62–84%` of passes (`-0.36%`); adaptive cooldown (`mode 5`) recovers back to pure EOL2 (`-0.04%`). Kept opt-in (`FA_EOL_TRACE=0`) on `2.1.28-experiemental`.
 
