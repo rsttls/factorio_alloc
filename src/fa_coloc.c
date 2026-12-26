@@ -49,7 +49,6 @@ static inline int coloc_child_allowed(size_t size, uintptr_t caller) {
     return 0;
 }
 
-FA_NOAVX_ATTR
 __attribute__((noinline))
 static void *fused_alloc_slow(size_t size, int zero, uintptr_t caller) {
     uint8_t sid = tls_coloc.stream_id;
