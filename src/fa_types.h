@@ -239,7 +239,7 @@ static int            cfg_scout_lead_kb = 0;
 static int            cfg_scout_cpu    = -1;
 static int            scout_active     = 0;
 static int            cfg_eol_opt      = 0;
-static int            cfg_eol_mask     = 0;
+static uint32_t       cfg_eol_mask     = 0;
 static int            eol_opt_count    = 0;
 static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
 static int            sp_opt_active    = 0;

@@ -1326,6 +1326,19 @@ typedef struct {
     uintptr_t projectile_upd;
     uintptr_t acoll_upd;
     uintptr_t radar_upd;
+    uintptr_t mining_upd;
+    uintptr_t crobot_upd;
+    uintptr_t roboport_upd;
+    uintptr_t loader_upd;
+    uintptr_t thruster_upd;
+    uintptr_t silo_upd;
+    uintptr_t fturret_upd;
+    uintptr_t pump_upd;
+    uintptr_t agritower_upd;
+    uintptr_t robot_move;
+    uintptr_t lrobot_orders;
+    uintptr_t lrobot_work;
+    uintptr_t robot_charge;
 } FaEolSyms;
 static FaEolSyms fa_eol_syms;
 
@@ -1496,6 +1509,32 @@ static void fa_factorio_discover(void) {
             fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
             fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.mining_upd && strcmp(name, "_ZN11MiningDrill6updateEv") == 0) {
+            fa_eol_syms.mining_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.crobot_upd && strcmp(name, "_ZN17ConstructionRobot6updateEv") == 0) {
+            fa_eol_syms.crobot_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.roboport_upd && strcmp(name, "_ZN8Roboport6updateEv") == 0) {
+            fa_eol_syms.roboport_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.loader_upd && strcmp(name, "_ZN6Loader6updateEv") == 0) {
+            fa_eol_syms.loader_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.thruster_upd && strcmp(name, "_ZN8Thruster6updateEv") == 0) {
+            fa_eol_syms.thruster_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.silo_upd && strcmp(name, "_ZN10RocketSilo6updateEv") == 0) {
+            fa_eol_syms.silo_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.fturret_upd && strcmp(name, "_ZN11FluidTurret6updateEv") == 0) {
+            fa_eol_syms.fturret_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.pump_upd && strcmp(name, "_ZN4Pump6updateEv") == 0) {
+            fa_eol_syms.pump_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.agritower_upd && strcmp(name, "_ZN17AgriculturalTower6updateEv") == 0) {
+            fa_eol_syms.agritower_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.robot_move && strcmp(name, "_ZN26RobotWithLogisticInterface14updateMovementEv") == 0) {
+            fa_eol_syms.robot_move = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.lrobot_orders && strcmp(name, "_ZN13LogisticRobot20updateLogisticOrdersEv") == 0) {
+            fa_eol_syms.lrobot_orders = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.lrobot_work && strcmp(name, "_ZN13LogisticRobot11processWorkEv") == 0) {
+            fa_eol_syms.lrobot_work = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.robot_charge && strcmp(name, "_ZN26RobotWithLogisticInterface27handleChargingAndStationingEv") == 0) {
+            fa_eol_syms.robot_charge = exe_load_bias + (uintptr_t)sym_table[i].start;
         }
     }
 
