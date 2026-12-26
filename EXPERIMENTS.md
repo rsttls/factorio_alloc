@@ -440,6 +440,37 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 18 — `FA_EOL_TRACE`: Predictive Inserter visit-order prefetching
+- **Source idea:** `~/tmp/IDEAS.md` §14 (`FA_EOL_TRACE`).
+- **Design:** Default-off variant of the `FA_EOL_OPT` Inserter bridge (`src/fa_eol_trace.c`) that records the live visit order (`Inserter` body + `energySource` pool offsets) into a fixed pre-allocated 16 MiB double-buffer pool and issues validated read prefetches `lead` visits ahead (`8` or `4`) while keeping the live intrusive-list iterator as the sole authority on simulation.
+  - Hard safety invariants: never dereferences or chases recorded addresses; validates `off <= pool_size - span` and `slice_state[s] == 2` across start/end 1 GiB slices before every prefetch; never wraps at list boundaries; invalidates on `Surface::load` generation bump, `iter_ptr` identity change, skipped epoch, overflow, or reentrancy.
+  - Modes: `0`=off, `1`=guarded lead 8, `2`=record-only + EOL2 hints, `3`=guarded lead 4, `4`=unguarded lead 8, `5`=guarded lead 8 + adaptive cooldown (skip 32 passes after 2 consecutive reverts).
+- **Unit tests:** `PASS eol_trace` (`FA_SYM=1` and `FA_SYM=0`), `check_prologue.sh` `ok` on both `libfactorio_alloc.so` and `libfactorio_alloc_portable.so`.
+- **Stage A1 — Intel diagnostic telemetry (`20261226T193000Z-6a81d2519d06`, `1×300`, all 4 saves, `FA_STATS=2`, stacked on `HT=2 CB=1 EN=1 EOL=2 EN_SPARSE=1 RADAR_OPT=1`):**
+  - Clean activation on all 4 saves: `eol_tr:on=1,ld=1`, `ext=[0,0]`, `full=0`, `pf_skip=0`, `inval_ident=0`, `reentrant=0`, `es_chg=0`.
+
+| Save | Lists | `max_len` | Pool used / 1M | Exact % | `±1` % | `±4` % | `miss>4` % | Reverted passes (mode 1) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | 25 | 27,980 | 184,320 | 1.1% | 2.0% | 5.5% | **89.4%** | `2,510 / 3,005` (`83.5%`) |
+| `dmb_abucnasty_2026_08_28` | 22 | 73,897 | 401,408 | 2.7% | 1.8% | 3.9% | **85.3%** | `1,407 / 2,099` (`67.0%`) |
+| `mrx8024-8M-ammo` | 20 | 49,166 | 270,336 | 2.2% | 3.0% | 5.7% | **83.2%** | `1,474 / 2,375` (`62.1%`) |
+| `mrx8024-8M-prom` | 28 | 49,576 | 303,104 | 1.8% | 2.5% | 5.9% | **87.0%** | `3,020 / 4,122` (`73.3%`) |
+
+- **Stage A2 — Intel mode ablation (`20261226T193316Z-6e2d7f9734b1`, `1×600`, `clux` + `8M-prom`, `FA_STATS=0`, `--timings all`):**
+
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean |
+|---|---|---:|---:|---:|
+| `run0` | `ctrl_eol2` (`FA_EOL_TRACE=0`) | `97.74` (`+0.00%`) | `62.97` (`+0.00%`) | **`+0.00%`** |
+| `run1` | `trace2_record_only` (`FA_EOL_TRACE=2`) | `97.71` (`-0.03%`) | `62.71` (`-0.41%`) | **`-0.22%`** |
+| `run2` | `trace1_guard8` (`FA_EOL_TRACE=1`) | `97.42` (`-0.32%`) | `62.71` (`-0.40%`) | **`-0.36%`** |
+| `run3` | `trace3_guard4` (`FA_EOL_TRACE=3`) | `97.42` (`-0.33%`) | `62.80` (`-0.27%`) | **`-0.30%`** |
+| `run4` | `trace4_unguard8` (`FA_EOL_TRACE=4`) | `95.75` (`-2.03%`) | `62.07` (`-1.42%`) | **`-1.73%`** |
+| `run5` | `trace5_cool8` (`FA_EOL_TRACE=5`) | `97.82` (`+0.09%`) | `62.86` (`-0.17%`) | **`-0.04%`** |
+
+- **Decision:** Negative / null — **do not enable, skip Stage B/C, no standalone branch.** Real-world Inserter lists shift constantly from tick-to-tick activation/deactivation (`83–89%` of visits miss the `±4` index window). Unguarded lead-8 regresses `-1.73%`; guarded lead-8 reverts `62–84%` of passes (`-0.36%`); adaptive cooldown (`mode 5`) recovers back to pure EOL2 (`-0.04%`). Kept opt-in (`FA_EOL_TRACE=0`) on `2.1.28-experiemental`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
