@@ -474,6 +474,29 @@ void fa_test_scout_end_eol(void) {
     fa_scout_end_eol();
 }
 
+int fa_test_decode_eol(const uint8_t *code, size_t len, uint32_t *out_stride, uint32_t *out_cnt_off) {
+    FaEolInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_eol_code(code, len, &info)) return 0;
+    if (out_stride)  *out_stride  = info.entry_stride;
+    if (out_cnt_off) *out_cnt_off = info.count_off;
+    return 1;
+}
+
+int fa_test_decode_inv_resize(const uint8_t *code, size_t len, uint32_t *out_fields5) {
+    FaInvInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!fa_decode_inv_resize(code, len, &info)) return 0;
+    if (out_fields5) {
+        out_fields5[0] = info.data_off;
+        out_fields5[1] = info.size_off;
+        out_fields5[2] = info.cap_off;
+        out_fields5[3] = info.stack_stride;
+        out_fields5[4] = info.cookie_bytes;
+    }
+    return 1;
+}
+
 
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"

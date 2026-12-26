@@ -303,9 +303,6 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
         if (hw_bytes > psz) hw_bytes = psz;
 
         uint8_t *sent = arr + k * stride;
-        if (fa_eol.count_off > 0U && *(const uint32_t *)(sent + fa_eol.count_off) < 32U) {
-            continue;
-        }
         void *node = *(void *const *)sent;
         if (!node || node == sent || !fa_safe_mem(node, 8ULL, pbase, hw_bytes)) continue;
 

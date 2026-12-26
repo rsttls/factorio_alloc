@@ -1,5 +1,9 @@
 #include "common.h"
 #include "fa_test_api.h"
+#include <elf.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 
 typedef struct {
     uintptr_t vptr;
@@ -115,5 +119,67 @@ int main(void) {
         return 1;
     }
     printf("PASS repack_inv mode=%d (moved0=%d moved1=%d)\n", mode, moved0, moved1);
+
+    // Offline verification against local Factorio 2.1.28 binary (read-only, optional)
+    int efd = open("/home/rsttls/tmp/factorio_linux", O_RDONLY);
+    if (efd >= 0) {
+        struct stat st;
+        if (fstat(efd, &st) == 0 && st.st_size > (off_t)sizeof(Elf64_Ehdr)) {
+            uint8_t *img = (uint8_t *)mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, efd, 0);
+            if (img != MAP_FAILED) {
+                const Elf64_Ehdr *eh = (const Elf64_Ehdr *)img;
+                const Elf64_Shdr *sh = (const Elf64_Shdr *)(img + eh->e_shoff);
+                const Elf64_Shdr *sym_sh = NULL;
+                for (uint16_t i = 0; i < eh->e_shnum; i++) {
+                    if (sh[i].sh_type == SHT_SYMTAB) { sym_sh = &sh[i]; break; }
+                }
+                if (sym_sh) {
+                    const Elf64_Sym *syms = (const Elf64_Sym *)(img + sym_sh->sh_offset);
+                    const char *strtab = (const char *)(img + sh[sym_sh->sh_link].sh_offset);
+                    size_t nsyms = sym_sh->sh_size / sizeof(Elf64_Sym);
+                    int ok_inv = 0, ok_eol = 0, ok_sld = 0, ok_sup = 0;
+                    for (size_t i = 0; i < nsyms; i++) {
+                        if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC || syms[i].st_size < 14) continue;
+                        const char *nm = strtab + syms[i].st_name;
+                        const Elf64_Shdr *sec = &sh[syms[i].st_shndx];
+                        if (syms[i].st_shndx >= eh->e_shnum || sec->sh_type != SHT_PROGBITS) continue;
+                        const uint8_t *code = img + sec->sh_offset + (syms[i].st_value - sec->sh_addr);
+                        size_t sz = (size_t)syms[i].st_size;
+                        if (strcmp(nm, "_ZN9Inventory10resizeDataEt") == 0) {
+                            uint32_t f[5] = {0};
+                            if (fa_test_decode_inv_resize(code, sz, f) &&
+                                f[0] == 0x08 && f[1] == 0x10 && f[2] == 0x12 && f[3] == 24 && f[4] == 8) {
+                                ok_inv = 1;
+                            }
+                        } else if (strncmp(nm, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) == 0 &&
+                                   strstr(nm, "EE6updateERSt5array") != NULL &&
+                                   !strstr(nm, ".cold")) {
+                            uint32_t str = 0, cnt = 0;
+                            if (fa_test_decode_eol(code, sz, &str, &cnt) &&
+                                str == 0x58 && cnt == 0x50 &&
+                                fa_test_prologue_len(code, sz) >= 14) {
+                                ok_eol = 1;
+                            }
+                        } else if (strcmp(nm, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
+                            if (fa_test_prologue_len(code, sz) >= 14) ok_sld = 1;
+                        } else if (strcmp(nm, "_ZN7Surface6updateEv") == 0) {
+                            if (fa_test_prologue_len(code, sz) >= 14) ok_sup = 1;
+                        }
+                    }
+                    if (!ok_inv || !ok_eol || !ok_sld || !ok_sup) {
+                        fprintf(stderr, "FAIL real 2.1.28 decode: inv=%d eol=%d surf_ld=%d surf_up=%d\n",
+                                ok_inv, ok_eol, ok_sld, ok_sup);
+                        munmap(img, (size_t)st.st_size);
+                        close(efd);
+                        return 1;
+                    }
+                    printf("PASS real 2.1.28 offline decode (inv=%d eol=%d surf_ld=%d surf_up=%d)\n",
+                           ok_inv, ok_eol, ok_sld, ok_sup);
+                }
+                munmap(img, (size_t)st.st_size);
+            }
+        }
+        close(efd);
+    }
     return 0;
 }

@@ -94,6 +94,8 @@ FA_TEST_HOOK int      fa_test_parse_eol_symbol(const char *mangled, uint32_t *ou
                                                uint64_t *out_hot_lo, uint64_t *out_hot_hi);
 FA_TEST_HOOK void     fa_test_scout_begin_eol(void *arr, void *iter);
 FA_TEST_HOOK void     fa_test_scout_end_eol(void);
+FA_TEST_HOOK int      fa_test_decode_eol(const uint8_t *code, size_t len, uint32_t *out_stride, uint32_t *out_cnt_off);
+FA_TEST_HOOK int      fa_test_decode_inv_resize(const uint8_t *code, size_t len, uint32_t *out_fields5);
 #ifdef __cplusplus
 }
 #endif
