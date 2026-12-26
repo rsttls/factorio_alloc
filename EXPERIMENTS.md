@@ -502,6 +502,45 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 20 — `FA_EN_WINDOW`: Mode B parallel LPT electric demand window bridge
+- **Source idea:** `~/tmp/IDEAS.md` §16 (`FA_EN_WINDOW`).
+- **Design:** Dynamically decodes `ElectricNetworkManager::update` (`mgr_busy_off=0x90`, intrusive list offsets `0x28`/`0x10`, node delta `-24`, subnetwork group vector `0x38/0x40`, membership dedup offsets, priority jump table `0xee4d70` with `prio_gd_mask=0x3` and `prio_nocall_mask=0xec`) with zero hardcoded VAs or offsets.
+  - Only the single worker thread winning Factorio's `xchg [mgr+0x90], 1` claim runs the window logic.
+  - **Mode B** groups eligible `prio 0/1` `ElectricSourceGroup::getDemand` scans across subnetworks and `prio_nocall` entries within a single network (stopping at any call/unknown priority, duplicate group pointer, overlapping `[beg, end)` interval, or network end).
+  - Schedules qualifying windows (`k >= 2`, `total_srcs >= FA_EN_WINDOW_MIN`, default `4096`) with **LPT** across the owner + persistent futex-parked helper thread(s) using a Dekker `SEQ_CST` wakeup/park protocol (`phase_active=0` parks helpers immediately at manager exit).
+  - Pure stateless AVX2 scan kernel preserves exact IEEE-754 accumulation order, MXCSR, and sparse change-log format; owner commits `demandTotal` and sparse logs in native order after joining all helpers.
+  - Modes: `0`=off, `1`=2-way LPT (1 helper), `2`=read-only diagnostic probe, `3`=2-way LPT + bitwise shadow verifier, `4`=3-way LPT (2 helpers), `5`=4-way LPT (3 helpers).
+- **Stage A1b — Race-free Intel 4-save probe (`20261226T203657Z-b97e76dccc3b`, `1×300`, `FA_EN_WINDOW=2`, `FA_STATS=2`):**
+  - Clean across all 4 saves (`547,500` live `getDemand` calls): `ticks=300`, `seq_mismatch=0`, `seq_len_mismatch=0`, `abort=0`, `dupa=0`, `ova=0`, `dupb=0`, `ovb=0`, `prio_cnt[4]=0`, `prio_cnt[8]=0`.
+  - `getDemand` is **54.4%–68.3%** of `ElectricNetworkManager::update`; Mode B puts **97.0%–98.3%** of sources into `5–11` windows/tick (`S >= 1024`) with **49.8%–50.0% 2-way LPT** balance (`wimb=50.0%–51.7%`).
+- **Stage A2a — Intel 4-save bitwise shadow verify (`20261226T204218Z-62a73621db19`, `1×300`, `FA_EN_WINDOW=3`, `FA_STATS=2`):**
+  - **`181,200` groups / `183.5M` sources verified bitwise with `0` mismatches, `0` desyncs, `0` misses** (`clux` `30,000/0`, `abucnasty` `52,800/0`, `ammo` `49,200/0`, `8M-prom` `49,200/0`).
+- **Stage A2b — Intel mode ablation (`20261226T204417Z-a15056e0aaad`, `1×600`, `abucnasty` + `ammo`, `FA_STATS=0`, `--timings all`):**
+  - `enw1_2way_2k` `+0.49%` (`+0.86% / +0.12%`), **`enw1_2way_4k` `+0.69%`** (`+1.00% / +0.37%`), `enw4_3way_2k` `-0.74%`, `enw5_4way_2k` `-1.52%`.
+- **Stage B — Two-host `CB_OPT=1` screen (`20261226T205117Z-c20ba50cb885`, `2×1500`, `abucnasty` + `ammo`, `FA_STATS=0`, `32/32 complete`):**
+
+| Run | Config | AMD `abucnasty` / `ammo` | AMD Geomean | Intel `abucnasty` / `ammo` | Intel Geomean |
+|---|---|---:|---:|---:|---:|
+| `run0` | `HT=2 CB=1 EN=1` | `93.51 / 104.68` | `+0.00%` | `137.39 / 160.17` | `+0.00%` |
+| `run1` | `HT=2 CB=1 EN=1 EN_WINDOW=1` | `93.67 / 105.35` | `+0.41%` | `137.41 / 160.09` | `-0.02%` |
+| `run2` | `stack_cb1` (`EOL=2 ENSP=1 RADAR=1`) | `97.83 / 113.32` | `+6.42%` | `144.96 / 171.15` | `+6.18%` |
+| `run3` | **`stack_cb1 + EN_WINDOW=1`** | **`98.09 / 114.74`** | **`+7.23%`** | **`146.06 / 172.12`** | **`+6.88%`** |
+
+  - Incremental over `stack_cb1`: **AMD `+0.76%`** (`+0.27% / +1.25%`), **Intel `+0.66%`** (`+0.76% / +0.57%`).
+- **Stage C — AMD `CB_OPT=2` confirmation (`20261226T210417Z-fc08bf26553b`, `2×1500`, `abucnasty` + `ammo`, `FA_STATS=0`, `16/16 complete`):**
+
+| Run | Config | AMD `abucnasty` / `ammo` | AMD Geomean |
+|---|---|---:|---:|
+| `run0` | `HT=2 CB=2 EN=1` | `93.28 / 105.00` | `+0.00%` |
+| `run1` | `HT=2 CB=2 EN=1 EN_WINDOW=1` | `93.88 / 104.78` | `+0.21%` |
+| `run2` | `stack_cb2` (`EOL=2 ENSP=1 RADAR=1`) | `97.57 / 114.73` | `+6.90%` |
+| `run3` | **`stack_cb2 + EN_WINDOW=1`** | **`98.54 / 116.23`** | **`+8.13%`** |
+
+  - Incremental over `stack_cb2`: **AMD `+1.15%`** (`+0.99% / +1.31%`).
+- **Decision:** Clear universal win on both AMD and Intel exceeding the `+0.6%` standalone branch bar stacked on the full stack. Cut standalone `EN_WINDOW` branch off `RC`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
