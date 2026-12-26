@@ -471,6 +471,37 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 19 — `FA_CB_INS`: Evaluate simple `InserterControlBehavior` controls once in `fa_cb.c`
+- **Commits:** `cb7e381` (initial §15 v1/diag/ext), `3543e6b` (fix Factorio 2.1 wire-flag default + dual-wire/`nocirc`/`stk` extension).
+- **Files:** `src/fa_cb.c`, `src/fa_factorio.c`, `src/fa_sym.c`, `src/fa_types.h`, `src/fa_alloc.c`, `tests/cases/cb_ins.c`, `tests/lib/fa_test_cb.c`.
+- **Goal:** Inside `ControlBehaviorManager::update` (`src/fa_cb.c` dispatch + drain loop), evaluate simple `InserterControlBehavior` controls once instead of running the repeated checks in `InserterControlBehavior::update` + `GenericOnOffControlBehavior::computeOnOffState`. All addresses, vtable identity (`_ZTV23InserterControlBehavior` secondary slot `-512`), thunk adjustment, comparator jump table, and struct offsets are dynamically discovered and machine-code verified.
+- **Modes (`FA_CB_INS`):** `0`=off, `1`=strict §15 v1 (red-only active net, `cmp==0`, `vlen<=9`, no stack/filter/hand/logistics), `2`=diagnostic telemetry + 568-byte shadow exactness verifier, `3`=extended (dual-wire wrapping sum, all 6 comparators, arbitrary vector length with binary search for `n>=10`, `nocirc`, quiet `filt`/`stk`, active unchanged `stk`), `4`=extended + per-batch heterogeneity bypass (after 2 consecutive rejections in a batch).
+- **Unit tests:** `detours_cb: ok`, `cb_ins: ok` under `libfa_test.so` (`FA_SYM=1` and `FA_SYM=0`); `make`, `make portable`, and `check_prologue.sh` passed cleanly with `-Wall -Wextra -Werror`.
+- **Stage A1a — Initial Intel diag (`20261226T201026Z-ffa38d1dacce`, `1×300`, all 4 saves, `FA_STATS=2`):**
+  - Clean discovery (`cb_ins:req=2,v=1,on=1`) and `shadow_mismatch=0` across `10,666` checked items, but **0.0% eligible** because Factorio 2.1 sets both `readFromRed` (`+0x29`) and `readFromGreen` (`+0x2a`) to `1` even with only one wire connected (`wboth` rejected `92.6%` `clux`, `76.1%` `abucnasty`, `39.1%` `ammo`, `41.2%` `8M-prom`). Also revealed `stk` (`+0x228==1`: `46.6%` `ammo`, `44.8%` `8M-prom`, `10.4%` `abucnasty`) and `nocirc` (`+0x1b8==0`: `6.3–11.8%`).
+- **Stage A1b — Updated Intel diag + 568-byte shadow verifier (`20261226T201540Z-4903bdd20bbf`, `1×300`, all 4 saves, `FA_STATS=2`, stacked on `HT=2 CB=1 EN=1 EOL=2 EN_SPARSE=1 RADAR_OPT=1`):**
+
+| Save | `ins` / CB items | `v1_elig` | `ext_elig` | `sum_ins` / `maxw_ext` CB cyc | `100%`-elig batches | `shadow` / `mm` |
+|---|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `76.0%` | `64.4%` | **`96.6%`** | `65.5% / 63.1%` | `121,387 / 185,100` (`65.6%`) | `8,698,100 / 0` |
+| `dmb_abucnasty_2026_08_28` | `79.0%` | `40.0%` | **`96.5%`** | `66.6% / 64.6%` | `231,587 / 404,100` (`57.3%`) | `20,139,070 / 0` |
+| `mrx8024-8M-ammo` | `79.3%` | `11.8%` | **`98.9%`** | `74.6% / 73.6%` | `259,010 / 325,200` (`79.6%`) | `16,323,955 / 0` |
+| `mrx8024-8M-prom` | `77.5%` | `12.1%` | **`98.3%`** | `68.2% / 67.3%` | `228,384 / 345,900` (`66.0%`) | `16,871,534 / 0` |
+
+  - **Total verified:** `62,032,659` live `InserterControlBehavior::update` calls with **`0` byte or `mt_out` mismatches**.
+- **Stage A2 — Intel mode ablation (`20261226T201744Z-3f7814608768`, `1×600`, `abucnasty` + `ammo`, `FA_STATS=0`, `--timings all`):**
+
+| Run | Mode | `abucnasty` UPS (Delta) | `ammo` UPS (Delta) | Intel Geomean | `controlBehaviorUpdate` ms/t (`abucnasty` / `ammo`) |
+|---|---|---:|---:|---:|---|
+| `run0` | `ctrl_ins0` (`FA_CB_INS=0`) | `141.20` (`+0.00%`) | `163.94` (`+0.00%`) | **`+0.00%`** | `1.4041 (+0.00%)` / `1.0004 (+0.00%)` |
+| `run1` | `cb_ins1_v1` (`FA_CB_INS=1`) | `141.34` (`+0.10%`) | `163.55` (`-0.24%`) | **`-0.07%`** | `1.4004 (-0.27%)` / `1.0069 (+0.65%)` |
+| `run2` | `cb_ins3_ext` (`FA_CB_INS=3`) | `141.17` (`-0.02%`) | `163.91` (`-0.02%`) | **`-0.02%`** | `1.4033 (-0.06%)` / `1.0008 (+0.04%)` |
+| `run3` | `cb_ins4_ext_bypass` (`FA_CB_INS=4`) | `141.25` (`+0.04%`) | `164.01` (`+0.05%`) | **`+0.04%`** | `1.4034 (-0.05%)` / `0.9980 (-0.24%)` |
+
+- **Decision:** Flat / null — **skip Stage B/C, no standalone branch.** Even with `96.5–98.9%` live eligibility and `62M` exact shadow matches, `controlBehaviorUpdate` on Intel 12700KF with `FA_CB_OPT=1` is already dominated by memory latency hidden by the AMAC prefetch pipeline; eliminating repeated branch/guard instructions yields no measurable wall-time gain (`-0.07%` to `+0.04%` geomean UPS, `±0.003 ms/tick`). Kept opt-in behind `FA_CB_INS=0` on `2.1.28-experiemental`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
