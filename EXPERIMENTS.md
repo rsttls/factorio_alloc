@@ -187,3 +187,24 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 - **Takeaways:**
   - **`FA_EOL_OPT=2` is a massive universal win** on top of `CB_OPT=1 HUGE_TEXT=2 EN_OPT=1`: **`+2.68%` AMD / `+2.18%` Intel** (beating classic 6-list `FA_EOL_OPT=1` by `+0.39%` AMD / `+0.18%` Intel).
   - **`FA_SCOUT=5`** remains strongly AMD-only (`+3.65%` stacked with `FA_EOL_OPT=2`, up to **`+4.54%`** on `clux`) while regressing Intel (`-2.95%` alone, `-1.34%` stacked with `FA_EOL_OPT=2`).
+
+
+## Exp 11 — PDB-Guided Bit-Identical AVX2 Optimizations (`FA_SP_OPT`, `FA_CN_OPT`, `FA_EN_OPT=4`, `FA_LN_OPT`)
+
+- **Smoke (`clux-5M-prom-106`, `1×300`, `FA_STATS=2`):** `20261226T044831Z-871cbe0755f1` (`12/12` complete, checksum `4111175224` across all runs).
+- **2-save screen (`clux-5M-prom-106` + `mrx8024-8M-ammo`, `2×1500`, `FA_STATS=0`, vs `ctrl` = `HT=2 CB=1 EN=1 EOL=2`):** `20261226T045110Z-4492116560e2` (`48/48` complete, `0` warnings, unique checksums: `clux = 4212373921`, `ammo = 1524464054`).
+
+| Run | Flags (vs `ctrl`) | AMD `clux` | AMD `ammo` | AMD geo | Intel `clux` | Intel `ammo` | Intel geo |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `run0` (`ctrl`) | `HT=2 CB=1 EN=1 EOL=2` | 63.93 | 105.94 | +0.00% | 98.53 | 161.51 | +0.00% |
+| `run1` (`sp1`) | `+ FA_SP_OPT=1` | -0.55% | +0.57% | +0.01% | -1.20% | -1.72% | **-1.46%** |
+| `run2` (`cn1`) | `+ FA_CN_OPT=1` | -0.79% | +0.84% | +0.02% | -0.21% | -0.04% | -0.13% |
+| `run3` (`en4`) | `FA_EN_OPT=4` (+ `useProduction`) | -0.22% | +0.56% | **+0.17%** | -0.05% | -0.05% | -0.05% |
+| `run4` (`ln1`) | `+ FA_LN_OPT=1` | -0.34% | +0.43% | +0.04% | -0.02% | +0.18% | **+0.08%** |
+| `run5` (`all`) | `EN=4 SP=1 CN=1 LN=1` | -0.54% | +0.39% | -0.07% | -1.20% | -1.90% | **-1.55%** |
+
+- **Takeaways:**
+  - All four PDB-guided AVX2 opts are **100% deterministic** (identical checksums on both hosts) and built cleanly with `-Wall -Wextra -Werror`.
+  - **`FA_SP_OPT=1` hurts Intel (`-1.46%`)** — likely AVX2-SSE transition or trampoline/register-spill overhead on Intel's P-cores when called inside the `SpacePlatform::update` loop (`0x28f8082`). **Drop**.
+  - **`FA_CN_OPT=1` (`+0.02%` AMD / `-0.13%` Intel)**, **`FA_EN_OPT=4` (`+0.17%` AMD / `-0.05%` Intel)**, and **`FA_LN_OPT=1` (`+0.04%` AMD / `+0.08%` Intel)** are within noise / negligible on these two saves.
+  - Confirms the earlier architectural hypothesis: **`FA_EN_OPT=1` (`useDemand` conditional-store skipping)** and **`FA_EOL_OPT=2` (synchronous main-thread 8-list AMAC prefetch)** remain the only large universal wins on 2.1.28.
