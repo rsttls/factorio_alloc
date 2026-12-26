@@ -2389,11 +2389,20 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
     if (!out || !out->craft_addr || out->craft_len < 0x900U ||
         !out->speed_addr || out->speed_len < 0x30U ||
         !out->anim_addr || out->anim_len < 0x10U) {
+        if (out) out->fail_step = 1U;
         return 0;
     }
     const uint8_t *code = (const uint8_t *)out->craft_addr;
     size_t clen = out->craft_len;
     uintptr_t base = out->craft_addr;
+
+    // 0. Decode recipe_id_off from `movzx eax, word ptr [rdi+disp32]` (0f b7 87 disp32) near entry
+    for (size_t i = 0; i + 7U <= 32U && i + 7U <= clen; i++) {
+        if (code[i] == 0x0f && code[i + 1] == 0xb7 && code[i + 2] == 0x87) {
+            memcpy(&out->recipe_id_off, code + i + 3U, 4);
+            break;
+        }
+    }
 
     // 1. Find 5-entry EnergySourceType switch dispatch:
     //    mov rax, [rbx+es_off]
@@ -2438,11 +2447,11 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
             break;
         }
     }
-    if (!jt_addr) return 0;
+    if (!jt_addr) { out->fail_step = 2U; return 0; }
 
     int32_t jt1 = fa_craft_read_i32(jt_addr + 4U);
     uintptr_t elec = jt_addr + (uintptr_t)(intptr_t)jt1;
-    if (elec < base || elec >= base + clen) return 0;
+    if (elec < base || elec >= base + clen) { out->fail_step = 2U; return 0; }
     out->jt_addr        = jt_addr;
     out->electric_entry = elec;
     out->es_off         = es_off;
@@ -2506,7 +2515,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         }
         pos += ins.len;
     }
-    if (!got_ratio || out->ratio_addr < base || out->ratio_addr >= base + clen) return 0;
+    if (!got_ratio || out->ratio_addr < base || out->ratio_addr >= base + clen) { out->fail_step = 3U; return 0; }
 
     // Optional zero-emission check right after `je ratio_addr`:
     //   cmp byte ptr [rax+es_owner_off], 2; jne @non_equip
@@ -2548,7 +2557,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         if (!x86_decode_insn(code + rpos, clen - rpos, &ins) || ins.len == 0) break;
         rpos += ins.len;
     }
-    if (!speed_call_addr) return 0;
+    if (!speed_call_addr) { out->fail_step = 4U; return 0; }
     out->speed_call_addr = speed_call_addr;
 
     size_t spos = (size_t)(speed_call_addr - base);
@@ -2572,7 +2581,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         }
         spos += ins.len;
     }
-    if (!got_vanim || out->rejoin_after_anim >= base + clen) return 0;
+    if (!got_vanim || out->rejoin_after_anim >= base + clen) { out->fail_step = 5U; return 0; }
 
     // 4. Decode rejoin_after_anim: movsd xmm2, [rbp+speed_slot]; movsd xmm0, [rbx+prog_off];
     //    mov r15b, 1; ... jne prod_addr; jp prod_addr
@@ -2594,7 +2603,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         }
         apos += ins.len;
     }
-    if (!prod_addr || prod_addr < base || prod_addr >= base + clen) return 0;
+    if (!prod_addr || prod_addr < base || prod_addr >= base + clen) { out->fail_step = 6U; return 0; }
     out->prod_addr = prod_addr;
 
     // 5. Decode prod_addr -> eff_prod_off, cached_prod_off, recipe_prod_cap_off, prod_slot, k_60_0_addr, rejoin_after_prod
@@ -2628,7 +2637,7 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         }
         ppos += ins.len;
     }
-    if (!got_k60 || out->rejoin_after_prod >= base + clen) return 0;
+    if (!got_k60 || out->rejoin_after_prod >= base + clen) { out->fail_step = 7U; return 0; }
 
     // Extract recipe_energy_off from `movsd xmm1, [r14+disp32]` shortly after rejoin_after_prod
     size_t repos = (size_t)(out->rejoin_after_prod - base);
@@ -2665,7 +2674,14 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
         }
         sp += ins.len;
     }
-    if (!got_espd || out->eff_spd_off != out->eff_cons_off + 4U) return 0;
+    if (!got_espd || out->eff_spd_off != out->eff_cons_off + 4U) { out->fail_step = 8U; return 0; }
+
+    // Bounds-check 8-bit displacement fields used by the machine-code emitter.
+    if (out->proto_off > 0x7fU || out->es_energy_off > 0x7fU ||
+        (out->has_zero_emiss && (out->es_owner_off > 0x7fU || out->es_emiss_off > 0x7fU))) {
+        out->fail_step = 8U;
+        return 0;
+    }
 
     // 7. Verify candidate vtables match speed_addr and anim_addr.
     if (out->vptr_asm) {
@@ -2686,8 +2702,9 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
             out->vptr_silo = 0;
         }
     }
-    if (!out->vptr_asm || !out->vptr_fur) return 0;
+    if (!out->vptr_asm || !out->vptr_fur) { out->fail_step = 8U; return 0; }
 
+    out->fail_step = 0U;
     out->valid = 1U;
     return 1;
 }
@@ -2748,9 +2765,6 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_craft_cur = NULL;
     const SymEntry *s_craft_spd = NULL;
     const SymEntry *s_craft_anim = NULL;
-    const SymEntry *s_vtbl_asm = NULL;
-    const SymEntry *s_vtbl_fur = NULL;
-    const SymEntry *s_vtbl_silo = NULL;
     const SymEntry *s_znwm = NULL;
     const SymEntry *s_ins_loader = NULL;
     const SymEntry *s_ins_create = NULL;
@@ -2813,12 +2827,6 @@ static void fa_factorio_discover(void) {
             s_craft_spd = &sym_table[i];
         } else if (!s_craft_anim && strcmp(name, "_ZN15CraftingMachine20updateAnimationStateEd") == 0) {
             s_craft_anim = &sym_table[i];
-        } else if (!s_vtbl_asm && strcmp(name, "_ZTV17AssemblingMachine") == 0) {
-            s_vtbl_asm = &sym_table[i];
-        } else if (!s_vtbl_fur && strcmp(name, "_ZTV7Furnace") == 0) {
-            s_vtbl_fur = &sym_table[i];
-        } else if (!s_vtbl_silo && strcmp(name, "_ZTV10RocketSilo") == 0) {
-            s_vtbl_silo = &sym_table[i];
         } else if (!s_znwm && strcmp(name, "_Znwm") == 0) {
             s_znwm = &sym_table[i];
         } else if (!s_ins_loader && strcmp(name, coloc_loader_syms[COLOC_INSERTER]) == 0) {
@@ -3023,18 +3031,16 @@ static void fa_factorio_discover(void) {
         size_t flen = (size_t)(s_radar_bp->end - s_radar_bp->start);
         (void)fa_decode_chart_being_processed((const uint8_t *)addr, flen, addr, &fa_radar);
     }
-    if (s_craft_cur && s_craft_spd && s_craft_anim && s_vtbl_asm && s_vtbl_fur) {
+    if (s_craft_cur && s_craft_spd && s_craft_anim && fa_craft_ztv_asm && fa_craft_ztv_fur) {
         fa_craft.craft_addr = exe_load_bias + (uintptr_t)s_craft_cur->start;
         fa_craft.craft_len  = (size_t)(s_craft_cur->end - s_craft_cur->start);
         fa_craft.speed_addr = exe_load_bias + (uintptr_t)s_craft_spd->start;
         fa_craft.speed_len  = (size_t)(s_craft_spd->end - s_craft_spd->start);
         fa_craft.anim_addr  = exe_load_bias + (uintptr_t)s_craft_anim->start;
         fa_craft.anim_len   = (size_t)(s_craft_anim->end - s_craft_anim->start);
-        fa_craft.vptr_asm   = exe_load_bias + (uintptr_t)s_vtbl_asm->start + 16U;
-        fa_craft.vptr_fur   = exe_load_bias + (uintptr_t)s_vtbl_fur->start + 16U;
-        if (s_vtbl_silo) {
-            fa_craft.vptr_silo = exe_load_bias + (uintptr_t)s_vtbl_silo->start + 16U;
-        }
+        fa_craft.vptr_asm   = fa_craft_ztv_asm;
+        fa_craft.vptr_fur   = fa_craft_ztv_fur;
+        fa_craft.vptr_silo  = fa_craft_ztv_silo;
         (void)fa_craft_decode_binary(&fa_craft);
     }
     if (s_znwm && s_ins_loader) {
@@ -3206,8 +3212,9 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,
-                      "craft:v=%d(on=%d,mode=%d,em0=%d,silo=%d)",
+                      "craft:v=%d(on=%d,mode=%d,err=%u,em0=%d,silo=%d)",
                       fa_craft.valid, craft_opt_active, cfg_craft_opt,
+                      (unsigned)fa_craft.fail_step,
                       fa_craft.has_zero_emiss, fa_craft.vptr_silo != 0);
     }
     if ((size_t)n < cap - 1U) {

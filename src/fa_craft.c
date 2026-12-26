@@ -379,7 +379,7 @@ static void fa_craft_diag_probe(void *cm_ptr, void *recipe_ptr, void *es_ptr) {
         uint64_t packed = 0;
         memcpy(&packed, cm + ci->eff_cons_off, 8);
         uint16_t rec_id = 0;
-        memcpy(&rec_id, cm + 0x28c, 2);
+        if (ci->recipe_id_off) memcpy(&rec_id, cm + ci->recipe_id_off, 2);
 
         FaCraftCache *c0 = &craft_diag_ring[(craft_diag_ring_pos + 3U) & 3U];
         int pair_hit = (c0->proto == (uint64_t)(uintptr_t)proto &&

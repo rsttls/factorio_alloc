@@ -48,6 +48,7 @@ typedef struct {
     uint32_t  cached_prod_off;
     uint32_t  recipe_prod_cap_off;
     uint32_t  recipe_energy_off;
+    uint32_t  recipe_id_off;
     uint32_t  chunk_off;
     uint32_t  chunk_surf_off;
     uint32_t  surf_poll_off;
@@ -58,6 +59,7 @@ typedef struct {
     int32_t   prod_slot;
     uint8_t   valid;
     uint8_t   has_zero_emiss;
+    uint8_t   fail_step;
 } FaCraftInfo;
 
 typedef struct {
@@ -290,7 +292,7 @@ int main(void) {
     ci.proto_energy_off = 0x710; ci.proto_eq_flag_off = 0x70b; ci.proto_eq_arr_off = 0x1450;
     ci.proto_speed_off = 0x718; ci.proto_sq_arr_off = 0x1410;
     ci.eff_cons_off = 0x218; ci.eff_spd_off = 0x21c; ci.eff_prod_off = 0x220;
-    ci.cached_prod_off = 0x294; ci.recipe_prod_cap_off = 0x288; ci.recipe_energy_off = 0x278;
+    ci.cached_prod_off = 0x294; ci.recipe_prod_cap_off = 0x288; ci.recipe_energy_off = 0x278; ci.recipe_id_off = 0x28c;
     ci.chunk_off = 0xc8; ci.chunk_surf_off = 0x1440; ci.surf_poll_off = 0x884;
     ci.prog_off = 0x248; ci.vtbl_speed_off = 0x1310; ci.vtbl_anim_off = 0x13c0;
     ci.speed_slot = -0x40; ci.prod_slot = -0x80;

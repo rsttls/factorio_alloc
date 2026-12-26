@@ -658,6 +658,7 @@ typedef struct {
     uint32_t  cached_prod_off;
     uint32_t  recipe_prod_cap_off;
     uint32_t  recipe_energy_off;
+    uint32_t  recipe_id_off;
     uint32_t  chunk_off;
     uint32_t  chunk_surf_off;
     uint32_t  surf_poll_off;
@@ -668,9 +669,13 @@ typedef struct {
     int32_t   prod_slot;
     uint8_t   valid;
     uint8_t   has_zero_emiss;
+    uint8_t   fail_step;
 } FaCraftInfo;
 
 static FaCraftInfo fa_craft;
+static uintptr_t fa_craft_ztv_asm = 0;
+static uintptr_t fa_craft_ztv_fur = 0;
+static uintptr_t fa_craft_ztv_silo = 0;
 
 typedef struct {
     uintptr_t loader_ret_pc;
