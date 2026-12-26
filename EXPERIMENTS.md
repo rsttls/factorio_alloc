@@ -233,3 +233,31 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
   - Adding the 11 extra entity loops gives a small positive signal on `clux` (`+0.34%` to `+0.54%` AMD, `+0.13%` to `+0.22%` Intel), offset by a regression on `ammo` (`-0.42%` to `-0.90%` AMD, `-0.35%` to `-0.61%` Intel), leaving geomean flat-to-slightly-negative.
   - `MiningDrill + Thruster` (`0x011ff`) was the only positive geomean on both hosts (`+0.10%` AMD / `+0.03%` Intel), within noise.
   - `PREFETCHW` (`FA_EOL_OPT=6`) offered no measurable gain over regular read prefetch (`FA_EOL_OPT=5`).
+
+---
+
+## Exp 13 — `FA_AC_OPT` (`SpacePlatform::prospectChunksToCollector` AVX2 4-Wide Detour)
+
+- **Idea:** Auto-discover and replace `SpacePlatform::prospectChunksToCollector(AsteroidCollector&)` with either a scalar C reference (`FA_AC_OPT=2`) or a 4-wide AVX2 no-FMA implementation (`FA_AC_OPT=1`), reading `QualityPrototype::indexToPrototype` from the RIP-relative `mov` instruction.
+- **Diagnostic probe (`clux-5M-prom-106`, `1×500`, Intel, `FA_STATS=2`):** `20261226T074852Z-8e8a3c9400aa`
+  - Auto-discovery: `ac:on=1(v=1,flg=0x6e,cb=0x160,ch=0xb0/0xb8,pos=0x20,spd=0x30,pspd=0x2e0,ctr=0x1b8)`.
+  - Exact determinism match: both `mode=2` (scalar) and `mode=1` (AVX2) executed `calls=5 chunks=1583 hits=335` (`rej1_blk=15, rej2_blk=151` in AVX2).
+  - Cycles: `mode=2` = `136,604` (`86.3 cyc/chunk`, `95.53 UPS`), `mode=1` = `391,704` (`247.4 cyc/chunk`, `94.69 UPS`, `-0.87%`).
+- **Takeaway:** `< 0.001%` of tick time on `clux`; 4-save sweep skipped and the standalone `AC_OPT` branch removed.
+
+---
+
+## Exp 14 — `FA_COLOC_OPT` (Constructor-Scoped Vertical `[Parent | Child]` Entity Co-Location)
+
+- **Idea:** Wrap 5 auto-discovered `InstanceLoader` `__invoke` entry points (`AssemblingMachine`, `Furnace`, `Lab`, `Inserter`, `AsteroidCollector`) and place strict 1:1 owned children (`Inventory::resizeData`, `ElectricEnergySourcePrototype::createInternal`, `EnergySourcePrototype::loadInstance`) immediately behind their parent inside 256 KiB fused blocks (`KIND_FUSED_HEAD=5` / `KIND_FUSED_TAIL=6`), keeping `sizeof(PageMeta) == 32` and `sizeof(Arena) == 64`. Excludes `ControlBehavior`.
+- **Diagnostic probe (`dmb_abucnasty`, `1×500`, Intel, `FA_STATS=2`):** `20261226T075326Z-2fe7a774aee6`
+  - `coloc:on=1(mode=1,mask=0x1f,l=11111,c=111)`, 0 skipped, **0 leaked blocks** on exit (`asm=20433/71571`, `furn=2850/11340`, `lab=3964/12668`, `ins=99969/97092`, `acoll=406/3194`).
+- **4-save screen (`2×1500`, `FA_STATS=0`, both hosts, vs `CB_OPT=2 + HUGE_TEXT=2`):** `20261226T075554Z-28e3fb1a7dfd` (`32/32` per host)
+
+| Run | Flags | AMD geo | AMD (`clux` / `abucnasty` / `ammo` / `8M-prom`) | Intel geo | Intel (`clux` / `abucnasty` / `ammo` / `8M-prom`) |
+|---|---|---:|---|---:|---|
+| `run1` | `FA_COLOC_OPT=1` (all 5) | +0.36% | -0.24% / +0.15% / +0.68% / +0.83% | -0.35% | -0.03% / -0.29% / -0.66% / -0.41% |
+| `run2` | `FA_COLOC_OPT=2` (excl. Inserter) | +0.43% | +0.06% / +0.25% / +0.60% / +0.80% | -0.15% | +0.05% / -0.03% / -0.56% / -0.05% |
+| `run3` | `FA_COLOC_OPT=3` (`Asm+Furn+Lab`) | **+0.73%** | +0.46% / +0.44% / +0.72% / **+1.29%** | **+0.07%** | +0.40% / +0.07% / -0.25% / +0.07% |
+
+- **Takeaway:** `FA_COLOC_OPT=3` is a universal win (decay-free, 0 leaked blocks); kept on its own `COLOC_OPT` branch off `RC`.
