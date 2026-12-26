@@ -238,6 +238,9 @@ static int            cfg_scout        = 0;  // 0=off, 1=surgical T2, 2=children
 static int            cfg_scout_lead_kb = 0;
 static int            cfg_scout_cpu    = -1;
 static int            scout_active     = 0;
+static int            cfg_eol_opt      = 0;
+static int            cfg_eol_mask     = 0;
+static int            eol_opt_count    = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;

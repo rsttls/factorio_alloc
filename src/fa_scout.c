@@ -158,9 +158,29 @@ static inline int scout_ht_lookup(uintptr_t node, uint32_t epoch, uint32_t *out_
     return 0;
 }
 
+static size_t scout_read_l3_bytes(int cpu) {
+    if (cpu < 0) return 16ULL << 20;
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index3/size", cpu);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 16ULL << 20;
+    char buf[64];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1U);
+    close(fd);
+    if (n <= 0) return 16ULL << 20;
+    buf[n] = '\0';
+    size_t val = 0;
+    const char *p = buf;
+    while (*p >= '0' && *p <= '9') { val = val * 10U + (size_t)(*p - '0'); p++; }
+    if (val == 0U) return 16ULL << 20;
+    if (*p == 'K' || *p == 'k') return val << 10;
+    if (*p == 'M' || *p == 'm') return val << 20;
+    return val;
+}
+
 static inline void scout_prefetch(const void *p, int mode) {
-    if (mode == 3) __builtin_prefetch(p, 0, 3); // PREFETCHT0
-    else           __builtin_prefetch(p, 0, 1); // PREFETCHT2
+    if (mode == 3 || mode == 5) __builtin_prefetch(p, 0, 3); // PREFETCHT0
+    else                        __builtin_prefetch(p, 0, 1); // PREFETCHT2
 }
 
 static void scout_calibrate_list(void *node, void *sent, uintptr_t pbase,
@@ -216,7 +236,7 @@ static void scout_calibrate_list(void *node, void *sent, uintptr_t pbase,
                 uint32_t doff = off + fa_inv.data_off;
                 if (doff + 8U <= scan_lim) {
                     out->ch[nch].off   = (uint16_t)doff;
-                    out->ch[nch].lines = (cfg_scout == 3) ? 2U : 1U;
+                    out->ch[nch].lines = (cfg_scout == 3 || cfg_scout == 5) ? 2U : 1U;
                     nch++;
                 }
             }
@@ -258,8 +278,8 @@ static void scout_calibrate_list(void *node, void *sent, uintptr_t pbase,
         if (valid * 5 >= n * 2 && distinct) {
             ScoutChildSpec *cs = &out->ch[nch++];
             cs->off   = (uint16_t)off;
-            cs->lines = (cfg_scout == 3 && sample_cssz > 64U) ? 2U : 1U;
-            if (cfg_scout == 3 && sample_child && sample_cssz >= 64U && sample_cssz <= 1024U) {
+            cs->lines = ((cfg_scout == 3 || cfg_scout == 5) && sample_cssz > 64U) ? 2U : 1U;
+            if ((cfg_scout == 3 || cfg_scout == 5) && sample_child && sample_cssz >= 64U && sample_cssz <= 1024U) {
                 for (uint32_t soff = 8U; soff + 8U <= sample_cssz && soff < 512U; soff += 8U) {
                     const void *sp = *(const void *const *)(sample_child + soff);
                     if (sp && fa_safe_mem(sp, 64ULL, pbase, hw_bytes)) {
@@ -328,7 +348,16 @@ static void scout_walk_eol(void *arr_ptr, void **iter_ptr, uint64_t my_epoch) {
             const uint8_t *obj = (const uint8_t *)((uintptr_t)node - plan->node_off);
             if (fa_safe_mem(obj, plan->body_bytes, pbase, hw_bytes)) {
                 // Body hints: skipped in mode 2 (children-only)
-                if (mode != 2) {
+                if (mode == 5) {
+                    uintptr_t node_line = ((uintptr_t)obj + plan->node_off) >> 6;
+                    for (uint32_t lo = 0; lo < plan->body_bytes; lo += 64U) {
+                        uintptr_t l = (uintptr_t)(obj + lo) >> 6;
+                        if (l != node_line) {
+                            scout_prefetch(obj + lo, mode);
+                            scout_lines++;
+                        }
+                    }
+                } else if (mode != 2) {
                     uintptr_t node_line = ((uintptr_t)obj + plan->node_off) >> 6;
                     uintptr_t prev_line = 0;
                     uintptr_t l0 = (uintptr_t)obj >> 6;
@@ -474,11 +503,20 @@ static void scout_ensure_started(void) {
     }
     scout_topology_ok = 1;
 
-    uint32_t kb = (cfg_scout_lead_kb > 0) ? (uint32_t)cfg_scout_lead_kb : 512U;
+    uint32_t kb;
+    if (cfg_scout_lead_kb > 0) {
+        kb = (uint32_t)cfg_scout_lead_kb;
+    } else if (cfg_scout == 5) {
+        size_t l3 = scout_read_l3_bytes(main_cpu);
+        kb = (uint32_t)((l3 >> 4) >> 10);
+        if (kb < 256U) kb = 256U;
+    } else {
+        kb = 512U;
+    }
     if (kb < 64U) kb = 64U;
     if (kb > 4096U) kb = 4096U;
     scout_lead_lines = kb << 4;
-    scout_lead_low   = scout_lead_lines >> 1;
+    scout_lead_low   = (cfg_scout == 5) ? ((scout_lead_lines * 3U) >> 2) : (scout_lead_lines >> 1);
 
     if (!scout_ht) {
         size_t hsz = (size_t)SCOUT_HT_SETS * 2U * sizeof(ScoutHtEntry);

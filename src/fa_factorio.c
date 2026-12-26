@@ -1317,11 +1317,24 @@ static int fa_decode_inv_resize(const uint8_t *code, size_t len, FaInvInfo *out)
 // Startup ControlBehaviorManager & ElectricSourceGroup Symbol Discovery
 // ============================================================================
 
+typedef struct {
+    uintptr_t inserter_upd;
+    uintptr_t crafting_upd;
+    uintptr_t lab_perf;
+    uintptr_t ent_deact;
+    uintptr_t asteroid_upd;
+    uintptr_t projectile_upd;
+    uintptr_t acoll_upd;
+    uintptr_t radar_upd;
+} FaEolSyms;
+static FaEolSyms fa_eol_syms;
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_en, 0, sizeof(fa_en));
     memset(&fa_surf, 0, sizeof(fa_surf));
     memset(&fa_eol, 0, sizeof(fa_eol));
+    memset(&fa_eol_syms, 0, sizeof(fa_eol_syms));
     fa_inv.resize_addr = 0;
     fa_inv.resize_len  = 0;
     fa_inv.valid       = 0;
@@ -1369,6 +1382,22 @@ static void fa_factorio_discover(void) {
             s_eol = &sym_table[i];
         } else if (!s_inv_rs && strcmp(name, "_ZN9Inventory10resizeDataEt") == 0) {
             s_inv_rs = &sym_table[i];
+        } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
+            fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
+            fa_eol_syms.crafting_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.lab_perf && strcmp(name, "_ZN3Lab15performResearchEv") == 0) {
+            fa_eol_syms.lab_perf = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.ent_deact && strcmp(name, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
+            fa_eol_syms.ent_deact = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.asteroid_upd && strcmp(name, "_ZN8Asteroid6updateEv") == 0) {
+            fa_eol_syms.asteroid_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.projectile_upd && strcmp(name, "_ZN10Projectile6updateEv") == 0) {
+            fa_eol_syms.projectile_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.acoll_upd && strcmp(name, "_ZN17AsteroidCollector6updateEv") == 0) {
+            fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
+            fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         }
     }
 
@@ -1440,7 +1469,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
         (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
-         cfg_repack == 0 && cfg_scout == 0)) {
+         cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0)) {
         buf[0] = '\0';
         return;
     }
