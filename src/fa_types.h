@@ -220,6 +220,8 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
+static int            radar_opt_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -367,6 +369,15 @@ typedef struct {
 static FaCbmInfo fa_cbm;
 
 typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uintptr_t table_addr;
+    int       valid;
+} FaRadarInfo;
+
+static FaRadarInfo fa_radar;
+
+typedef struct {
     uint64_t start;
     uint64_t end;
     uint32_t name_off;
@@ -401,6 +412,13 @@ static inline void fa_write_stderr_sn(const char *buf, size_t cap, int n) {
 static int fa_has_prefetchw(void) {
     unsigned a, b, c, d;
     return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
+}
+
+static int fa_has_bmi2(void) {
+    unsigned a, b, c, d;
+    if (__get_cpuid_max(0, NULL) < 7U) return 0;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & bit_BMI2) != 0;
 }
 
 static inline void fa_prefetch_write(const void *p) {

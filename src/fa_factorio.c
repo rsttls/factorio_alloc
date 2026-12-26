@@ -970,14 +970,166 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
 // Startup ControlBehaviorManager Symbol Discovery
 // ============================================================================
 
+static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
+    if (!addr || func_len < 14U) return NULL;
+    const uint8_t *code = (const uint8_t *)addr;
+    size_t steal = 0;
+    int has_rip = 0;
+    struct { size_t off; uint8_t len; uint64_t target; } rips[8];
+    int nrip = 0;
+
+    while (steal < 14U) {
+        X86Insn ins;
+        if (steal >= func_len || steal >= 48U) return NULL;
+        if (!x86_decode_insn(code + steal, func_len - steal, &ins)) return NULL;
+        if (ins.is_branch || ins.is_ret) return NULL;
+        if (ins.is_rip_rel) {
+            if (!ins.has_disp || ins.has_imm || nrip >= 8) return NULL;
+            has_rip = 1;
+            rips[nrip].off = steal;
+            rips[nrip].len = ins.len;
+            rips[nrip].target = (uint64_t)(addr + steal + ins.len + (intptr_t)ins.disp);
+            nrip++;
+        }
+        steal += ins.len;
+    }
+
+    uint8_t *tr = NULL;
+    if (!has_rip) {
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return NULL;
+        tr = (uint8_t *)m;
+    } else {
+        uintptr_t base = addr & ~0x1FFFFFULL;
+        for (int step = 1; step <= 512 && !tr; step++) {
+            for (int dir = -1; dir <= 1 && !tr; dir += 2) {
+                int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
+                if (cand <= 0x10000LL) continue;
+                void *m = mmap((void *)(uintptr_t)cand, 4096,
+                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED) continue;
+                int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
+                if (diff < 0) diff = -diff;
+                if (diff < 0x70000000LL) {
+                    tr = (uint8_t *)m;
+                } else {
+                    munmap(m, 4096);
+                }
+            }
+        }
+        if (!tr) return NULL;
+    }
+
+    memcpy(tr, code, steal);
+    for (int i = 0; i < nrip; i++) {
+        uintptr_t end_pc = (uintptr_t)tr + rips[i].off + rips[i].len;
+        int64_t rel = (int64_t)rips[i].target - (int64_t)end_pc;
+        if (rel < INT32_MIN || rel > INT32_MAX) {
+            munmap(tr, 4096);
+            return NULL;
+        }
+        int32_t d32 = (int32_t)rel;
+        memcpy(tr + rips[i].off + rips[i].len - 4, &d32, 4);
+    }
+    tr[steal]     = 0xff;
+    tr[steal + 1] = 0x25;
+    tr[steal + 2] = 0;
+    tr[steal + 3] = 0;
+    tr[steal + 4] = 0;
+    tr[steal + 5] = 0;
+    uint64_t ret_addr = (uint64_t)(addr + steal);
+    memcpy(tr + steal + 6, &ret_addr, 8);
+    __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    return tr;
+}
+
+static int fa_decode_chart_being_processed(const uint8_t *code, size_t len,
+                                           uintptr_t addr, FaRadarInfo *out) {
+    if (!code || !out || len < 80U || len > 512U) return 0;
+    size_t prol_len = fa_decode_prologue_len(code, len);
+    if (prol_len < 14U || fa_prologue_has_internal_target(code, prol_len, len)) return 0;
+
+    int saw_ret = 0;
+    int got_sar_x = 0, got_sar_y = 0;
+    int got_table = 0, tbl_reg = -1;
+    int morton_loads = 0;
+    int got_shr6 = 0, got_sub_vec = 0, got_sar3 = 0;
+    int got_word_load = 0, got_bt = 0, got_setb = 0;
+    uintptr_t table_addr = 0;
+
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) return 0;
+        if (ins.op_class == 1 && ins.op == 0xcc && saw_ret) break;
+        if (ins.op_class == 1 && ins.op == 0xe8) return 0;
+        if (ins.op_class == 1 && ins.op == 0xff && (ins.reg == 2 || ins.reg == 4)) return 0;
+        if (ins.is_branch && !ins.is_ret) {
+            int64_t tgt = (int64_t)(pos + ins.len) + ins.imm;
+            if (tgt < 0 || (size_t)tgt >= len) return 0;
+        }
+        if (ins.is_ret) saw_ret = 1;
+
+        if (!got_sar_x && ins.op_class == 1 && ins.op == 0xc1 && ins.mod == 3 &&
+            ins.reg == 7 && ins.rm == 2 && ins.has_imm && ins.imm == 0x1f) {
+            got_sar_x = 1;
+        } else if (!got_sar_y && ins.op_class == 1 && ins.op == 0xc1 && ins.mod == 3 &&
+                   ins.reg == 7 && ins.rm == 1 && ins.has_imm && ins.imm == 0x1f) {
+            got_sar_y = 1;
+        } else if (!got_table && ins.op_class == 1 && ins.op == 0x8d &&
+                   ins.is_rip_rel && ins.has_disp) {
+            got_table = 1;
+            tbl_reg = ins.reg;
+            table_addr = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+        } else if (got_table && ins.op_class == 1 && (ins.rex & 8U) &&
+                   (ins.op == 0x8b || ins.op == 0x0b) && ins.has_sib &&
+                   (ins.sib_base == tbl_reg || (ins.sib_scale == 1 && ins.sib_index == tbl_reg))) {
+            morton_loads++;
+        } else if (!got_shr6 && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0xc1 &&
+                   ins.mod == 3 && ins.reg == 5 && ins.has_imm && ins.imm == 6) {
+            got_shr6 = 1;
+        } else if (!got_sub_vec && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x29 &&
+                   ins.mod == 3 && ins.reg == 7 && ins.rm == 6) {
+            got_sub_vec = 1;
+        } else if (!got_sar3 && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0xc1 &&
+                   ins.mod == 3 && ins.reg == 7 && ins.rm == 6 && ins.has_imm && ins.imm == 3) {
+            got_sar3 = 1;
+        } else if (!got_word_load && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x8b &&
+                   ins.has_sib && ins.sib_base == 7 && ins.sib_scale == 8) {
+            got_word_load = 1;
+        } else if (!got_bt && ins.op_class == 2 && (ins.rex & 8U) && ins.op == 0xa3 &&
+                   ins.mod == 3) {
+            got_bt = 1;
+        } else if (!got_setb && ins.op_class == 2 && ins.op == 0x92 &&
+                   ins.mod == 3 && ins.rm == 0) {
+            got_setb = 1;
+        }
+        pos += ins.len;
+    }
+
+    if (!saw_ret || !got_sar_x || !got_sar_y || !got_table || morton_loads != 8 ||
+        !got_shr6 || !got_sub_vec || !got_sar3 || !got_word_load || !got_bt || !got_setb) {
+        return 0;
+    }
+    out->addr       = addr;
+    out->func_len   = len;
+    out->table_addr = table_addr;
+    out->valid      = 1;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_radar, 0, sizeof(fa_radar));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
+    const SymEntry *s_radar_bp = NULL;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -992,6 +1144,8 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (!s_radar_bp && strcmp(name, "_ZNK5Chart14beingProcessedERK13ChunkPosition") == 0) {
+            s_radar_bp = &sym_table[i];
         }
     }
 
@@ -1018,22 +1172,42 @@ static void fa_factorio_discover(void) {
         }
     }
 
+    if (s_radar_bp) {
+        uintptr_t addr = exe_load_bias + (uintptr_t)s_radar_bp->start;
+        size_t flen = (size_t)(s_radar_bp->end - s_radar_bp->start);
+        (void)fa_decode_chart_being_processed((const uint8_t *)addr, flen, addr, &fa_radar);
+    }
+
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || cfg_cb_opt == 0) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_radar_opt == 0)) {
         buf[0] = '\0';
         return;
     }
-    if (!fa_cbm.valid) {
-        snprintf(buf, cap, "[FA DISCOVER] cbm:off\n");
-        return;
+    int n = 0;
+    if (cfg_cb_opt > 0) {
+        if (!fa_cbm.valid) {
+            n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] cbm:off");
+        } else {
+            n += snprintf(buf + n, cap - (size_t)n,
+                          "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)",
+                          fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
+                          fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
+                          fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
+                          fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+        }
     }
-    snprintf(buf, cap,
-             "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
-             fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
-             fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
-             fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
-             fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+    if (cfg_radar_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "radar:v=%d(on=%d,mode=%d,len=%zu)",
+                      fa_radar.valid, radar_opt_active, cfg_radar_opt, fa_radar.func_len);
+    }
+    if ((size_t)n < cap - 1U) {
+        buf[n++] = '\n';
+        buf[n] = '\0';
+    }
 }

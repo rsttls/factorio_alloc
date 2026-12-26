@@ -38,4 +38,5 @@
 #include "src/fa_pool.c"
 #include "src/fa_factorio.c"
 #include "src/fa_cb.c"
+#include "src/fa_radar.c"
 #include "src/fa_alloc.c"
