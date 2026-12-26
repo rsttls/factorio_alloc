@@ -52,4 +52,5 @@
 #include "src/fa_ac.c"
 #include "src/fa_coloc.c"
 #include "src/fa_radar.c"
+#include "src/fa_craft.c"
 #include "src/fa_alloc.c"
