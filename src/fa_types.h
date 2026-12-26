@@ -223,8 +223,11 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
-static int            cfg_en_opt       = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
-static int            en_detour_active = 0;
+static int            cfg_en_opt           = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
+static int            en_detour_active     = 0;
+static int            cfg_en_sparse        = 0;  // 0=off, 1=sparse replay+pf, 2=diag verify (dense), 3=sparse replay no-pf
+static int            cfg_en_sparse_thresh = 25; // max % changed 4-wide blocks for sparse replay (1..100)
+static int            en_sparse_active     = 0;
 static int            cfg_surf_part    = 0;  // 0=off, 1=all>=64B, 2=classes>=240B, 3=Surface::load only >=64B
 static int            surf_detour_active = 0;
 static __thread __attribute__((tls_model("initial-exec"))) uint8_t tls_surface_tag;
@@ -517,6 +520,9 @@ typedef struct {
     uint32_t  prod_total_off;
     uint32_t  stats_prod_off;
     int       up_valid;
+    uintptr_t enm_upd_addr;
+    size_t    enm_upd_len;
+    int       enm_upd_valid;
 } FaEnInfo;
 
 static FaEnInfo fa_en;

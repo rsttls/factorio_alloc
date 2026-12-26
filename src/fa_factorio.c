@@ -1675,6 +1675,7 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_ud = NULL;
     const SymEntry *s_up = NULL;
     const SymEntry *s_fm = NULL;
+    const SymEntry *s_enm_upd = NULL;
     const SymEntry *s_surf_ld = NULL;
     const SymEntry *s_surf_up = NULL;
     const SymEntry *s_eol = NULL;
@@ -1723,6 +1724,8 @@ static void fa_factorio_discover(void) {
             s_up = &sym_table[i];
         } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
             s_fm = &sym_table[i];
+        } else if (!s_enm_upd && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
+            s_enm_upd = &sym_table[i];
         } else if (!s_surf_ld && strcmp(name, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
             s_surf_ld = &sym_table[i];
         } else if (!s_surf_up && strcmp(name, "_ZN7Surface6updateEv") == 0) {
@@ -1841,6 +1844,17 @@ static void fa_factorio_discover(void) {
             size_t up_len = (size_t)(s_up->end - s_up->start);
             (void)fa_decode_esg_useprod((const uint8_t *)up_addr, up_len, up_addr, fm_addr, &fa_en);
         }
+        if (s_enm_upd) {
+            uintptr_t enm_addr = exe_load_bias + (uintptr_t)s_enm_upd->start;
+            size_t enm_len = (size_t)(s_enm_upd->end - s_enm_upd->start);
+            size_t pl = (enm_len >= 64U) ? fa_decode_prologue_len((const uint8_t *)enm_addr, enm_len) : 0U;
+            if (enm_len >= 64U && pl >= 14U &&
+                !fa_prologue_has_internal_target((const uint8_t *)enm_addr, pl, enm_len)) {
+                fa_en.enm_upd_addr  = enm_addr;
+                fa_en.enm_upd_len   = enm_len;
+                fa_en.enm_upd_valid = 1;
+            }
+        }
     }
 
     if (s_surf_ld) {
@@ -1924,7 +1938,7 @@ static void fa_factorio_discover(void) {
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     if (!cfg_target_proc ||
-        (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_surf_part == 0 &&
+        (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_en_sparse == 0 && cfg_surf_part == 0 &&
          cfg_repack == 0 && cfg_scout == 0 && cfg_eol_opt == 0 &&
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
          cfg_ac_opt == 0 && cfg_coloc_opt == 0)) {
@@ -1944,12 +1958,12 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                           fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
         }
     }
-    if (cfg_en_opt > 0 && (size_t)n < cap) {
+    if ((cfg_en_opt > 0 || cfg_en_sparse > 0) && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,
-                      "en:gd=%d,ud=%d,up=%d(src=0x%x/0x%x,str=%u,buf=0x%x,lim=0x%x,dr=0x%x,vb=0x%x,dt=0x%x,da=0x%x,eid=0x%x)",
-                      fa_en.gd_valid, fa_en.ud_valid, fa_en.up_valid,
+                      "en:gd=%d,ud=%d,up=%d,enm=%d(src=0x%x/0x%x,str=%u,buf=0x%x,lim=0x%x,dr=0x%x,vb=0x%x,dt=0x%x,da=0x%x,eid=0x%x)",
+                      fa_en.gd_valid, fa_en.ud_valid, fa_en.up_valid, fa_en.enm_upd_valid,
                       fa_en.sources_beg_off, fa_en.sources_end_off, fa_en.src_stride,
                       fa_en.src_buf_off, fa_en.limit_off, fa_en.drain_off,
                       fa_en.var_buf_off, fa_en.demand_total_off, fa_en.drain_applied_off,
