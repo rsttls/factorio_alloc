@@ -10,6 +10,7 @@ Branched from `origin/RC` (`1962159`). All benchmarks run remotely via `falloc_b
 | `RC` (`4e907df`) | `origin/RC` | Untouched | Release candidate (`FA_HUGE_TEXT=2`, `FA_CB_OPT=1/2`) |
 | `experimental` (`8729d26`) | `origin/experimental` | Untouched | Prior Linux-only experimental branch |
 | `EN_OPT` (`e308140`) | `RC` | Kept (local) | Standalone universal `FA_EN_OPT` (`ElectricSourceGroup` AVX2 / conditional-store skip) |
+| `EN_SPARSE` (`eacd3e1`) | `RC` | Kept (local) | Standalone universal `FA_EN_SPARSE` (sparse full-power energy replay + `FA_EN_OPT` fallback) |
 | `EOL_OPT` (`d45e0eb`) | `RC` | Kept (local) | Standalone universal `FA_EOL_OPT` (synchronous main-thread 8-list AMAC prefetcher) |
 | `COLOC_OPT` (`badb0e2`) | `RC` | Kept (local) | Standalone `FA_COLOC_OPT` (constructor-scoped vertical `[Parent | Child]` co-location) |
 | `2.1.28-experiemental` | `RC` | Active (local) | Cumulative experiment log & combined feature branch |
