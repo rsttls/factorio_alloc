@@ -256,6 +256,8 @@ static int            cfg_ac_opt       = 0;  // 0=off, 1=AVX2 4-wide, 2=scalar C
 static int            ac_detour_active = 0;
 static int            cfg_coloc_opt    = 0;  // 0=off, 1=all 5, 2=4 excl. Inserter, 3=CraftingMachine+Lab
 static int            coloc_detour_active = 0;
+static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
+static int            radar_opt_active = 0;
 static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
@@ -556,6 +558,15 @@ typedef struct {
 
 static FaLnInfo fa_ln;
 
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uintptr_t table_addr;
+    int       valid;
+} FaRadarInfo;
+
+static FaRadarInfo fa_radar;
+
 // Surface discovery metadata (used only when FA_SURF_PART > 0).
 typedef struct {
     uintptr_t load_addr;
@@ -643,6 +654,13 @@ static int fa_has_avx2(void) {
     if (__get_cpuid_max(0, NULL) < 7U) return 0;
     __cpuid_count(7, 0, a, b, c, d);
     return (b & bit_AVX2) != 0;
+}
+
+static int fa_has_bmi2(void) {
+    unsigned a, b, c, d;
+    if (__get_cpuid_max(0, NULL) < 7U) return 0;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & bit_BMI2) != 0;
 }
 
 static inline void fa_prefetch_write(const void *p) {
