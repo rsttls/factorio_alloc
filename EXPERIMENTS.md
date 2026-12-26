@@ -332,7 +332,17 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 - **Incremental gain over `HT=2 CB=1 EN=1 EOL=2`:**
   - **AMD:** **`+2.49%` geomean** (`+1.32%` `abucnasty`, `+3.67%` `ammo`)
   - **Intel:** **`+3.24%` geomean** (`+4.00%` `abucnasty`, `+2.48%` `ammo`)
-- **Decision:** Massive universal win (far exceeds the `+0.6%` standalone branch bar).
+- **AMD `FA_CB_OPT=2` confirmation (`2×1500`, `abucnasty` + `ammo`, `FA_STATS=0`, `16/16`):** `20261226T094903Z-8895cb968e39` (checksums match: `abucnasty=1560402840`, `ammo=1524464054`).
+
+| Run | Flags (vs `rc_cb2_ht2`) | AMD Geomean | AMD `abucnasty` / `ammo` |
+|---|---|---:|---|
+| `run0` | `CB_OPT=2 HT=2` | `+0.00%` | `90.51 / 102.27` |
+| `run1` | `CB_OPT=2 HT=2 EN_SPARSE=1` | **`+5.13%`** | `+4.92% / +5.33%` |
+| `run2` | `CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2` | `+6.60%` | `+6.93% / +6.27%` |
+| `run3` | **`CB_OPT=2 HT=2 EN_OPT=1 EOL_OPT=2 EN_SPARSE=1`** | **`+8.47%`** | **`+8.45% / +8.49%`** |
+
+  - Incremental gain over `HT=2 CB=2 EN=1 EOL=2`: AMD **`+1.75%` geomean** (`+1.42%` `abucnasty`, `+2.09%` `ammo`).
+- **Decision:** Massive universal win (far exceeds the `+0.6%` standalone branch bar). Cut standalone `EN_SPARSE` branch off `RC`.
 
 ---
 
