@@ -972,12 +972,15 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
 
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_eol, 0, sizeof(fa_eol));
+    memset(&fa_eol_syms, 0, sizeof(fa_eol_syms));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
+    const SymEntry *s_eol = NULL;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -992,6 +995,26 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (!s_eol &&
+                   strncmp(name, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) == 0 &&
+                   strstr(name, "EE6updateERSt5array") != NULL) {
+            s_eol = &sym_table[i];
+        } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
+            fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
+            fa_eol_syms.crafting_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.lab_perf && strcmp(name, "_ZN3Lab15performResearchEv") == 0) {
+            fa_eol_syms.lab_perf = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.ent_deact && strcmp(name, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
+            fa_eol_syms.ent_deact = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.asteroid_upd && strcmp(name, "_ZN8Asteroid6updateEv") == 0) {
+            fa_eol_syms.asteroid_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.projectile_upd && strcmp(name, "_ZN10Projectile6updateEv") == 0) {
+            fa_eol_syms.projectile_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.acoll_upd && strcmp(name, "_ZN17AsteroidCollector6updateEv") == 0) {
+            fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
+            fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         }
     }
 
@@ -1017,23 +1040,42 @@ static void fa_factorio_discover(void) {
             }
         }
     }
-
+    if (s_eol) {
+        size_t flen = (size_t)(s_eol->end - s_eol->start);
+        if (flen >= 48U) {
+            fa_eol.addr     = exe_load_bias + (uintptr_t)s_eol->start;
+            fa_eol.func_len = flen;
+            fa_eol.valid    = 1;
+        }
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || cfg_cb_opt == 0) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_eol_opt == 0)) {
         buf[0] = '\0';
         return;
     }
-    if (!fa_cbm.valid) {
-        snprintf(buf, cap, "[FA DISCOVER] cbm:off\n");
-        return;
+    int n = 0;
+    if (cfg_cb_opt > 0) {
+        if (!fa_cbm.valid) {
+            n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] cbm:off");
+        } else {
+            n += snprintf(buf + n, cap - (size_t)n,
+                          "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)",
+                          fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
+                          fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
+                          fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
+                          fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+        }
     }
-    snprintf(buf, cap,
-             "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
-             fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
-             fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
-             fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
-             fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+    if (cfg_eol_opt > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n, "eol:v=%d(n=%d)", fa_eol.valid, eol_opt_count);
+    }
+    if ((size_t)n < cap - 1U) {
+        buf[n++] = '\n';
+        buf[n] = '\0';
+    }
 }

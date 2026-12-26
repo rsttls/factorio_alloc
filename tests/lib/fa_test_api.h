@@ -81,6 +81,9 @@ FA_TEST_HOOK int    fa_test_cb_write_gate(void);
 FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d3,
                                           int n_items, int n_workers,
                                           int *out_visits, int *out_finishes, int *out_errors);
+FA_TEST_HOOK int    fa_test_find_eol_bridges(const uint8_t *code, size_t len, uintptr_t base,
+                                             const uintptr_t syms8[8],
+                                             uintptr_t out_entries[8], uintptr_t out_exits[8]);
 #ifdef __cplusplus
 }
 #endif

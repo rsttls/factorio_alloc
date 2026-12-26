@@ -220,6 +220,9 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_eol_opt      = 0;  // 0=off, 1=6-list AMAC, 2=8-list AMAC, 3=8-list deep AMAC
+static int            cfg_eol_mask     = 0;  // optional bitmask override (bits 0..7)
+static int            eol_opt_count    = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -365,6 +368,27 @@ typedef struct {
 } FaCbmInfo;
 
 static FaCbmInfo fa_cbm;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    int       valid;
+} FaEolInfo;
+
+static FaEolInfo fa_eol;
+
+typedef struct {
+    uintptr_t inserter_upd;
+    uintptr_t crafting_upd;
+    uintptr_t lab_perf;
+    uintptr_t ent_deact;
+    uintptr_t asteroid_upd;
+    uintptr_t projectile_upd;
+    uintptr_t acoll_upd;
+    uintptr_t radar_upd;
+} FaEolSyms;
+
+static FaEolSyms fa_eol_syms;
 
 typedef struct {
     uint64_t start;
