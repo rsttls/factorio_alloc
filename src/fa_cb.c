@@ -250,6 +250,19 @@ static inline int cb_ins_lookup_any(const uint8_t *a, const uint8_t *z, uint32_t
     return 1;
 }
 
+static inline int cb_ins_get_value(const uint8_t *rnet, const uint8_t *gnet,
+                                   uint32_t key, int32_t *out_val) {
+    int32_t xr = 0, xg = 0;
+    if (rnet && !cb_ins_lookup_any(cb_ins_ld_ptr(rnet + 0x10), cb_ins_ld_ptr(rnet + 0x18), key, &xr)) {
+        return 0;
+    }
+    if (gnet && !cb_ins_lookup_any(cb_ins_ld_ptr(gnet + 0x10), cb_ins_ld_ptr(gnet + 0x18), key, &xg)) {
+        return 0;
+    }
+    *out_val = (int32_t)((uint32_t)xr + (uint32_t)xg);
+    return 1;
+}
+
 static inline int cb_ins_try_v1(uint8_t *b, uint64_t tick) {
     if (b[0x11] != 1U || b[0x1b8] != 1U || b[0x1f8] != 0U ||
         b[0x20c] != 0U || b[0x20d] != 0U || b[0x20e] != 0U || b[0x228] != 0U) {
@@ -259,19 +272,20 @@ static inline int cb_ins_try_v1(uint8_t *b, uint64_t tick) {
         cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
         return 0;
     }
-    if (b[0x29] != 1U || b[0x2a] != 0U) return 0;
-    const uint8_t *net = cb_ins_ld_ptr(b + 0xb8);
-    if (!net || cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) return 0;
+    if (b[0x29] > 1U || b[0x2a] > 1U) return 0;
+    const uint8_t *rnet = (b[0x29] == 1U) ? cb_ins_ld_ptr(b + 0xb8) : NULL;
+    const uint8_t *gnet = (b[0x2a] == 1U) ? cb_ins_ld_ptr(b + 0x140) : NULL;
+    if (!rnet || gnet || cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) return 0;
 
     uint64_t last = cb_ins_ld_u64(b + 0x160);
-    int refresh = (net[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
+    int refresh = (rnet[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
     int c;
     if (refresh) {
         uint32_t id = cb_ins_ld_u32(b + 0x1bc);
         if ((uint16_t)id == 0U || (id & 0xff0000U) == 0x20000U) return 0;
         if (b[0x1c8] != 0U || b[0x1c4] != 0U) return 0;
-        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
-        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
+        const uint8_t *a = cb_ins_ld_ptr(rnet + 0x10);
+        const uint8_t *z = cb_ins_ld_ptr(rnet + 0x18);
         int32_t x = 0;
         if (a != z) {
             uintptr_t ua = (uintptr_t)a;
@@ -297,49 +311,61 @@ static inline int cb_ins_try_v1(uint8_t *b, uint64_t tick) {
 }
 
 static inline int cb_ins_try_ext(uint8_t *b, uint64_t tick, const uint8_t cmp_op[6]) {
-    if (b[0x11] != 1U || b[0x1b8] != 1U || b[0x1f8] != 0U ||
-        b[0x20c] != 0U || b[0x20d] != 0U || b[0x20e] != 0U || b[0x228] != 0U) {
+    if (b[0x11] != 1U || b[0x1b8] > 1U || b[0x1f8] != 0U ||
+        b[0x20c] != 0U || b[0x20e] != 0U || b[0x228] > 1U ||
+        b[0x29] > 1U || b[0x2a] > 1U) {
         return 0;
     }
     if (cb_ins_ld_u64(b + 0x148) != cb_ins_ld_u64(b + 0x150) ||
         cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
         return 0;
     }
-    uint8_t red_in = b[0x29];
-    uint8_t grn_in = b[0x2a];
-    if ((red_in ^ grn_in) != 1U) return 0;
-    const uint8_t *net = NULL;
-    if (red_in == 1U) {
-        if (cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) return 0;
-        net = cb_ins_ld_ptr(b + 0xb8);
-    } else {
-        if (cb_ins_ld_u64(b + 0x120) == cb_ins_ld_u64(b + 0x128)) return 0;
-        net = cb_ins_ld_ptr(b + 0x140);
-    }
-    if (!net) return 0;
-
+    int has_wire = (cb_ins_ld_u64(b + 0x98) != cb_ins_ld_u64(b + 0xa0)) ||
+                   (cb_ins_ld_u64(b + 0x120) != cb_ins_ld_u64(b + 0x128));
+    const uint8_t *rnet = (b[0x29] == 1U) ? cb_ins_ld_ptr(b + 0xb8) : NULL;
+    const uint8_t *gnet = (b[0x2a] == 1U) ? cb_ins_ld_ptr(b + 0x140) : NULL;
     uint64_t last = cb_ins_ld_u64(b + 0x160);
-    int refresh = (net[0x28] != 0U) || (last == tick) || (last == tick - 1ULL) || (b[0x1d9] != 0U);
-    int c;
-    if (refresh) {
-        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
-        if ((uint16_t)id == 0U || (id & 0xff0000U) == 0x20000U) return 0;
-        if (b[0x1c8] != 0U) return 0;
-        uint8_t cmp_idx = b[0x1c4];
-        if (cmp_idx >= 6U) return 0;
-        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
-        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
-        int32_t x = 0;
-        uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
-        if (!cb_ins_lookup_any(a, z, key, &x)) return 0;
-        c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
-        if (c < 0) return 0;
+    int outer_refresh = has_wire && ((rnet && rnet[0x28] != 0U) ||
+                                     (gnet && gnet[0x28] != 0U) ||
+                                     (last == tick) || (last == tick - 1ULL));
+    if (outer_refresh && b[0x20d] != 0U) return 0;
+
+    int circ_active = (b[0x1b8] == 1U) && has_wire;
+    int cond_refresh = 0;
+    int c = 0;
+    if (!circ_active) {
+        if (b[0x1f9] != 0U) return 0;
     } else {
-        c = (int)b[0x1d8];
-        if ((unsigned)c > 1U) return 0;
+        cond_refresh = outer_refresh || (b[0x1d9] != 0U);
+        if (cond_refresh) {
+            uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+            if ((uint16_t)id == 0U || (id & 0xff0000U) == 0x20000U) return 0;
+            if (b[0x1c8] != 0U) return 0;
+            uint8_t cmp_idx = b[0x1c4];
+            if (cmp_idx >= 6U) return 0;
+            int32_t x = 0;
+            uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+            if (!cb_ins_get_value(rnet, gnet, key, &x)) return 0;
+            c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
+            if (c < 0) return 0;
+        } else {
+            c = (int)b[0x1d8];
+            if ((unsigned)c > 1U) return 0;
+        }
+        if (b[0x1f9] != (uint8_t)(1 + c)) return 0;
     }
-    if (b[0x1f9] != (uint8_t)(1 + c)) return 0;
-    if (refresh) {
+
+    if (outer_refresh && b[0x228] == 1U) {
+        uint32_t sid = cb_ins_ld_u32(b + 0x22c);
+        uint32_t skey = (sid << 8) | (uint32_t)b[0x230];
+        int32_t sval = 0;
+        if (!cb_ins_get_value(rnet, gnet, skey, &sval)) return 0;
+        int clamped = (sval < 2) ? 1 : ((sval >= 255) ? 255 : sval);
+        const uint8_t *ent = cb_ins_ld_ptr(b + 0x8);
+        if (!ent || ent[0x219] != (uint8_t)clamped) return 0;
+    }
+
+    if (circ_active && cond_refresh) {
         b[0x1d8] = (uint8_t)c;
         b[0x1d9] = 0U;
     }
@@ -376,8 +402,13 @@ typedef struct __attribute__((aligned(64))) {
     uint64_t rej_cmp_nz;
     uint64_t rej_vlen_gt9;
     uint64_t rej_state_trans;
+    uint64_t rej_stk_chg;
+    uint64_t elig_nocirc;
+    uint64_t elig_stk;
     uint64_t wire_red;
     uint64_t wire_grn;
+    uint64_t wire_both;
+    uint64_t wire_none;
     uint64_t no_refresh;
     uint64_t ref_net_chg;
     uint64_t ref_tick;
@@ -418,40 +449,37 @@ static int cb_ins_classify_ro(const uint8_t *b, uint64_t tick, const uint8_t cmp
     *out_v1 = 0;
     *out_ext = 0;
     if (b[0x11] != 1U) { ws->rej_inactive++; return 0; }
-    if (b[0x1b8] != 1U) { ws->rej_no_circ_en++; return 0; }
+    if (b[0x1b8] > 1U) { ws->rej_no_circ_en++; return 0; }
     if (b[0x1f8] != 0U) { ws->rej_logistics++; return 0; }
     if (b[0x20c] != 0U) { ws->rej_reval++; return 0; }
-    if (b[0x20d] != 0U) { ws->rej_set_filters++; return 0; }
     if (b[0x20e] != 0U) { ws->rej_hand_read++; return 0; }
-    if (b[0x228] != 0U) { ws->rej_set_stack++; return 0; }
+    if (b[0x228] > 1U) { ws->rej_set_stack++; return 0; }
+    if (b[0x29] > 1U || b[0x2a] > 1U) { ws->rej_wire_none++; return 0; }
     if (cb_ins_ld_u64(b + 0x148) != cb_ins_ld_u64(b + 0x150) ||
         cb_ins_ld_u64(b + 0x210) != cb_ins_ld_u64(b + 0x218)) {
         ws->rej_out_vec++;
         return 0;
     }
-    uint8_t red_in = b[0x29];
-    uint8_t grn_in = b[0x2a];
-    if (red_in == 1U && grn_in == 1U) { ws->rej_wire_both++; return 0; }
-    if ((red_in ^ grn_in) != 1U) { ws->rej_wire_none++; return 0; }
-    const uint8_t *net = NULL;
-    if (red_in == 1U) {
-        if (cb_ins_ld_u64(b + 0x98) == cb_ins_ld_u64(b + 0xa0)) { ws->rej_wire_none++; return 0; }
-        net = cb_ins_ld_ptr(b + 0xb8);
-        if (!net) { ws->rej_wire_none++; return 0; }
-        ws->wire_red++;
-    } else {
-        if (cb_ins_ld_u64(b + 0x120) == cb_ins_ld_u64(b + 0x128)) { ws->rej_wire_none++; return 0; }
-        net = cb_ins_ld_ptr(b + 0x140);
-        if (!net) { ws->rej_wire_none++; return 0; }
-        ws->wire_grn++;
-    }
+
+    int has_wire = (cb_ins_ld_u64(b + 0x98) != cb_ins_ld_u64(b + 0xa0)) ||
+                   (cb_ins_ld_u64(b + 0x120) != cb_ins_ld_u64(b + 0x128));
+    const uint8_t *rnet = (b[0x29] == 1U) ? cb_ins_ld_ptr(b + 0xb8) : NULL;
+    const uint8_t *gnet = (b[0x2a] == 1U) ? cb_ins_ld_ptr(b + 0x140) : NULL;
+    if (rnet && gnet) ws->wire_both++;
+    else if (rnet) ws->wire_red++;
+    else if (gnet) ws->wire_grn++;
+    else ws->wire_none++;
 
     uint64_t last = cb_ins_ld_u64(b + 0x160);
-    int r_net = (net[0x28] != 0U);
-    int r_tk  = (last == tick) || (last == tick - 1ULL);
-    int r_dir = (b[0x1d9] != 0U);
-    int refresh = r_net || r_tk || r_dir;
-    if (!refresh) {
+    int r_net = has_wire && ((rnet && rnet[0x28] != 0U) || (gnet && gnet[0x28] != 0U));
+    int r_tk  = has_wire && ((last == tick) || (last == tick - 1ULL));
+    int outer_refresh = r_net || r_tk;
+    if (outer_refresh && b[0x20d] != 0U) { ws->rej_set_filters++; return 0; }
+
+    int circ_active = (b[0x1b8] == 1U) && has_wire;
+    int r_dir = circ_active && (b[0x1d9] != 0U);
+    int cond_refresh = outer_refresh || r_dir;
+    if (!cond_refresh) {
         ws->no_refresh++;
     } else {
         if (r_net) ws->ref_net_chg++;
@@ -462,62 +490,77 @@ static int cb_ins_classify_ro(const uint8_t *b, uint64_t tick, const uint8_t cmp
     int c = 0;
     int vlen_ok_v1 = 1;
     int cmp_ok_v1 = 1;
-    if (refresh) {
-        uint32_t id = cb_ins_ld_u32(b + 0x1bc);
-        if ((uint16_t)id == 0U) { ws->rej_zero_id++; return 0; }
-        if ((id & 0xff0000U) == 0x20000U) { ws->rej_virt_sig++; return 0; }
-        if (b[0x1c8] != 0U) { ws->rej_rhs_sig++; return 0; }
-        uint8_t cmp_idx = b[0x1c4];
-        ws->cmp_hist[(cmp_idx < 6U) ? cmp_idx : 6U]++;
-        if (cmp_idx >= 6U) { ws->rej_cmp_nz++; return 0; }
-        if (cmp_idx != 0U) cmp_ok_v1 = 0;
-
-        const uint8_t *a = cb_ins_ld_ptr(net + 0x10);
-        const uint8_t *z = cb_ins_ld_ptr(net + 0x18);
-        size_t n = 0;
-        if (a != z) {
-            if ((uintptr_t)z < (uintptr_t)a || (((uintptr_t)z - (uintptr_t)a) & 7U) != 0U) {
-                ws->rej_vlen_gt9++;
-                return 0;
-            }
-            n = (size_t)(((uintptr_t)z - (uintptr_t)a) >> 3);
-        }
-        if (n == 0U) ws->vlen_hist[0]++;
-        else if (n <= 4U) ws->vlen_hist[1]++;
-        else if (n <= 9U) ws->vlen_hist[2]++;
-        else if (n <= 32U) ws->vlen_hist[3]++;
-        else ws->vlen_hist[4]++;
-        if (n > 9U) vlen_ok_v1 = 0;
-
-        int32_t x = 0;
-        uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
-        if (!cb_ins_lookup_any(a, z, key, &x)) return 0;
-        c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
-        if (c < 0) return 0;
+    if (!circ_active) {
+        if (b[0x1f9] != 0U) { ws->rej_state_trans++; return 0; }
     } else {
-        c = (int)b[0x1d8];
-        if ((unsigned)c > 1U) { ws->rej_bad_bool++; return 0; }
+        if (cond_refresh) {
+            uint32_t id = cb_ins_ld_u32(b + 0x1bc);
+            if ((uint16_t)id == 0U) { ws->rej_zero_id++; return 0; }
+            if ((id & 0xff0000U) == 0x20000U) { ws->rej_virt_sig++; return 0; }
+            if (b[0x1c8] != 0U) { ws->rej_rhs_sig++; return 0; }
+            uint8_t cmp_idx = b[0x1c4];
+            ws->cmp_hist[(cmp_idx < 6U) ? cmp_idx : 6U]++;
+            if (cmp_idx >= 6U) { ws->rej_cmp_nz++; return 0; }
+            if (cmp_idx != 0U) cmp_ok_v1 = 0;
+
+            size_t max_n = 0;
+            if (rnet) {
+                const uint8_t *a = cb_ins_ld_ptr(rnet + 0x10);
+                const uint8_t *z = cb_ins_ld_ptr(rnet + 0x18);
+                if (a != z) {
+                    if ((uintptr_t)z < (uintptr_t)a || (((uintptr_t)z - (uintptr_t)a) & 7U) != 0U) return 0;
+                    max_n = (size_t)(((uintptr_t)z - (uintptr_t)a) >> 3);
+                }
+            }
+            if (max_n == 0U) ws->vlen_hist[0]++;
+            else if (max_n <= 4U) ws->vlen_hist[1]++;
+            else if (max_n <= 9U) ws->vlen_hist[2]++;
+            else if (max_n <= 32U) ws->vlen_hist[3]++;
+            else ws->vlen_hist[4]++;
+            if (max_n > 9U) vlen_ok_v1 = 0;
+
+            int32_t x = 0;
+            uint32_t key = (id << 8) | (uint32_t)b[0x1c0];
+            if (!cb_ins_get_value(rnet, gnet, key, &x)) return 0;
+            c = cb_ins_eval_cmp(cmp_op[cmp_idx], x, cb_ins_ld_i32(b + 0x1cc));
+            if (c < 0) return 0;
+        } else {
+            c = (int)b[0x1d8];
+            if ((unsigned)c > 1U) { ws->rej_bad_bool++; return 0; }
+        }
+        if (b[0x1f9] != (uint8_t)(1 + c)) {
+            ws->rej_state_trans++;
+            return 0;
+        }
     }
 
-    if (b[0x1f9] != (uint8_t)(1 + c)) {
-        ws->rej_state_trans++;
-        return 0;
+    if (outer_refresh && b[0x228] == 1U) {
+        uint32_t sid = cb_ins_ld_u32(b + 0x22c);
+        uint32_t skey = (sid << 8) | (uint32_t)b[0x230];
+        int32_t sval = 0;
+        if (!cb_ins_get_value(rnet, gnet, skey, &sval)) return 0;
+        int clamped = (sval < 2) ? 1 : ((sval >= 255) ? 255 : sval);
+        const uint8_t *ent = cb_ins_ld_ptr(b + 0x8);
+        if (!ent || ent[0x219] != (uint8_t)clamped) {
+            ws->rej_stk_chg++;
+            return 0;
+        }
     }
 
     *out_ext = 1;
     ws->ext_elig++;
-    if (red_in == 1U && cmp_ok_v1 && vlen_ok_v1) {
+    if (!circ_active) ws->elig_nocirc++;
+    if (b[0x228] == 1U) ws->elig_stk++;
+    if (circ_active && b[0x20d] == 0U && b[0x228] == 0U &&
+        rnet && !gnet && (cb_ins_ld_u64(b + 0x98) != cb_ins_ld_u64(b + 0xa0)) &&
+        cmp_ok_v1 && vlen_ok_v1) {
         *out_v1 = 1;
         ws->v1_elig++;
-    } else if (!cmp_ok_v1) {
-        ws->rej_cmp_nz++;
-    } else if (!vlen_ok_v1) {
-        ws->rej_vlen_gt9++;
     }
 
     if (expected_snap) {
         memcpy(expected_snap, b, CB_INS_OBJ_SIZE);
-        if (refresh) {
+        if (circ_active && cond_refresh) {
             expected_snap[0x1d8] = (uint8_t)c;
             expected_snap[0x1d9] = 0U;
         }
@@ -563,8 +606,13 @@ static void fa_cb_ins_format_stats(char *buf, size_t cap) {
         sum.rej_cmp_nz += w->rej_cmp_nz;
         sum.rej_vlen_gt9 += w->rej_vlen_gt9;
         sum.rej_state_trans += w->rej_state_trans;
+        sum.rej_stk_chg += w->rej_stk_chg;
+        sum.elig_nocirc += w->elig_nocirc;
+        sum.elig_stk += w->elig_stk;
         sum.wire_red += w->wire_red;
         sum.wire_grn += w->wire_grn;
+        sum.wire_both += w->wire_both;
+        sum.wire_none += w->wire_none;
         sum.no_refresh += w->no_refresh;
         sum.ref_net_chg += w->ref_net_chg;
         sum.ref_tick += w->ref_tick;
@@ -613,20 +661,23 @@ static void fa_cb_ins_format_stats(char *buf, size_t cap) {
             (sum.total_items > sum.ins_items) ? (double)sum.other_cyc / (double)(sum.total_items - sum.ins_items) : 0.0);
     if ((size_t)n < cap)
         n += snprintf(buf + n, cap - (size_t)n,
-            "[FA CB INS REJ] inact=%lu nocirc=%lu logi=%lu reval=%lu filt=%lu hand=%lu stk=%lu out=%lu wboth=%lu wnone=%lu bbool=%lu zid=%lu vsig=%lu rhss=%lu cmpnz=%lu vgt9=%lu trans=%lu\n",
+            "[FA CB INS REJ] inact=%lu nocirc=%lu logi=%lu reval=%lu filt=%lu hand=%lu stk=%lu stk_chg=%lu out=%lu wboth=%lu wnone=%lu bbool=%lu zid=%lu vsig=%lu rhss=%lu cmpnz=%lu vgt9=%lu trans=%lu | enocirc=%lu estk=%lu\n",
             (unsigned long)sum.rej_inactive, (unsigned long)sum.rej_no_circ_en,
             (unsigned long)sum.rej_logistics, (unsigned long)sum.rej_reval,
             (unsigned long)sum.rej_set_filters, (unsigned long)sum.rej_hand_read,
-            (unsigned long)sum.rej_set_stack, (unsigned long)sum.rej_out_vec,
+            (unsigned long)sum.rej_set_stack, (unsigned long)sum.rej_stk_chg,
+            (unsigned long)sum.rej_out_vec,
             (unsigned long)sum.rej_wire_both, (unsigned long)sum.rej_wire_none,
             (unsigned long)sum.rej_bad_bool, (unsigned long)sum.rej_zero_id,
             (unsigned long)sum.rej_virt_sig, (unsigned long)sum.rej_rhs_sig,
             (unsigned long)sum.rej_cmp_nz, (unsigned long)sum.rej_vlen_gt9,
-            (unsigned long)sum.rej_state_trans);
+            (unsigned long)sum.rej_state_trans,
+            (unsigned long)sum.elig_nocirc, (unsigned long)sum.elig_stk);
     if ((size_t)n < cap)
         n += snprintf(buf + n, cap - (size_t)n,
-            "[FA CB INS DIST] wire=[r=%lu,g=%lu] ref=[no=%lu,net=%lu,tk=%lu,dir=%lu] cmp=[%lu,%lu,%lu,%lu,%lu,%lu,%lu] vlen=[0:%lu,1-4:%lu,5-9:%lu,10-32:%lu,>32:%lu]\n",
+            "[FA CB INS DIST] wire=[r=%lu,g=%lu,rg=%lu,no=%lu] ref=[no=%lu,net=%lu,tk=%lu,dir=%lu] cmp=[%lu,%lu,%lu,%lu,%lu,%lu,%lu] vlen=[0:%lu,1-4:%lu,5-9:%lu,10-32:%lu,>32:%lu]\n",
             (unsigned long)sum.wire_red, (unsigned long)sum.wire_grn,
+            (unsigned long)sum.wire_both, (unsigned long)sum.wire_none,
             (unsigned long)sum.no_refresh, (unsigned long)sum.ref_net_chg,
             (unsigned long)sum.ref_tick, (unsigned long)sum.ref_dirty,
             (unsigned long)sum.cmp_hist[0], (unsigned long)sum.cmp_hist[1],

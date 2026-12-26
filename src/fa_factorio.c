@@ -910,6 +910,7 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
         const uint8_t *code = (const uint8_t *)upd_addr;
         int got_call = 0, got_1f9 = 0, got_20e = 0, got_20c = 0, got_20d = 0, got_228 = 0;
         int got_29 = 0, got_2a = 0, got_160 = 0;
+        int got_22c = 0, got_getval_call = 0, got_ent8 = 0, got_ent219 = 0;
         uint32_t out_mask = 0;
         for (size_t pos = 0; pos < upd_len; ) {
             X86Insn ins;
@@ -920,9 +921,13 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
             if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
                 uintptr_t tgt = upd_addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
                 if (tgt == cmp_addr) got_call = 1;
+                else if (tgt == getval_addr) got_getval_call = 1;
             } else if (ins.op_class == 1 && ins.op == 0x38 && ins.reg == 0 &&
                        ins.mem_base == 14 && ins.has_disp && ins.disp == 0x1f9) {
                 got_1f9 = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x38 && ins.reg == 0 &&
+                       ins.mem_base == 1 && ins.has_disp && ins.disp == 0x219) {
+                got_ent219 = 1;
             } else if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
                        ins.mem_base == 14 && ins.has_disp && ins.has_imm) {
                 if (ins.disp == 0x20e && ins.imm == 1) got_20e = 1;
@@ -938,11 +943,14 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
                 else if (ins.disp == 0x210) out_mask |= 4U;
                 else if (ins.disp == 0x218) out_mask |= 8U;
                 else if (ins.reg == 0 && ins.disp == 0x160) got_160 = 1;
+                else if (ins.reg == 0 && ins.disp == 0x22c) got_22c = 1;
+                else if (ins.reg == 1 && ins.disp == 0x8) got_ent8 = 1;
             }
             pos += ins.len;
         }
         if (!got_call || !got_1f9 || !got_20e || !got_20c || !got_20d || !got_228 ||
-            out_mask != 0x0fU || !got_29 || !got_2a || !got_160) {
+            out_mask != 0x0fU || !got_29 || !got_2a || !got_160 ||
+            !got_22c || !got_getval_call || !got_ent8 || !got_ent219) {
             return 0;
         }
     }
@@ -1015,7 +1023,7 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
         const uint8_t *code = (const uint8_t *)getval_addr;
         int got_grn_net = 0, got_grn_en = 0, got_red_net = 0, got_red_en = 0;
         int got_vec_beg = 0, got_vec_end = 0, got_sar3 = 0, got_cmp10 = 0;
-        int got_key_cmp = 0, got_val_load = 0;
+        int got_key_cmp = 0, got_val_load = 0, got_add_sum = 0;
         for (size_t pos = 0; pos < getval_len; ) {
             X86Insn ins;
             if (!x86_decode_insn(code + pos, getval_len - pos, &ins) || ins.len == 0) {
@@ -1046,12 +1054,15 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
             } else if (ins.op_class == 1 && ins.op == 0x8b && ins.reg == 0 &&
                        ins.mem_base == 2 && ins.has_disp && ins.disp == 4) {
                 got_val_load = 1;
+            } else if (ins.op_class == 1 && ins.op == 0x01 && ins.mod == 3 &&
+                       ins.reg == 7 && ins.rm == 0) {
+                got_add_sum = 1;
             }
             pos += ins.len;
         }
         if (!got_grn_net || !got_grn_en || !got_red_net || !got_red_en ||
             !got_vec_beg || !got_vec_end || !got_sar3 || !got_cmp10 ||
-            !got_key_cmp || !got_val_load) {
+            !got_key_cmp || !got_val_load || !got_add_sum) {
             return 0;
         }
     }

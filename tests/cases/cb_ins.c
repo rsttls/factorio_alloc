@@ -175,8 +175,66 @@ static void test_cb_ins_guards(void) {
         memcpy(buf, base, 576);
         buf[nz_guards[i]] = 1U;
         CHECK(fa_test_cb_ins_try(buf, 100ULL, 1, cmp_op) == 0, "cb_ins v1 guard 0x%zx", nz_guards[i]);
-        CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 0, "cb_ins ext guard 0x%zx", nz_guards[i]);
+        if (nz_guards[i] != 0x228) {
+            CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 0, "cb_ins ext guard 0x%zx", nz_guards[i]);
+        }
     }
+    // Factorio 2.1 default: both b[0x29] and b[0x2a] set to 1 with only red net connected
+    memcpy(buf, base, 576);
+    buf[0x2a] = 1U;
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 1, cmp_op) == 1, "cb_ins v1 accepts default flags with red-only net");
+    memcpy(buf, base, 576);
+    buf[0x2a] = 1U;
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext accepts default flags with red-only net");
+    // Dual connected networks: v1 rejects, ext sums (with 32-bit wrap)
+    {
+        uint8_t gnet[192], gsigs[16];
+        memset(gnet, 0, sizeof(gnet));
+        uint32_t k = 1U << 8;
+        int32_t v = 5;
+        memcpy(gsigs, &k, 4);
+        memcpy(gsigs + 4, &v, 4);
+        uint8_t *gptr = gsigs, *gend = gsigs + 8;
+        memcpy(gnet + 0x10, &gptr, 8);
+        memcpy(gnet + 0x18, &gend, 8);
+        uintptr_t gnp = (uintptr_t)gnet;
+        memcpy(buf, base, 576);
+        buf[0x2a] = 1U;
+        memcpy(buf + 0x140, &gnp, 8);
+        buf[0x1f9] = 2U; // 5 > 0 -> c=1 -> state=2
+        CHECK(fa_test_cb_ins_try(buf, 100ULL, 1, cmp_op) == 0, "cb_ins v1 rejects dual connected nets");
+        CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext handles dual connected nets");
+    }
+    // nocirc (b[0x1b8]==0): state 0 eligible, state 1 rejected
+    memcpy(buf, base, 576);
+    buf[0x1b8] = 0U;
+    buf[0x1f9] = 0U;
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 1, cmp_op) == 0, "cb_ins v1 rejects nocirc");
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext accepts nocirc state 0");
+    buf[0x1f9] = 1U;
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 0, "cb_ins ext rejects nocirc state 1");
+    // stack-size (b[0x228]==1): quiet passes; active passes iff ent[0x219] == clamped
+    {
+        uint8_t ent[0x240];
+        memset(ent, 0, sizeof(ent));
+        ent[0x219] = 1U;
+        uintptr_t ep = (uintptr_t)ent;
+        memcpy(buf, base, 576);
+        buf[0x228] = 1U;
+        memcpy(buf + 0x8, &ep, 8);
+        CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext accepts active unchanged stk=1");
+        ent[0x219] = 2U;
+        CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 0, "cb_ins ext rejects active changed stk");
+        net[0x28] = 0U;
+        CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext accepts quiet stk");
+        net[0x28] = 1U;
+    }
+    // quiet filter (b[0x20d]==1): quiet passes, active rejected
+    memcpy(buf, base, 576);
+    buf[0x20d] = 1U;
+    net[0x28] = 0U;
+    CHECK(fa_test_cb_ins_try(buf, 100ULL, 3, cmp_op) == 1, "cb_ins ext accepts quiet filt");
+    net[0x28] = 1U;
     // Special virtual signal (kind 2)
     memcpy(buf, base, 576);
     uint32_t vsig = 0x20001U;
