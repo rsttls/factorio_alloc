@@ -416,6 +416,23 @@ uint8_t fa_test_get_surface_tag(void) {
     return tls_surface_tag;
 }
 
+uint32_t fa_test_page_of(const void *p) {
+    if (!pool_base || !p) return 0;
+    uintptr_t off = (uintptr_t)p - (uintptr_t)pool_base;
+    if (off >= __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE)) return 0;
+    return (uint32_t)(off >> PAGE_SHIFT);
+}
+
+uint32_t fa_test_zone1_start_page(void) {
+    return zone1_start_page;
+}
+
+void fa_test_mark_arena_churn(int aid) {
+    if (aid >= 0 && aid < MAX_ARENAS) {
+        arena_is_churn[aid] = 1;
+    }
+}
+
 
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"

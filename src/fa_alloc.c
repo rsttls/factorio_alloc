@@ -45,9 +45,13 @@ static int ensure_init(void) {
         cfg_cb_d3        = env_flag("FA_CB_D3",        4);
         cfg_en_opt       = env_flag("FA_EN_OPT",       0);
         cfg_surf_part    = env_flag("FA_SURF_PART",    0);
+        cfg_pack_21      = env_flag("FA_PACK_21",      0);
+        cfg_churn_iso    = env_flag("FA_CHURN_ISO",    0);
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 3) cfg_en_opt = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
+        if (cfg_pack_21 < 0 || cfg_pack_21 > 3) cfg_pack_21 = 0;
+        if (cfg_churn_iso < 0 || cfg_churn_iso > 2) cfg_churn_iso = 0;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
         if (cfg_cb_d1 < 0) cfg_cb_d1 = 0;
@@ -151,6 +155,17 @@ static int ensure_init(void) {
         pool_huge_failed = (cfg_pool_gb <= 0) ? 1 : 0;
 
         pool_total_pages = (uint32_t)(mapped_sz >> PAGE_SHIFT);
+        if (cfg_churn_iso > 0) {
+            if (pool_huge_budget >= (2ULL << 30)) {
+                zone1_start_page = (uint32_t)((pool_huge_budget - (1ULL << 30)) >> PAGE_SHIFT);
+            } else if (pool_total_pages >= 64U) {
+                uint32_t half = pool_total_pages >> 1;
+                if (half > 4096U) half = 4096U;
+                zone1_start_page = half;
+            } else {
+                zone1_start_page = 0;
+            }
+        }
         page_bm_set_range(0, pool_total_pages);
 
         if (base && !cfg_lazy && cfg_pool_gb > 0) {
@@ -195,9 +210,11 @@ static int ensure_init(void) {
             384,                 // 64B-aligned (6*64): Container (384 B)
             416,                 // exact 16B fit: ElectricPole (408 B)
             448,                 // 64B-aligned (7*64): Turret (440 B), Lua (448 B)
+            (cfg_pack_21 == 1 || cfg_pack_21 == 3) ? (464 | SLOT_EXACT) : 448, // Linux 2.1.28 Pipe/AsteroidCollector (464 B)
             480,                 // exact fit: Sprite (480 B)
             496,                 // exact fit: Loader (496 B)
             cfg_color ? 576 : 512, // odd-64B (9*64): colors 512B deques AND 64B-aligns Assembler (536B) & Splitter (552B)!
+            (cfg_pack_21 == 1 || cfg_pack_21 == 3) ? (624 | SLOT_EXACT) : (cfg_color ? 576 : 512), // Linux 2.1.28 Loader (592 B), Lab (616 B)
             cfg_a600 ? 640 : (608 | SLOT_EXACT),  // Inserter (600 B), 4*152B FluidBox vector (608 B)
             640,                 // Unit (632 B), Sprite (640 B)
             704,
@@ -443,7 +460,7 @@ static void on_load(void) {
         if (cfg_en_opt > 0) install_en_detours();
         if (cfg_surf_part > 0) install_surf_detours();
     }
-    if (!func_arena_table) sym_release();
+    if (!func_arena_table && cfg_churn_iso == 0 && cfg_pack_21 < 2) sym_release();
     remap_exe_huge_segments();
     if (cfg_wtls && pthread_key_create(&wtls_key, wtls_flush_thread) == 0) {
         __atomic_store_n(&wtls_key_ready, 1, __ATOMIC_RELEASE);
@@ -483,7 +500,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) surf=%d(on=%d,n=%u)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) en=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -498,7 +515,8 @@ static void on_exit_stats(void) {
         cfg_huge_text, (double)huge_text_bytes / (1024.0 * 1024.0),
         cfg_cb_opt, cfg_cb_batch, cfg_cb_d1, cfg_cb_d2, cfg_cb_d3, cb_detour_active,
         cb_write_active, fa_cbm.goocb_state_off, cfg_en_opt, en_detour_active,
-        cfg_surf_part, surf_detour_active, surf_stat_surfaces);
+        cfg_surf_part, surf_detour_active, surf_stat_surfaces,
+        cfg_pack_21, cfg_churn_iso, stat_churn_arenas, zone1_start_page);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
@@ -541,6 +559,24 @@ static void on_exit_stats(void) {
 // ============================================================================
 // Call-Site Lookup & Automatic Promotion
 // ============================================================================
+static int is_antialias_256_sym(const char *name) {
+    if (!name) return 0;
+    return strstr(name, "8Asteroid") != NULL || strstr(name, "12LogisticCell") != NULL;
+}
+
+static int is_churn_sym(const char *name) {
+    if (!name) return 0;
+    static const char *const kChurn[] = {
+        "8Asteroid", "10Projectile", "17AsteroidCollector6update",
+        "14ItemSpoilQueue", "_Rb_tree", "12CompactDeque",
+        "9Explosion", "8Particle", "Smoke", "4Beam", "11FluidStream"
+    };
+    for (size_t i = 0; i < sizeof(kChurn) / sizeof(kChurn[0]); i++) {
+        if (strstr(name, kChurn[i]) != NULL) return 1;
+    }
+    return 0;
+}
+
 static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
     if (cfg_promote <= 0 || !pc_table) return nursery_arena[bclass];
 
@@ -618,7 +654,16 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
                 }
                 if (aid == 0xFFFFU && next_arena < MAX_ARENAS) {
                     aid = next_arena;
-                    init_arena(aid, (uint8_t)bclass, class_slots[bclass], caller, 0);
+                    uint32_t slot_sz = class_slots[bclass];
+                    const char *sname = se ? sym_name_at(se->name_off) : NULL;
+                    if (cfg_pack_21 >= 2 && slot_sz == 256U && is_antialias_256_sym(sname)) {
+                        slot_sz = 320U;
+                    }
+                    init_arena(aid, (uint8_t)bclass, slot_sz, caller, 0);
+                    if (cfg_churn_iso > 0 && is_churn_sym(sname)) {
+                        arena_is_churn[aid] = 1;
+                        __atomic_fetch_add(&stat_churn_arenas, 1U, __ATOMIC_RELAXED);
+                    }
                     if (fkey) func_arena_insert(fkey, aid);
                     __atomic_store_n(&next_arena, (uint16_t)(aid + 1U), __ATOMIC_RELEASE);
                 }
@@ -668,19 +713,21 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
     Arena *a = &arenas[aid];
     futex_lock(&a->lock);
 
+    int is_churn = (cfg_churn_iso > 0) && arena_is_churn[aid];
     uint32_t pidx;
     if (__builtin_expect(a->avail_len == 0, 0)) {
         uint32_t spages = a->min_slab_pages;
         if (cfg_geom_slab > 0 && !a->is_nursery) {
-            uint32_t max_p = (cfg_geom_slab >= 2) ? 32U : 16U;
+            uint32_t max_p = is_churn ? 4U : ((cfg_geom_slab >= 2) ? 32U : 16U);
             uint32_t shift = (a->slabs_minted < 5U) ? a->slabs_minted : 5U;
             spages <<= shift;
             if (spages > max_p) spages = max_p;
         }
-        int32_t np = pool_alloc_pages(spages, NULL);
+        uint32_t min_pg = is_churn ? zone1_start_page : 0U;
+        int32_t np = pool_alloc_pages_from(spages, min_pg, NULL);
         if (__builtin_expect(np < 0 && spages > a->min_slab_pages, 0)) {
             spages = a->min_slab_pages;
-            np = pool_alloc_pages(spages, NULL);
+            np = pool_alloc_pages_from(spages, min_pg, NULL);
         }
         if (__builtin_expect(np < 0, 0)) {
             futex_unlock(&a->lock);
@@ -759,7 +806,7 @@ static void *arena_alloc_aligned(uint16_t aid, size_t req_size, int zero, size_t
         pidx = a->avail_heap[0];
         // Stay on the slab of the previous allocation while it has room.
         // cur_pidx is reset under the arena lock once that slab empties, so it is always ours
-        if (cfg_next_fit && a->cur_pidx != 0xFFFFFFFFU) {
+        if (cfg_next_fit && !(cfg_churn_iso >= 2 && is_churn) && a->cur_pidx != 0xFFFFFFFFU) {
             PageMeta *cm = &page_metas[a->cur_pidx];
             if (cm->free_count > 0U) pidx = a->cur_pidx;
         }
@@ -924,8 +971,9 @@ static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageM
     // With cfg_recycle_hyst=1, retain a single initial slab of small scratch arenas
     // (peak_pages <= min_slab_pages) so 0->1->0 scratch arenas never thrash pool_lock + bitmap refills,
     // while arenas that grew larger still recycle 100% back to the pool.
-    int can_recycle_last = cfg_full_recycle && !a->is_nursery && pm->num_slots >= 32U &&
-                           (!cfg_recycle_hyst || a->peak_pages > a->min_slab_pages);
+    int can_recycle_last = (cfg_churn_iso >= 2 && arena_is_churn[aid]) ||
+                           (cfg_full_recycle && !a->is_nursery && pm->num_slots >= 32U &&
+                            (!cfg_recycle_hyst || a->peak_pages > a->min_slab_pages));
     if (fc == pm->num_slots && (a->avail_len > 1U || can_recycle_last)) {
         arena_heap_remove(a, head);
         a->live_pages -= spages;

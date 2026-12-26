@@ -84,6 +84,9 @@ FA_TEST_HOOK int    fa_test_cb_detour_run(int mode, int writes, int batch, int d
                                           int *out_visits, int *out_finishes, int *out_errors);
 FA_TEST_HOOK void    fa_test_set_surface_tag(uint8_t tag);
 FA_TEST_HOOK uint8_t fa_test_get_surface_tag(void);
+FA_TEST_HOOK uint32_t fa_test_page_of(const void *p);
+FA_TEST_HOOK uint32_t fa_test_zone1_start_page(void);
+FA_TEST_HOOK void     fa_test_mark_arena_churn(int aid);
 #ifdef __cplusplus
 }
 #endif

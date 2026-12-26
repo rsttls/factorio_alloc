@@ -224,6 +224,11 @@ static int            en_detour_active = 0;
 static int            cfg_surf_part    = 0;  // 0=off, 1=all>=64B, 2=classes>=240B, 3=Surface::load only >=64B
 static int            surf_detour_active = 0;
 static __thread __attribute__((tls_model("initial-exec"))) uint8_t tls_surface_tag;
+static int            cfg_pack_21      = 0;  // 0=off, 1=tight 464/624 slots, 2=256->320 Asteroid/LogisticCell, 3=both
+static int            cfg_churn_iso    = 0;  // 0=off, 1=Zone-1 + 4p cap, 2=+no next_fit + aggressive recycle
+static uint8_t        arena_is_churn[MAX_ARENAS];
+static uint32_t       zone1_start_page = 0;
+static uint32_t       stat_churn_arenas = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;

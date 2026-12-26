@@ -128,84 +128,98 @@ static int materialize_1g_slices(uint32_t s0, uint32_t s1) {
     return ok;
 }
 
-// Allocate `npages` contiguous 64 KiB pages at the lowest available physical offset
-static int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
+// Allocate `npages` contiguous 64 KiB pages at the lowest available offset >= min_page
+// (falls back to [0 .. min_page) if the tail region is full).
+static int32_t pool_alloc_pages_from(uint32_t npages, uint32_t min_page, int *is_fresh) {
     if (npages == 0 || npages > pool_total_pages) return -1;
+    if (min_page >= pool_total_pages || min_page > pool_total_pages - npages) min_page = 0;
     uint32_t alloc_p = 0;
     int fresh = 0;
 
     futex_lock(&pool_lock);
 
-    if (npages == 1) {
-        uint32_t l1_cnt = (pool_total_pages + 4095U) >> 12;
-        for (uint32_t g = 0; g < l1_cnt; g++) {
-            uint64_t l1 = page_bm_l1[g];
-            if (!l1) continue;
-            uint32_t w = (g << 6) + (uint32_t)__builtin_ctzll(l1);
-            uint32_t b = (uint32_t)__builtin_ctzll(page_bm_l2[w]);
-            uint32_t p = (w << 6) + b;
-            if (p >= pool_total_pages) break;
-            uint32_t prev_hw = pool_high_water;
-            page_bm_clear_free(p);
-            if (p + 1 > pool_high_water) pool_high_water = p + 1;
-            pool_live_pages += 1U;
-            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
-            alloc_p = p;
-            fresh = (p >= prev_hw);
-            futex_unlock(&pool_lock);
-            goto got_pages;
-        }
-        futex_unlock(&pool_lock);
-        return -1;
-    }
+    for (int pass = 0; pass < (min_page > 0 ? 2 : 1); pass++) {
+        uint32_t start = (pass == 0) ? min_page : 0;
+        uint32_t end   = (pass == 0) ? pool_total_pages : (min_page + npages - 1U);
+        if (end > pool_total_pages) end = pool_total_pages;
+        if (end < npages) continue;
 
-    // Multi-page contiguous scan using L1 summary words and word-at-a-time run checks
-    uint32_t limit = pool_total_pages;
-    uint32_t p = 0;
-    while (p <= limit - npages) {
-        uint32_t g = p >> 12;
-        if (page_bm_l1[g] == 0) {
-            p = (g + 1U) << 12;
-            continue;
-        }
-        uint32_t w = p >> 6;
-        uint64_t word = page_bm_l2[w] >> (p & 63U);
-        if (word == 0) {
-            p = (w + 1U) << 6;
-            continue;
-        }
-        p += (uint32_t)__builtin_ctzll(word);
-        if (p > limit - npages) break;
-
-        uint32_t rem = npages;
-        uint32_t cur = p;
-        int ok = 1;
-        while (rem > 0) {
-            uint32_t cw = cur >> 6;
-            uint32_t cb = cur & 63U;
-            uint32_t need = 64U - cb;
-            if (need > rem) need = rem;
-            uint64_t shifted = page_bm_l2[cw] >> cb;
-            uint64_t mask = (need == 64U) ? ~0ULL : ((1ULL << need) - 1ULL);
-            if ((shifted & mask) != mask) {
-                uint32_t fail_off = (uint32_t)__builtin_ctzll(~shifted);
-                p = cur + fail_off + 1U;
-                ok = 0;
-                break;
+        if (npages == 1) {
+            uint32_t p = start;
+            while (p < end) {
+                uint32_t g = p >> 12;
+                if (page_bm_l1[g] == 0) {
+                    p = (g + 1U) << 12;
+                    continue;
+                }
+                uint32_t w = p >> 6;
+                uint64_t word = page_bm_l2[w] >> (p & 63U);
+                if (word == 0) {
+                    p = (w + 1U) << 6;
+                    continue;
+                }
+                p += (uint32_t)__builtin_ctzll(word);
+                if (p >= end) break;
+                uint32_t prev_hw = pool_high_water;
+                page_bm_clear_free(p);
+                if (p + 1 > pool_high_water) pool_high_water = p + 1;
+                pool_live_pages += 1U;
+                if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
+                alloc_p = p;
+                fresh = (p >= prev_hw);
+                futex_unlock(&pool_lock);
+                goto got_pages;
             }
-            cur += need;
-            rem -= need;
+            continue;
         }
-        if (ok) {
-            uint32_t prev_hw = pool_high_water;
-            page_bm_clear_range(p, npages);
-            if (p + npages > pool_high_water) pool_high_water = p + npages;
-            pool_live_pages += npages;
-            if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
-            alloc_p = p;
-            fresh = (p >= prev_hw);
-            futex_unlock(&pool_lock);
-            goto got_pages;
+
+        // Multi-page contiguous scan using L1 summary words and word-at-a-time run checks
+        uint32_t p = start;
+        while (p <= end - npages) {
+            uint32_t g = p >> 12;
+            if (page_bm_l1[g] == 0) {
+                p = (g + 1U) << 12;
+                continue;
+            }
+            uint32_t w = p >> 6;
+            uint64_t word = page_bm_l2[w] >> (p & 63U);
+            if (word == 0) {
+                p = (w + 1U) << 6;
+                continue;
+            }
+            p += (uint32_t)__builtin_ctzll(word);
+            if (p > end - npages) break;
+
+            uint32_t rem = npages;
+            uint32_t cur = p;
+            int ok = 1;
+            while (rem > 0) {
+                uint32_t cw = cur >> 6;
+                uint32_t cb = cur & 63U;
+                uint32_t need = 64U - cb;
+                if (need > rem) need = rem;
+                uint64_t shifted = page_bm_l2[cw] >> cb;
+                uint64_t mask = (need == 64U) ? ~0ULL : ((1ULL << need) - 1ULL);
+                if ((shifted & mask) != mask) {
+                    uint32_t fail_off = (uint32_t)__builtin_ctzll(~shifted);
+                    p = cur + fail_off + 1U;
+                    ok = 0;
+                    break;
+                }
+                cur += need;
+                rem -= need;
+            }
+            if (ok) {
+                uint32_t prev_hw = pool_high_water;
+                page_bm_clear_range(p, npages);
+                if (p + npages > pool_high_water) pool_high_water = p + npages;
+                pool_live_pages += npages;
+                if (pool_live_pages > pool_peak_pages) pool_peak_pages = pool_live_pages;
+                alloc_p = p;
+                fresh = (p >= prev_hw);
+                futex_unlock(&pool_lock);
+                goto got_pages;
+            }
         }
     }
 
@@ -235,6 +249,10 @@ got_pages:;
     }
     if (is_fresh) *is_fresh = fresh;
     return (int32_t)alloc_p;
+}
+
+static inline int32_t pool_alloc_pages(uint32_t npages, int *is_fresh) {
+    return pool_alloc_pages_from(npages, 0, is_fresh);
 }
 
 static void pool_free_pages(uint32_t start_page, uint32_t npages) {
