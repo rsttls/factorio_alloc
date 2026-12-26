@@ -37,7 +37,7 @@ static size_t   eol_opt_tramp_off;
 
 static inline int eol_insn_len(const uint8_t *code, size_t max_len) {
     X86Insn ins;
-    return x86_decode_insn(code, max_len, &ins);
+    return x86_decode_insn(code, max_len, &ins) ? (int)ins.len : 0;
 }
 
 static int fa_eol_find_bridges(const uint8_t *code, size_t len, uintptr_t base,
@@ -771,3 +771,26 @@ static void install_eol_opt_detours(void) {
     }
     eol_opt_count = ok;
 }
+
+#ifdef FA_TESTING
+int fa_test_find_eol_bridges(const uint8_t *code, size_t len, uintptr_t base,
+                             const uintptr_t syms8[8],
+                             uintptr_t out_entries[8], uintptr_t out_exits[8]) {
+    FaEolSyms syms;
+    syms.inserter_upd   = syms8[0];
+    syms.crafting_upd   = syms8[1];
+    syms.lab_perf       = syms8[2];
+    syms.ent_deact      = syms8[3];
+    syms.asteroid_upd   = syms8[4];
+    syms.projectile_upd = syms8[5];
+    syms.acoll_upd      = syms8[6];
+    syms.radar_upd      = syms8[7];
+    FaEolBridge br[EOL_NUM_BRIDGES];
+    int n = fa_eol_find_bridges(code, len, base, &syms, br);
+    for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
+        out_entries[i] = br[i].valid ? br[i].entry_addr : 0;
+        out_exits[i]   = br[i].valid ? br[i].exit_addr  : 0;
+    }
+    return n;
+}
+#endif

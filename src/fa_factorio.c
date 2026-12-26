@@ -1503,7 +1503,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "surf:ld=%d,up=%d", fa_surf.load_valid, fa_surf.update_valid);
     }
-    if ((cfg_repack > 0 || cfg_scout > 0) && (size_t)n < cap) {
+    if ((cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0) && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,

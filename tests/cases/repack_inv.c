@@ -43,6 +43,10 @@ static uint8_t *alloc_inv_buf(FakeInv *inv, uint16_t cap, uint32_t tag, void *it
     return data;
 }
 
+typedef int (*fa_test_find_eol_bridges_fn)(const uint8_t *code, size_t len, uintptr_t base,
+                                            const uintptr_t syms8[8],
+                                            uintptr_t out_entries[8], uintptr_t out_exits[8]);
+
 int main(void) {
     int mode = getenv("FA_REPACK") ? atoi(getenv("FA_REPACK")) : 1;
     fa_test_setup_fake_eol(2, 0x58, 0x50);
@@ -137,7 +141,11 @@ int main(void) {
                     const Elf64_Sym *syms = (const Elf64_Sym *)(img + sym_sh->sh_offset);
                     const char *strtab = (const char *)(img + sh[sym_sh->sh_link].sh_offset);
                     size_t nsyms = sym_sh->sh_size / sizeof(Elf64_Sym);
-                    int ok_inv = 0, ok_eol = 0, ok_sld = 0, ok_sup = 0;
+                    int ok_inv = 0, ok_eol = 0, ok_sld = 0, ok_sup = 0, ok_bridges = 0;
+                    const uint8_t *eol_code = NULL;
+                    size_t eol_sz = 0;
+                    uintptr_t eol_base = 0;
+                    uintptr_t syms8[8] = {0};
                     for (size_t i = 0; i < nsyms; i++) {
                         if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC || syms[i].st_size < 14) continue;
                         const char *nm = strtab + syms[i].st_name;
@@ -159,21 +167,55 @@ int main(void) {
                                 str == 0x58 && cnt == 0x50 &&
                                 fa_test_prologue_len(code, sz) >= 14) {
                                 ok_eol = 1;
+                                eol_code = code;
+                                eol_sz = sz;
+                                eol_base = (uintptr_t)syms[i].st_value;
                             }
                         } else if (strcmp(nm, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
                             if (fa_test_prologue_len(code, sz) >= 14) ok_sld = 1;
                         } else if (strcmp(nm, "_ZN7Surface6updateEv") == 0) {
                             if (fa_test_prologue_len(code, sz) >= 14) ok_sup = 1;
+                        } else if (strcmp(nm, "_ZN8Inserter6updateEv") == 0) {
+                            syms8[0] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN15CraftingMachine6updateEv") == 0) {
+                            syms8[1] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN3Lab15performResearchEv") == 0) {
+                            syms8[2] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
+                            syms8[3] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN8Asteroid6updateEv") == 0) {
+                            syms8[4] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN10Projectile6updateEv") == 0) {
+                            syms8[5] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN17AsteroidCollector6updateEv") == 0) {
+                            syms8[6] = (uintptr_t)syms[i].st_value;
+                        } else if (strcmp(nm, "_ZN5Radar6updateEv") == 0) {
+                            syms8[7] = (uintptr_t)syms[i].st_value;
                         }
                     }
-                    if (!ok_inv || !ok_eol || !ok_sld || !ok_sup) {
-                        fprintf(stderr, "FAIL real 2.1.28 decode: inv=%d eol=%d surf_ld=%d surf_up=%d\n",
-                                ok_inv, ok_eol, ok_sld, ok_sup);
+                    if (eol_code) {
+                        fa_test_find_eol_bridges_fn find_fn =
+                            (fa_test_find_eol_bridges_fn)dlsym(RTLD_DEFAULT, "fa_test_find_eol_bridges");
+                        uintptr_t ent[8] = {0}, ext[8] = {0};
+                        int nf = find_fn ? find_fn(eol_code, eol_sz, eol_base, syms8, ent, ext) : 0;
+                        static const uintptr_t exp_off[8] = {
+                            0x3e2, 0x843, 0xcf0, 0x1fdf, 0x60c5, 0x4e35, 0x5f74, 0x5275
+                        };
+                        if (nf == 8) {
+                            ok_bridges = 1;
+                            for (int b = 0; b < 8; b++) {
+                                if (ent[b] - eol_base != exp_off[b]) ok_bridges = 0;
+                            }
+                        }
+                    }
+                    if (!ok_inv || !ok_eol || !ok_sld || !ok_sup || !ok_bridges) {
+                        fprintf(stderr, "FAIL real 2.1.28 decode: inv=%d eol=%d surf_ld=%d surf_up=%d eol_bridges=%d\n",
+                                ok_inv, ok_eol, ok_sld, ok_sup, ok_bridges);
                         munmap(img, (size_t)st.st_size);
                         close(efd);
                         return 1;
                     }
-                    printf("PASS real 2.1.28 offline decode (inv=%d eol=%d surf_ld=%d surf_up=%d)\n",
+                    printf("PASS real 2.1.28 offline decode (inv=%d eol=%d surf_ld=%d surf_up=%d eol_bridges=8)\n",
                            ok_inv, ok_eol, ok_sld, ok_sup);
                 }
                 munmap(img, (size_t)st.st_size);
