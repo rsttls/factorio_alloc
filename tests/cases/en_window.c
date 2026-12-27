@@ -1,17 +1,13 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
-#include <elf.h>
-#include <fcntl.h>
+#include "factorio_image.h"
 #include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-static int (*p_decode)(const uint8_t *, size_t, uintptr_t, uintptr_t, uint32_t[14]);
+static int (*p_decode)(const uint8_t *, size_t, uintptr_t, uintptr_t, uint32_t[14], uintptr_t, size_t);
 static int (*p_diag_run)(void *, void **, uint32_t, uint32_t *, uint64_t[24]);
 
 static void die(const char *msg) {
@@ -38,69 +34,24 @@ typedef struct {
 #define PUT(obj, off, T, val) (*(T *)((obj)->bytes + (off)) = (val))
 
 static void test_real_elf_decoder(void) {
-    const char *path = "/home/rsttls/tmp/factorio_linux";
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        printf("  (skipping real ELF check: %s not readable)\n", path);
-        return;
-    }
-    struct stat st;
-    if (fstat(fd, &st) != 0) die("fstat factorio_linux");
-    size_t fsz = (size_t)st.st_size;
-    uint8_t *base = mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (base == MAP_FAILED) die("mmap factorio_linux");
-
-    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)base;
-    const Elf64_Shdr *sh = (const Elf64_Shdr *)(base + eh->e_shoff);
-    const Elf64_Shdr *sym_sh = NULL;
-    for (uint16_t i = 0; i < eh->e_shnum; i++) {
-        if (sh[i].sh_type == SHT_SYMTAB) { sym_sh = &sh[i]; break; }
-    }
-    if (!sym_sh) die("no symtab in factorio_linux");
-    const Elf64_Shdr *str_sh = &sh[sym_sh->sh_link];
-    const Elf64_Sym *syms = (const Elf64_Sym *)(base + sym_sh->sh_offset);
-    size_t nsyms = sym_sh->sh_size / sizeof(Elf64_Sym);
-    const char *strtab = (const char *)(base + str_sh->sh_offset);
-
-    uintptr_t enm_va = 0, gd_va = 0;
+    TestImage im;
+    if (!load_factorio_image(&im)) return;
+    uintptr_t enm_addr = 0, gd_addr = 0;
     size_t enm_len = 0;
-    for (size_t i = 0; i < nsyms; i++) {
-        if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC) continue;
-        const char *name = strtab + syms[i].st_name;
-        if (strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
-            enm_va = syms[i].st_value;
-            enm_len = syms[i].st_size;
-        } else if (strcmp(name, "_ZN19ElectricSourceGroup9getDemandEv") == 0) {
-            gd_va = syms[i].st_value;
+    for (size_t i = 0; i < im.count; ++i) {
+        const Elf64_Sym *sym = &im.symbols[i];
+        if (ELF64_ST_TYPE(sym->st_info) != STT_FUNC) continue;
+        const char *name = im.names + sym->st_name;
+        if (!strcmp(name, "_ZN22ElectricNetworkManager6updateEj")) {
+            enm_addr = (uintptr_t)im.image + sym->st_value;
+            enm_len = sym->st_size;
+        } else if (!strcmp(name, "_ZN19ElectricSourceGroup9getDemandEv")) {
+            gd_addr = (uintptr_t)im.image + sym->st_value;
         }
     }
-    if (!enm_va || !gd_va || !enm_len) die("symbols not found in factorio_linux");
-
-    // Map with exact virtual address spacing (file offset == vaddr for .rodata and .text in ET_DYN)
-    // Use base pointer directly since file offsets for .rodata and .text are 1:1 with vaddr in Factorio ELF.
-    const Elf64_Phdr *ph = (const Elf64_Phdr *)(base + eh->e_phoff);
-    uintptr_t max_end = 0;
-    for (uint16_t i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_LOAD) {
-            uintptr_t e = ph[i].p_vaddr + ph[i].p_memsz;
-            if (e > max_end) max_end = e;
-        }
-    }
-    uint8_t *vimg = mmap(NULL, 0x03000000ULL, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (vimg == MAP_FAILED) die("mmap vimg");
-    for (uint16_t i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type != PT_LOAD) continue;
-        if (ph[i].p_vaddr >= 0x03000000ULL) continue;
-        size_t cp = ph[i].p_filesz;
-        if (ph[i].p_vaddr + cp > 0x03000000ULL) cp = 0x03000000ULL - ph[i].p_vaddr;
-        memcpy(vimg + ph[i].p_vaddr, base + ph[i].p_offset, cp);
-    }
-
-    uintptr_t enm_addr = (uintptr_t)(vimg + enm_va);
-    uintptr_t gd_addr  = (uintptr_t)(vimg + gd_va);
+    if (!enm_addr || !gd_addr || !enm_len) die("missing energy symbols");
     uint32_t f[14] = {0};
-    if (!p_decode((const uint8_t *)enm_addr, enm_len, enm_addr, gd_addr, f)) {
+    if (!p_decode((const uint8_t *)enm_addr, enm_len, enm_addr, gd_addr, f, (uintptr_t)im.image, im.size)) {
         die("real Factorio 2.1.28 fa_decode_enm_window failed");
     }
     if (f[0] != 0x90U) die("mgr_busy_off != 0x90");
@@ -119,15 +70,17 @@ static void test_real_elf_decoder(void) {
     }
 
     // Negative decoder checks
-    if (p_decode((const uint8_t *)enm_addr, enm_len, enm_addr, gd_addr + 0x100U, f)) {
+    if (p_decode((const uint8_t *)enm_addr, enm_len, enm_addr, gd_addr + 0x100U, f, (uintptr_t)im.image, im.size)) {
         die("negative check: wrong gd_addr should fail");
     }
-    if (p_decode((const uint8_t *)enm_addr, 0x200U, enm_addr, gd_addr, f)) {
+    if (p_decode((const uint8_t *)enm_addr, 0x200U, enm_addr, gd_addr, f, (uintptr_t)im.image, im.size)) {
         die("negative check: truncated buffer should fail");
     }
 
-    munmap(vimg, 0x03000000ULL);
-    munmap(base, fsz);
+    if (p_decode((const uint8_t *)enm_addr, enm_len, enm_addr, gd_addr, f, enm_addr, enm_len)) {
+        die("out-of-image jump table should fail");
+    }
+    unload_factorio_image(&im);
 }
 
 static void init_group(FakeGroup *g, uint8_t prio, uint8_t *buf, size_t nsrc,

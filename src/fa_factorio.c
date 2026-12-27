@@ -1161,7 +1161,9 @@ static int fa_decode_esg_getdemand(const uint8_t *code, size_t len, uintptr_t ad
         pos += ins.len;
     }
     if (!have_lim || n_src != 2 || !have_buf || !have_bsz || !have_str) return 0;
-    if (se_off != sb_off + 8U || bsz_off != buf_off + 8U || stride != 48U) return 0;
+    if (sb_off > 4096 || se_off != sb_off + 8U || stride != 48U ||
+        buf_off > stride - 16U || bsz_off != buf_off + 8U ||
+        da_off > 4096 || dr_off > 4096 || vb_off > 4096 || lim_off > 4096) return 0;
 
     int have_dt = 0;
     uint32_t dt_off = 0;
@@ -1176,7 +1178,7 @@ static int fa_decode_esg_getdemand(const uint8_t *code, size_t len, uintptr_t ad
         }
         pos += ins.len;
     }
-    if (!have_dt) return 0;
+    if (!have_dt || dt_off > 4096 || ((sb_off | dr_off | lim_off | dt_off | buf_off) & 7U)) return 0;
 
     out->gd_addr           = addr;
     out->gd_len            = len;
@@ -1320,7 +1322,7 @@ static int fa_enm_check_nocall_handler(const uint8_t *code, size_t len, uintptr_
 }
 
 static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_addr,
-                                uintptr_t gd_addr, FaEnInfo *out) {
+                                uintptr_t gd_addr, FaImage image, FaEnInfo *out) {
     if (!code || len < 0x350U || !gd_addr || !out) return 0;
     size_t scan = (len < 0x450U) ? len : 0x450U;
 
@@ -1334,6 +1336,7 @@ static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_
     int32_t  node_delta = 0;
     int mgr_reg = -1, net_reg = -1, sub_node_reg = -1, grp_vec_reg = -1;
     uintptr_t jt_addr = 0, loop_next_addr = 0;
+    int have_dispatch = 0;
 
     int pend_lea_nets_dist = 0; uint32_t pend_lea_nets_off = 0;
     int pend_lea_subs_dist = 0; uint32_t pend_lea_subs_off = 0;
@@ -1475,6 +1478,7 @@ static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_
             }
         } else if (have_jt && pend_jt_dist > 0) {
             if (ins.op_class == 1 && ins.op == 0xff && ins.mod == 3 && (ins.reg & 7U) == 4U) {
+                have_dispatch = 1;
                 break;
             }
         }
@@ -1483,11 +1487,12 @@ static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_
 
     if (!have_busy || !have_mgr || !have_nets || !have_subs || !have_sub_grps ||
         !have_delta || !have_grp_subs || !have_parent || !have_prio || !have_pmax ||
-        !have_jt || !have_loop_next) {
+        !have_jt || !have_dispatch || !have_loop_next) {
         return 0;
     }
     if (loop_next_addr < base_addr || loop_next_addr >= base_addr + len) return 0;
 
+    if (!fa_image_contains(image, jt_addr, (pmax + 1U) * sizeof(int32_t), PF_R)) return 0;
     uint32_t gd_mask = 0U, nc_mask = 0U;
     for (uint32_t p = 0U; p <= pmax; p++) {
         int32_t rel = 0;
@@ -2192,7 +2197,10 @@ static void fa_factorio_discover(void) {
                 fa_en.enm_upd_addr  = eaddr;
                 fa_en.enm_upd_len   = elen;
                 fa_en.enm_upd_valid = 1;
-                (void)fa_decode_enm_window((const uint8_t *)eaddr, elen, eaddr, fa_en.gd_addr, &fa_en);
+                if (cfg_en_window) {
+                    (void)fa_decode_enm_window((const uint8_t *)eaddr, elen, eaddr,
+                                               fa_en.gd_addr, image, &fa_en);
+                }
             }
         }
     }

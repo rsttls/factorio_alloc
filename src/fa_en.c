@@ -2576,10 +2576,13 @@ __attribute__((target("avx2"))) void   fa_test_en_dense_ud(void *g, double f, vo
 uint64_t fa_test_en_sparse_mismatches(void) { return en_sp_stat_verify_mismatch; }
 
 int fa_test_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_addr,
-                              uintptr_t gd_addr, uint32_t out_fields[14]) {
+                              uintptr_t gd_addr, uint32_t out_fields[14],
+                              uintptr_t image_base, size_t image_len) {
     FaEnInfo info;
     memset(&info, 0, sizeof(info));
-    if (!fa_decode_enm_window(code, len, base_addr, gd_addr, &info)) return 0;
+    Elf64_Phdr ph = {.p_type = PT_LOAD, .p_flags = PF_R, .p_filesz = image_len};
+    FaImage image = {image_base, &ph, 1};
+    if (!fa_decode_enm_window(code, len, base_addr, gd_addr, image, &info)) return 0;
     if (out_fields) {
         out_fields[0]  = info.mgr_busy_off;
         out_fields[1]  = info.mgr_nets_off;
