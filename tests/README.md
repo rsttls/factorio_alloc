@@ -7,6 +7,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 ```bash
 cd tests
 make test            # build everything and run the quick suite, about a minute
+make opts            # energy, entity and radar tests with GCC, UBSan and Clang
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # quick tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
@@ -21,6 +22,20 @@ is still the old default of 65530 raise it with
 
 `cases/` holds the test programs, `lib/` the shared headers and the test build
 of the allocator.
+
+## Factorio 2.1.28 correctness checks
+
+The normal suites use synthetic inputs and work without a game installation.
+To also check the entity loops and electric network decoder against a **local
+Linux 2.1.28 executable with symbols**, run the following from the repository root.
+
+```bash
+FA_TEST_FACTORIO=/absolute/path/to/bin/x64/factorio make -C tests opts
+```
+
+These tests load a private copy of the ELF segments without executing the game.
+They check the expected offsets and reject truncated or modified layouts.
+The runner skips the SIMD and radar cases when AVX2 or BMI2 is unavailable.
 
 ## Builds
 
@@ -80,6 +95,10 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks. Working update functions are accepted in three layouts and refused when they make another call, pass other arguments, skip a behavior or touch other memory |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
+| `eol_opt` | entity loop signatures, changed instructions, truncation, Lab deactivation and energy updates, optional checks of all eight 2.1.28 loops |
+| `en_sparse` | dense and sparse energy results, partial-power rounding, vector tails, changed parameters and replay verification |
+| `en_window` | network traversal, subnetwork boundaries, worker dispatch and replay in modes 1, 3, 4 and 5, fork and thread cleanup |
+| `radar_opt`, `radar_scan` | chart lookup stub, Morton keys, ordered and column scans, map boundaries and native fallback |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two

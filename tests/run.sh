@@ -48,6 +48,28 @@ run() {
 
 T=FA_FORCE_INIT=1
 
+suite_opts() {
+    local lib=$1 mode
+    run "$lib eol_opt" 60 "$lib" "$T" -- $B/eol_opt
+    run "$lib en_window" 60 "$lib" "$T" -- $B/en_window
+    if grep -qw avx2 /proc/cpuinfo; then
+        run "$lib en_sparse" 60 "$lib" "$T" -- $B/en_sparse
+        for mode in 1 4 5; do
+            run "$lib en_window mode $mode" 60 "$lib" "$T" -- $B/en_window "$mode"
+        done
+    else
+        echo "  SKIP  energy SIMD tests require AVX2"
+        skip=$((skip + 4))
+    fi
+    if grep -qw bmi2 /proc/cpuinfo; then
+        run "$lib radar_opt" 60 "$lib" "$T" -- $B/radar_opt
+        run "$lib radar_scan" 60 "$lib" "$T" -- $B/radar_scan
+    else
+        echo "  SKIP  radar tests require BMI2"
+        skip=$((skip + 2))
+    fi
+}
+
 suite_quick() {
     echo "== entry point prologues"
     run "no stack realignment in entry points" 60 none -- ./check_prologue.sh \
@@ -124,11 +146,7 @@ suite_quick() {
     run "sym grouping stripped"      300 libfa_test.so $T FA_SYM=1 -- $B/sym_grouping_stripped 0
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
-    run "eol_opt"                              60 libfa_test.so $T -- $B/eol_opt
-    run "en_sparse"                            60 libfa_test.so $T -- $B/en_sparse
-    run "en_window"                            60 libfa_test.so $T -- $B/en_window
-    run "radar_opt"                            60 libfa_test.so $T -- $B/radar_opt
-    run "radar_scan"                           60 libfa_test.so $T -- $B/radar_scan
+    suite_opts libfa_test.so
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
@@ -167,6 +185,7 @@ suite_full() {
 
     for lib in libfa_ubsan.so libfa_clang.so; do
         echo "== $lib"
+        suite_opts "$lib"
         run "$lib api"                            600 $lib $T -- $B/api
         run "$lib invalid_free"                   600 $lib $T -- $B/invalid_free
         run "$lib random_single seed 7"           900 $lib $T -- $B/random_single 7 200000
@@ -332,13 +351,14 @@ suite_huge() {
 }
 
 case "$MODE" in
+    opts)   for lib in libfa_test.so libfa_ubsan.so libfa_clang.so; do suite_opts "$lib"; done ;;
     quick)  suite_quick ;;
     full)   suite_quick; suite_full ;;
     matrix) suite_matrix ;;
     smoke)  suite_smoke ;;
     huge)   suite_huge ;;
     all)    suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
-    *)      echo "unknown mode $MODE, use quick, full, matrix, smoke, huge or all"; exit 2 ;;
+    *)      echo "unknown mode $MODE, use opts, quick, full, matrix, smoke, huge or all"; exit 2 ;;
 esac
 
 echo
