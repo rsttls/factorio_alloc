@@ -257,6 +257,7 @@ void fa_cbm_update_impl(void *cbm_ptr, uint32_t worker_idx, CbProfile profile,
             cb_prefetch_batch(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out, profile, write_state);
         }
         finish_fn(mt_out, start);
+        if (layout.gcc_batches && len == count - start) return;
     }
 }
 
@@ -280,10 +281,17 @@ static cb_worker_fn cb_select_update(void) {
     return fa_cbm_update_full_nta;
 }
 
+static void cb_claim_worker(void *manager) {
+    size_t *next = (size_t *)((uint8_t *)manager + fa_cbm.worker_off);
+    size_t worker = __atomic_fetch_add(next, 1, __ATOMIC_SEQ_CST);
+    cb_select_update()(manager, (uint32_t)worker);
+}
+
 static void install_cbm_detour(void) {
     if (!cfg_target_proc || cfg_cb_opt <= 0) return;
     cb_worker_fn update = cb_select_update();
-    if (fa_cbm.valid && install_detour_replace(fa_cbm.addr, fa_cbm.func_len, (void *)update)) {
+    void *entry = fa_cbm.worker_off ? (void *)cb_claim_worker : (void *)update;
+    if (fa_cbm.valid && install_detour_replace(fa_cbm.addr, fa_cbm.func_len, entry)) {
         cb_write_active = update == fa_cbm_update_full_nta_write;
         cb_detour_active = 1;
     } else {

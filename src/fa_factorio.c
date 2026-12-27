@@ -547,6 +547,8 @@ typedef struct {
     CbmValue         reg[16], stack[CBM_SLOTS], mem;
     int              flags, zf, cf;   // flags is 0 for none, 1 for only zf, 2 for both
     uint64_t         tick, output, count, next;
+    uint32_t         worker;
+    int              claimed_worker;
     uint64_t         others;          // what other workers claim after each batch
     uint64_t         start, cur, end; // the claimed batch
     int              batches, open;   // an open batch waits for finish
@@ -574,8 +576,15 @@ static int cbm_is(const CbmRun *r, int reg, uint64_t v) {
 
 static int cbm_address(const CbmRun *r, const X86Insn *ins, uint64_t *addr) {
     const int base = ins->has_sib ? ins->sib_base : ins->rm;
-    if ((ins->mod == 0 && (base & 7) == 5) || !r->reg[base].known) return 0;
-    *addr = r->reg[base].v + (uint64_t)(int64_t)ins->disp;
+    if (ins->mod == 0 && (base & 7) == 5) {
+        // GCC scales an index with LEA using a SIB without a base.
+        if (!r->cbm->gcc_batches || !ins->has_sib || ins->op_class != 1 || ins->op != 0x8d)
+            return 0;
+        *addr = (uint64_t)(int64_t)ins->disp;
+    } else {
+        if (!r->reg[base].known) return 0;
+        *addr = r->reg[base].v + (uint64_t)(int64_t)ins->disp;
+    }
     if (!ins->has_sib || ins->sib_index == RSP) return 1; // no index
     *addr += r->reg[ins->sib_index].v * ins->sib_scale;
     return r->reg[ins->sib_index].known;
@@ -704,7 +713,24 @@ static int cbm_step(CbmRun *r) {
         if (!taken) return CBM_NEXT;
         return ins.has_modrm ? cbm_set(r, reg, rm->v) : cbm_jump(r, ins.imm);
     }
+    if (r->cbm->gcc_batches && ins.op_class == 2 && op == 0x92) {
+        // setb dl; mov %rax,-0x40(%rbp); movzbl %dl,%edx. Evaluate the
+        // complete sequence so no other use of the partial register passes.
+        if (r->flags != 2 || r->len - at < 10 || !r->reg[RBP].known || !r->reg[RAX].known ||
+            memcmp(r->code + at, "\x0f\x92\xc2\x48\x89\x45\xc0\x0f\xb6\xd2", 10)) return CBM_REFUSE;
+        if (!cbm_set(r, cbm_memory(r, r->reg[RBP].v - 0x40), r->reg[RAX].v)) return CBM_REFUSE;
+        r->seen[at + 3] |= CBM_REACHED;
+        r->seen[at + 7] |= CBM_REACHED;
+        r->pos = at + 10;
+        return cbm_set(r, &r->reg[RDX], r->cf);
+    }
     if (ins.op_class == 2 && op == 0xc1 && ins.has_lock && w64) { // xadd
+        if (r->cbm->worker_off && addr == CBM_PTR(CBM_MANAGER) + r->cbm->worker_off) {
+            if (r->claimed_worker || r->batches || !reg->known || reg->v != 1) return CBM_REFUSE;
+            r->claimed_worker = 1;
+            r->flags = 0;
+            return cbm_set(r, reg, r->worker);
+        }
         return addr == CBM_PTR(CBM_MANAGER) + r->cbm->atomic_off ? cbm_claim(r, reg) : CBM_REFUSE;
     }
     if (ins.op_class != 1 || ins.has_lock) return CBM_REFUSE;
@@ -738,6 +764,9 @@ static int cbm_step(CbmRun *r) {
     }
     if (!rm) return CBM_REFUSE;
     if (op == 0xff && ext == 2U) {
+        // A vtable in RCX is the base of this call, not a fourth argument.
+        if (r->cbm->gcc_batches && ins.mem_base == RCX && cbm_is(r, RCX, CBM_PTR(CBM_VTABLE)))
+            r->reg[RCX].known = 0;
         return rm->known && rm->v == CBM_PTR(CBM_METHOD) ? cbm_visit(r) : CBM_REFUSE;
     }
     if (!w64) {
@@ -772,6 +801,8 @@ static int cbm_step(CbmRun *r) {
         return rm->known ? cbm_set(r, reg, rm->v * imm.v) : CBM_REFUSE;
     case 0xc1: // shr and sar
         r->flags = 0;
+        if (r->cbm->gcc_batches && ext == 4U && rm->known && imm.v == 3)
+            return cbm_set(r, rm, rm->v << 3);
         if (!rm->known || (ext != 5U && ext != 7U)) return CBM_REFUSE;
         return cbm_set(r, rm, ext == 5U ? rm->v >> (imm.v & 63U) : (uint64_t)((int64_t)rm->v >> (imm.v & 63U)));
     }
@@ -793,13 +824,14 @@ static int fa_cbm_same_work(const uint8_t *code, size_t len, uintptr_t base_addr
             .code = code, .len = len, .addr = base_addr, .cbm = cbm, .seen = seen,
             .tick = i & 1U ? 0xfedcba9876543210ULL : 0x0123456789abcdefULL,
             .output = CBM_PTR(CBM_OUTPUT) + (uint64_t)worker * cbm->mt_stride,
-            .count = count, .next = next, .others = (i & 1U) * 8U,
+            .worker = worker, .count = count, .next = next, .others = (i & 1U) * 8U,
         };
         r.reg[RDI] = (CbmValue){ CBM_PTR(CBM_MANAGER), 1 };
-        r.reg[RSI] = (CbmValue){ 0x5a5a5a5a00000000ULL | worker, 1 };
+        if (!cbm->worker_off) r.reg[RSI] = (CbmValue){ 0x5a5a5a5a00000000ULL | worker, 1 };
         r.reg[RSP] = (CbmValue){ CBM_TOP, 1 };
         int state = CBM_NEXT;
         for (int steps = 0; state == CBM_NEXT && steps < 10000; steps++) state = cbm_step(&r);
+        if (cbm->worker_off && !r.claimed_worker) return 0;
         if (state != CBM_RETURN || !r.batches || r.open || (r.next < r.count && r.start < r.count)) return 0;
     }
     // An instruction or a condition that no run needed could do anything
@@ -810,6 +842,26 @@ static int fa_cbm_same_work(const uint8_t *code, size_t len, uintptr_t base_addr
         if (seen[pos] != all && !x86_is_nop(&ins)) return 0;
         pos += ins.len;
     }
+    return 1;
+}
+
+// GCC computes the 56-byte output stride as (8 * worker - worker) * 8.
+// The older overload takes no worker argument. It claims an output slot
+// before the first batch. Require the complete interpreter check in both cases.
+static int fa_decode_gcc_cbm(const uint8_t *code, size_t len, uintptr_t base, uintptr_t finish,
+                             int claim, FaCbmInfo *out) {
+    if (!code || !finish || len < 64 || len > 4096) return 0;
+    if (claim ? memcmp(code + 0x19, "\xf0\x48\x0f\xc1\x57\x48", 6)
+              : memcmp(code + 3, "\x48\x8d\x14\xc5\0\0\0\0\x48\x29\xc2", 11)) return 0;
+    FaCbmInfo layout = {
+        .addr = base, .func_len = len, .finish_addr = finish,
+        .begin_off = 8, .end_off = 16, .tick_off = 0x38, .atomic_off = 0x40, .vt_idx = 2,
+        .mt_out_off = claim ? 0x50 : 0x48, .mt_stride = 56, .worker_off = claim ? 0x48 : 0,
+        .gcc_batches = 1
+    };
+    if (!fa_cbm_same_work(code, len, base, &layout)) return 0;
+    layout.valid = 1;
+    *out = layout;
     return 1;
 }
 
@@ -918,6 +970,25 @@ static uint32_t fa_decode_goocb_state(const uint8_t *code, size_t len,
 
 static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, FaCbmInfo *out) {
     if (!code || len < 64U || !out || delta >= 0 || delta == INT32_MIN) return 0;
+    // GCC saves this in RBX and clears the dirty flag before storing AL.
+    // Require both guarded wire loads and bound the state within the object.
+    if (out->gcc_batches && len >= 0xc3 && !memcmp(code+9,"\x48\x89\xfb",3) &&
+        !memcmp(code+0x76,"\x48\x8b\x83\xc8\0\0\0\x48\x85\xc0\x74\x06\x80\x78\x20\0\x75\x1e"
+                          "\x48\x8b\x83\x50\x01\0\0\x48\x85\xc0\x74\x06\x80\x78\x20\0\x75\x0c",36) &&
+        code[0xb1] == 0xe8 && !memcmp(code+0xb6,"\xc6\x83",2) &&
+        !memcmp(code+0xbc,"\0\x88\x83",3)) {
+        uint32_t state, dirty;
+        memcpy(&dirty,code+0xb8,4);
+        memcpy(&state,code+0xbf,4);
+        if (state < 0x158 || (uint64_t)state + 2 > (uint32_t)(-delta) || dirty != state + 1)
+            return 0;
+        out->goocb_delta = delta;
+        out->goocb_red_off = 0xc8;
+        out->goocb_grn_off = 0x150;
+        out->goocb_state_off = state;
+        out->goocb_valid = 1;
+        return 1;
+    }
     size_t scan = (len < 512U) ? len : 512U;
     uint32_t found[2] = {0, 0};
     int nf = 0;
@@ -2081,7 +2152,7 @@ static void fa_factorio_discover(void) {
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     FaImage image = fa_main_image();
-    const SymEntry *s_cbm = NULL;
+    const SymEntry *s_cbm = NULL, *s_claim = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
@@ -2104,6 +2175,8 @@ static void fa_factorio_discover(void) {
                                sym_table[i].end - sym_table[i].start, PF_R | PF_X)) continue;
         if (!s_cbm && strcmp(name, "_ZN22ControlBehaviorManager6updateEj") == 0) {
             s_cbm = &sym_table[i];
+        } else if (!s_claim && strcmp(name, "_ZN22ControlBehaviorManager6updateEv") == 0) {
+            s_claim = &sym_table[i];
         } else if (!s_fin && strcmp(name, "_ZN20MultithreadingOutput6finishEm") == 0) {
             s_fin = &sym_table[i];
         } else if (!s_goocb_cmp && strcmp(name, "_ZN27GenericOnOffControlBehavior17computeOnOffStateE7MapTick") == 0) {
@@ -2154,14 +2227,16 @@ static void fa_factorio_discover(void) {
         }
     }
 
+    if (!s_cbm) s_cbm = s_claim;
     if (s_cbm && s_fin) {
         uintptr_t addr = exe_load_bias + (uintptr_t)s_cbm->start;
         size_t flen = (size_t)(s_cbm->end - s_cbm->start);
         uintptr_t fin_addr = exe_load_bias + (uintptr_t)s_fin->start;
         fa_cbm.addr     = addr;
         fa_cbm.func_len = flen;
-        if (fa_decode_cbm_code((const uint8_t *)addr, flen, addr, fin_addr, &fa_cbm) &&
-            s_goocb_cmp && s_goocb_thn) {
+        if (s_cbm == s_claim || !fa_decode_cbm_code((const uint8_t *)addr, flen, addr, fin_addr, &fa_cbm))
+            (void)fa_decode_gcc_cbm((const uint8_t *)addr, flen, addr, fin_addr, s_cbm == s_claim, &fa_cbm);
+        if (fa_cbm.valid && s_goocb_cmp && s_goocb_thn) {
             const char *tname = sym_name_at(s_goocb_thn->name_off);
             const char *p = tname + 5;
             int32_t d = 0;

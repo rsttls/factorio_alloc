@@ -375,6 +375,8 @@ typedef struct {
     uint32_t  mt_out_off;
     uint32_t  mt_stride;
     uint32_t  atomic_off;
+    uint32_t  worker_off; // nonzero when update() claims its own output index
+    int       gcc_batches; // final non-empty batch also ends the worker
     uint32_t  vt_idx;
     int32_t   goocb_delta;
     uint32_t  goocb_red_off;

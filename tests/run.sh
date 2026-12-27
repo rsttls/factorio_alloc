@@ -50,6 +50,7 @@ T=FA_FORCE_INIT=1
 
 suite_opts() {
     local lib=$1 mode
+    run "$lib cb_layout" 60 "$lib" "$T" -- $B/cb_layout
     run "$lib eol_opt" 60 "$lib" "$T" -- $B/eol_opt
     run "$lib en_window" 60 "$lib" "$T" -- $B/en_window
     if grep -qw avx2 /proc/cpuinfo; then

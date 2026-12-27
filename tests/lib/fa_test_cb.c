@@ -378,3 +378,56 @@ int fa_test_cb_detour_run(int mode, int writes, int batch, int d1, int d2, int d
     munmap(tpage, 4096);
     return 0;
 }
+
+// Exercise both manager ABIs on a private, non-executable ELF image.
+int fa_test_cb_layout(const uint8_t *code, size_t len, uintptr_t finish, int claim) {
+    FaCbmInfo info = {0};
+    if (!claim && fa_decode_cbm_code(code, len, (uintptr_t)code, finish, &info)) return 1;
+    return fa_decode_gcc_cbm(code, len, (uintptr_t)code, finish, claim, &info);
+}
+
+static void cb_claim_finish(void *output, size_t start) {
+    size_t *counts = output;
+    counts[0]++;
+    counts[1] = start;
+}
+
+static void cb_claim_visit(void *behavior, uint64_t tick, void *output) {
+    (void)behavior;
+    size_t *counts = output;
+    if (tick == 0x123456789ULL) counts[2]++;
+}
+
+int fa_test_cb_claim(void) {
+    struct {
+        void **begin, **end;
+        uint64_t tick;
+        size_t next, worker;
+        void *out;
+    } manager;
+    size_t outputs[3][7] = {0};
+    cb_update_fn vt[] = {cb_claim_visit};
+    cb_update_fn *behavior = vt;
+    void *list[70];
+    for (size_t i = 0; i < 70; ++i) list[i] = &behavior;
+    manager = (typeof(manager)){list, list + 70, 0x123456789ULL, 0, 1, outputs};
+
+    FaCbmInfo saved = fa_cbm;
+    int opt = cfg_cb_opt, batch = cfg_cb_batch;
+    cfg_cb_opt = 3;
+    cfg_cb_batch = 64;
+    fa_cbm = (FaCbmInfo){
+        .begin_off = offsetof(typeof(manager), begin), .end_off = offsetof(typeof(manager), end),
+        .tick_off = offsetof(typeof(manager), tick), .mt_out_off = offsetof(typeof(manager), out),
+        .atomic_off = offsetof(typeof(manager), next), .worker_off = offsetof(typeof(manager), worker),
+        .mt_stride = sizeof(outputs[0]), .finish_addr = (uintptr_t)cb_claim_finish, .gcc_batches = 1
+    };
+    cb_claim_worker(&manager);
+    cb_claim_worker(&manager);
+    fa_cbm = saved;
+    cfg_cb_opt = opt;
+    cfg_cb_batch = batch;
+    return manager.worker == 3 && manager.next == 192 && !outputs[0][0] &&
+           outputs[1][0] == 2 && outputs[1][1] == 64 && outputs[1][2] == 70 &&
+           outputs[2][0] == 1 && outputs[2][1] == 128 && !outputs[2][2];
+}
