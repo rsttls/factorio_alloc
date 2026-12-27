@@ -217,7 +217,11 @@ static inline int fa_rscan_prepare(const uint8_t *chart, const uint8_t *radar,
 
     const uint64_t *req_b = (const uint64_t *)fa_rscan_read_ptr_at(chart, fa_radar_scan.chart_req_beg_off);
     const uint64_t *req_e = (const uint64_t *)fa_rscan_read_ptr_at(chart, fa_radar_scan.chart_req_end_off);
-    uint64_t words = (req_b == req_e) ? 0ULL : (uint64_t)(((intptr_t)req_e - (intptr_t)req_b) >> 3);
+    // Never turn a reversed or partial range into a huge unsigned word count.
+    uintptr_t bytes = (uintptr_t)req_e - (uintptr_t)req_b;
+    if ((uintptr_t)req_e < (uintptr_t)req_b || (bytes && !req_b) ||
+        ((uintptr_t)req_b | bytes) % sizeof(uint64_t)) return 0;
+    uint64_t words = bytes / sizeof(uint64_t);
 
     *out_bits  = req_b;
     *out_words = words;

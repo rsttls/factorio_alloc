@@ -187,6 +187,18 @@ int main(void) {
     memcpy(chart + info.chart_req_end_off, &re, 8);
 
     static const int modes[4] = {1, 3, 4, 5};
+    // A reversed pending-bit range must fall back before indexing the bitset.
+    const uint64_t *bad_end = bits;
+    const uint64_t *bad_begin = bits + 1;
+    memcpy(chart + info.chart_req_beg_off, &bad_begin, 8);
+    memcpy(chart + info.chart_req_end_off, &bad_end, 8);
+    for (int m = 0; m < 4; m++) {
+        uint64_t kind = 0, pos = 0;
+        assert(run_mode(&info, modes[m], chart, radar, ref_pack(-2, -2), 1, &kind, &pos) == 1);
+        assert(kind == 2);
+    }
+    memcpy(chart + info.chart_req_beg_off, &rb, 8);
+    memcpy(chart + info.chart_req_end_off, &re, 8);
     for (int t = 0; t < 2000; t++) {
         int32_t r = (t % 22);
         int32_t cx = (int32_t)(xrand() % 41) - 20;
