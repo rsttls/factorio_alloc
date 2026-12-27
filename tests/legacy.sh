@@ -9,8 +9,8 @@ cd "$(dirname "$0")"
 library=$(realpath "${2:-../libfactorio_alloc.so}")
 test -r "$library"
 case $("$binary" --version) in
-    *"Version: 1.1."*) poles=true ;;
-    *"Version: 2.0."*) poles=false ;;
+    *"Version: 1.1."*) poles=true; lists=6 ;;
+    *"Version: 2.0."*) poles=false; lists=8 ;;
     *) echo "Use factorio.sh on releases with --test-scenario" >&2; exit 1 ;;
 esac
 mkdir -p build
@@ -58,7 +58,19 @@ scenario() {
     fi
 }
 
+# Check list selection separately so a wrong extra site cannot mask a missing one.
+for bit in {0..7}; do
+    expected=1
+    if [[ $poles == true && ($bit == 4 || $bit == 6) ]]; then expected=0; fi
+    env -i HOME="$work" PATH="$PATH" LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=1 \
+        FA_EOL_OPT=3 FA_EOL_MASK=$((1 << bit)) "$binary" --version >"$work/mask-$bit.log" 2>&1
+    grep -Fq "eol=3(n=$expected)" "$work/mask-$bit.log"
+done
+
 scenario native
 opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
 scenario all "${opts[@]}"
+grep -Fq "eol=2(n=$lists)" "$work/all/run.log"
+scenario verify "${opts[@]}" FA_EN_OPT=3 FA_EN_SPARSE=2 FA_EN_WINDOW=3 FA_EOL_OPT=3
+grep -Fq "eol=3(n=$lists)" "$work/verify/run.log"
 echo "PASS legacy Factorio scenario, 220 state samples and sector events match"

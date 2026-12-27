@@ -713,14 +713,114 @@ static void build_eol_bridge(uint8_t *br, const FaEolBridge *b, void *c_loop_fn)
     __builtin___clear_cache((char *)br, (char *)(br + o));
 }
 
+// Some compilers keep the iterator in a stack slot or split the loop across
+// basic blocks. Leave dispatch, counters and iterator mutation entirely native.
+// Only replace an uninterrupted run of next-entity prefetch hints. The caller
+// has loaded next into RAX and tested it against the list sentinel.
+static int eol_hint_patch(FaCodePatch *p, const uint8_t *hints, size_t avail,
+                          int sentinel, int deep) {
+    size_t n = 0;
+    while (n < 16 && n < avail) {
+        X86Insn ins;
+        if (!x86_decode_insn(hints + n, avail - n, &ins) ||
+            ins.op_class != 2 || ins.op != 0x18 || ins.reg != 1 ||
+            ins.mem_base != 0 || ins.has_sib) return 0;
+        n += ins.len;
+    }
+    if (n < 16) return 0;
+    // Keep RAX intact. In deep mode never follow a link past the sentinel.
+    *p = (FaCodePatch){(uintptr_t)hints, n, {0}};
+    memset(p->bytes, 0x90, n);
+    if (deep) {
+        memcpy(p->bytes, "\x50\x48\x8b\x00\x49\x39\xc5\x74\x06"
+                         "\x48\x8b\x00\x0f\x18\x08\x58", 16);
+        p->bytes[6] = 0xc0 + sentinel - 8;
+    } else {
+        // Hint the next node, then the node two links ahead and its body.
+        memcpy(p->bytes, "\x50\x0f\x18\x08\x48\x8b\x00\x0f\x18\x08"
+                         "\x0f\x18\x48\xc0\x58", 15);
+    }
+    return 1;
+}
+
+static int eol_hint_target(const uint8_t *b, int split, int *node) {
+    *node = split ? 0xb0 : 0xb8;
+    if (split ? !memcmp(b, "\x48\x8b\x82\x50\xff\xff\xff\x48\x8d\xba\x50\xff\xff\xff\xff\x90\x20\x0b\0\0", 20)
+              : !memcmp(b, "\x48\x8b\x87\x48\xff\xff\xff\x48\x81\xc7\x48\xff\xff\xff\xff\x90\xa0\x12\0\0", 20))
+        return EOL_IDX_ASSEMBLER;
+    if (memcmp(b, split ? "\x48\x81\xef" : "\x48\x81\xc7", 3) || b[7] != 0xe8) return -1;
+    const uintptr_t targets[] = {
+        fa_eol_syms.inserter_upd, 0, split ? fa_eol.crafting_clone : fa_eol_syms.crafting_upd,
+        fa_eol.lab_update, fa_eol_syms.asteroid_upd, fa_eol_syms.projectile_upd,
+        fa_eol_syms.acoll_upd, fa_eol_syms.radar_upd
+    };
+    for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
+        if (!eol_rel32_to(b + 8, (uintptr_t)b + 12, targets[i])) continue;
+        if (i == EOL_IDX_PROJECTILE) *node = 0x90;
+        if (fa_rscan_read_i32(b + 3) != (split ? *node : -*node)) return -1;
+        return i;
+    }
+    return -1;
+}
+
+static int eol_install_hints(const uint8_t *code, size_t len, int mask) {
+    FaCodePatch patches[EOL_NUM_BRIDGES];
+    unsigned seen = 0;
+    int count = 0;
+    for (size_t i = 0; i + 48 <= len; ++i) {
+        const uint8_t *b = code + i;
+        size_t body, pf;
+        int split = 0, sentinel = 15;
+        if (i >= 44 && !memcmp(b, "\x48\x8b\x07\x48\x8b\x4d\xd0\x48\x89\x01\x4c\x39\xf8\x74", 14)) {
+            pf = i + 15;
+            body = pf + (int8_t)b[14];
+            if (body >= i || (i - body != 27 && i - body != 35) ||
+                memcmp(b - 15, "\x48\x8b\x45\xd0\x48\x8b\x38\x41\xff\xc6\x4c\x39\xff\x74", 14)) continue;
+        } else if (!memcmp(b, "\x48\x8b", 2) && (b[2] == 7 || b[2] == 2) &&
+                   !memcmp(b + 3, "\x41\x83\xc6\x01\x48\x89\x03\x49\x39\xc5\x0f\x85", 12)) {
+            sentinel = 13;
+            split = 1;
+            body = i + 19;
+            pf = body + (intptr_t)fa_rscan_read_i32(b + 15);
+        } else if (!memcmp(b, "\x48\x8b\x07\x41\x83\xc5\x01\x48\x89\x03\x49\x39\xc7\x74", 14)) {
+            split = 1;
+            pf = i + 15;
+            body = pf + (int8_t)b[14];
+        } else continue;
+        if (pf >= len || body > len - 20) continue;
+        int node;
+        int idx = eol_hint_target(code + body, split, &node);
+        if (idx < 0 || !(mask & (1 << idx))) continue;
+        // The second CraftingMachine site is an agricultural tower. Only
+        // Furnace has eleven hints followed by a jump to this exact body.
+        if (!split && idx == EOL_IDX_FURNACE) {
+            size_t j = pf;
+            for (int k = 0; k < 11 && j < len; ++k) {
+                X86Insn ins;
+                if (!x86_decode_insn(code + j, len - j, &ins) || ins.op_class != 2 ||
+                    ins.op != 0x18 || ins.reg != 1 || ins.mem_base != 0 ||
+                    ins.has_sib || ins.disp != k * 64 - node) { j = len; break; }
+                j += ins.len;
+            }
+            if (j + 2 > len || code[j] != 0xeb || j + 2 + (int8_t)code[j+1] != body) continue;
+        }
+        if (!eol_hint_patch(&patches[count], code + pf, len - pf, sentinel, cfg_eol_opt >= 3)) continue;
+        if (seen & (1U << idx)) return 0;
+        seen |= 1U << idx;
+        if (++count == EOL_NUM_BRIDGES) break;
+    }
+    return count && fa_apply_patches(patches, count) ? count : 0;
+}
+
 static void install_eol_opt_detours(void) {
     if (!cfg_target_proc || cfg_eol_opt <= 0 || !fa_eol.valid || !fa_eol.addr) return;
     FaEolBridge br[EOL_NUM_BRIDGES];
+    int mask = (cfg_eol_mask > 0) ? cfg_eol_mask : ((cfg_eol_opt == 1) ? 0x3f : 0xff);
     if (fa_eol_find_bridges((const uint8_t *)fa_eol.addr, fa_eol.func_len,
                             fa_eol.addr, &fa_eol_syms, br) <= 0) {
+        eol_opt_count = eol_install_hints((const uint8_t *)fa_eol.addr, fa_eol.func_len, mask);
         return;
     }
-    int mask = (cfg_eol_mask > 0) ? cfg_eol_mask : ((cfg_eol_opt == 1) ? 0x3f : 0xff);
     int deep = (cfg_eol_opt >= 3);
     void *fns_d2[EOL_NUM_BRIDGES] = {
         (void *)&fa_eol_inserter_d2,
