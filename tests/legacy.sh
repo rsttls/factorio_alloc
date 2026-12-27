@@ -83,17 +83,19 @@ for bit in {0..7}; do
     expected=1
     if [[ $poles == true && ($bit == 4 || $bit == 6) ]]; then expected=0; fi
     env -i HOME="$work" PATH="$PATH" LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=1 \
-        FA_EOL_OPT=3 FA_EOL_MASK=$((1 << bit)) "$binary" --version >"$work/mask-$bit.log" 2>&1
+        FA_ALL_OPT=0 FA_EOL_OPT=3 FA_EOL_MASK=$((1 << bit)) "$binary" --version >"$work/mask-$bit.log" 2>&1
     grep -Fq "eol=3(n=$expected)" "$work/mask-$bit.log"
 done
 
 scenario native
-opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
+opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
 scenario all "${opts[@]}"
 if [[ $poles == false ]]; then
-    grep -Eq "cb=2\(b=64,16/10/4,on=1\)" "$work/all/run.log"
+    cb=1
+    if grep -q '^vendor_id.*AuthenticAMD' /proc/cpuinfo; then cb=2; fi
+    grep -Fq "cb=$cb(b=64,16/10/4,on=1)" "$work/all/run.log"
 fi
-grep -Fq "en=1(on=1)" "$work/all/run.log"
+grep -Fq "all=1 en=1(on=1)" "$work/all/run.log"
 grep -Fq "en:layout=mapping,gd=1,ud=1,enm=0,win=1" "$work/all/run.log"
 grep -Fq "radar:layout=vector" "$work/all/run.log"
 grep -Fq "radar=1(on=1) rscan=4(on=1)" "$work/all/run.log"
@@ -110,10 +112,10 @@ grep -Fq "eol=3(n=$lists)" "$work/verify/run.log"
 grep -Eq "total=8 elig=7 checked=7 holes=[1-6] selected=[1-6]" "$work/verify/run.log"
 grep -Fq "mism=(ord=0,col=0)" "$work/verify/run.log"
 for mode in 1 3 5; do
-    scenario "scan-$mode" LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_SYM=0 FA_RADAR_SCAN="$mode"
+    scenario "scan-$mode" LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_ALL_OPT=0 FA_SYM=0 FA_RADAR_SCAN="$mode"
     grep -Fq "radar=0(on=0) rscan=$mode(on=1)" "$work/scan-$mode/run.log"
 done
-scenario bmi2 LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_RADAR_OPT=1
+scenario bmi2 LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_ALL_OPT=0 FA_RADAR_OPT=1
 grep -Fq "radar=1(on=1) rscan=0(on=0)" "$work/bmi2/run.log"
 scenario key "${opts[@]}" FA_RADAR_OPT=3 FA_RADAR_SCAN=0 FA_EN_OPT=0 FA_EN_WINDOW=5 FA_EN_SPARSE=0
 grep -Fq "radar=3(on=1) rscan=0(on=0)" "$work/key/run.log"

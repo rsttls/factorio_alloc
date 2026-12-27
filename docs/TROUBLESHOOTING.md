@@ -6,7 +6,7 @@
 
 Check the [tested Linux builds](../README.md#compatibility). The allocator recognizes the process by name and checks individual hooks against the executable.
 
-Start with `FA_ALL_OPT=1 FA_STATS=1` in your [launch command](../README.md#quick-start). If a hook stays off, check that the executable has an ELF `.symtab` and that the CPU supports the required instructions. A stripped binary can still use the core allocator. `FA_SYM=0` disables allocation grouping by function while leaving hook discovery enabled.
+Start with `FA_STATS=1` in your [launch command](../README.md#quick-start). If a hook stays off, check that the executable has an ELF `.symtab` and that the CPU supports the required instructions. A stripped binary can still use the core allocator. `FA_SYM=0` disables allocation grouping by function while leaving hook discovery enabled.
 
 At exit, look for the following fields on standard error.
 

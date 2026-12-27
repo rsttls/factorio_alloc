@@ -1,6 +1,6 @@
 # factorio_alloc tests
 
-The `universal` branch supports multiple x86-64 Linux layouts. The [game launch preset](../README.md#quick-start) is `FA_ALL_OPT=1`. Start the tests without inherited `LD_PRELOAD` or `FA_*` settings so the runner can select each configuration. Set `FA_TEST_FACTORIO` only for the optional executable checks below.
+The `universal` branch supports multiple x86-64 Linux layouts. The default [game launch preset](../README.md#quick-start) is `FA_ALL_OPT=1`. Start the tests without inherited `LD_PRELOAD` or `FA_*` settings so the runner can select each configuration. Set `FA_TEST_FACTORIO` only for the optional executable checks below.
 The runner never lets a test claim 1 GiB huge pages unless the test is about
 huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
@@ -72,7 +72,7 @@ tests/factorio.sh /absolute/path/to/bin/x64/factorio
 
 The script runs a 2,200-tick `--test-scenario` with isolated configuration,
 mods and output under `tests/build/`. It compares native Factorio with
-`FA_ALL_OPT=1`, a verification configuration and a Lab-only override.
+the default preset, a verification configuration and a Lab-only override.
 All three preloaded runs use `FA_POOL_GB=-1` and `FA_STATS=2`. The preset and verification runs lower the effective `FA_EN_WINDOW_MIN` from 4,096 to 256 so the small test network dispatches real workers. The test compares 220 samples of consumer energy, research progress and radar progress, plus sector scan ticks and coordinates.
 
 ## Builds

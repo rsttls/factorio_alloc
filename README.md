@@ -2,7 +2,7 @@
 
 > **One x86-64 Linux library for [eight tested Factorio releases](#compatibility).** The `universal` branch detects supported code layouts at startup.
 >
-> **Set `FA_ALL_OPT=1` when launching Factorio.** The core allocator is the same as on `main`. This branch adds electric network, entity update and radar optimizations and extends control behavior support to older 2.0 builds. These features are off by default.
+> **Factorio uses the full optimization preset by default.** The core allocator is the same as on `main`. This branch adds electric network, entity update and radar optimizations and extends control behavior support to older 2.0 builds. Set `FA_ALL_OPT=0` for the core allocator alone.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -72,8 +72,8 @@ The 1.1 build lacks the two asteroid lists. Its control behavior update also sta
 
 falloc is split into a core memory allocator and optional optimizations, which have different risk profiles:
 
-- **Core allocator (default):** Pure `LD_PRELOAD` allocator with no binary patching or modification of Factorio's code. In addition to its own test suite (`make test`), it has been stress-tested on large non-Factorio workloads (including compiling the Linux kernel and Z3 proof suites) and verified for bit-identical Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The energy, entity and radar paths have scenario tests on all eight builds above. See the [test instructions](tests/README.md#factorio-correctness-checks) for coverage and limitations.
+- **Core allocator** (`FA_ALL_OPT=0`) uses `LD_PRELOAD` without modifying game code. In addition to its own test suite (`make test`), it has been stress-tested on large non-Factorio workloads (including compiling the Linux kernel and Z3 proof suites) and verified for bit-identical Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
+- **Game optimizations** are enabled by default for recognized Factorio processes. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The energy, entity and radar paths have scenario tests on all eight builds above. See the [test instructions](tests/README.md#factorio-correctness-checks) for coverage and limitations.
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
 This is still experimental software. Test on a copy of your save and compare simulation checksums and UPS before adopting it for long-term play.
@@ -104,7 +104,7 @@ realpath libfactorio_alloc.so
 Open Factorio's properties in your Steam library and enter the following under **Launch Options**:
 
 ```bash
-FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
+LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 ```
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
@@ -116,7 +116,7 @@ Individual flags override the `FA_ALL_OPT=1` defaults. See [configuration](docs/
 From your Factorio installation directory:
 
 ```bash
-FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
+LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
 ```
 
 For headless servers, append your usual server arguments. Add `FA_STATS=1` before the command to see which optimizations activated.
@@ -147,7 +147,7 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 - `FA_EOL_OPT` prefetches entities on the main thread while walking selected update lists.
 - `FA_RADAR_OPT` and `FA_RADAR_SCAN` use BMI2 for chart lookups and sector selection.
 
-Use `FA_ALL_OPT=1` to enable the full preset. Individual flags override the preset. See the [configuration reference](docs/CONFIGURATION.md) for exact values and hardware requirements.
+Set `FA_ALL_OPT=0` (alias `FA_OPT_ALL=0`) to turn off the preset. Individual flags override the preset in either direction. See the [configuration reference](docs/CONFIGURATION.md) for exact values and hardware requirements.
 
 ## Documentation
 

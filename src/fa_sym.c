@@ -232,8 +232,7 @@ static void func_arena_insert(uint64_t fkey, uint16_t aid) {
     }
 }
 
-static int is_target_process(void) {
-    if (env_flag("FA_FORCE_INIT", 0)) return 1;
+static int is_factorio_process(void) {
     const char *prog = program_invocation_short_name;
     if (!prog) return 0;
     return strncmp(prog, "factorio", 8) == 0;
