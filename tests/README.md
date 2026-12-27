@@ -1,6 +1,6 @@
 # factorio_alloc tests
 
-Every test is a normal program that runs with the allocator in `LD_PRELOAD`.
+This branch targets Factorio 2.1.28 on x86-64 Linux. The [game launch preset](../README.md#quick-start) is `FA_ALL_OPT=1`. Start the tests without inherited `LD_PRELOAD` or `FA_*` settings so the runner can select each configuration. Set `FA_TEST_FACTORIO` only for the optional executable checks below.
 The runner never lets a test claim 1 GiB huge pages unless the test is about
 huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
@@ -9,13 +9,15 @@ cd tests
 make test            # build everything and run the quick suite, about a minute
 make opts            # energy, entity and radar tests with GCC, UBSan and Clang
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
-./run.sh matrix      # quick tests across 23 combinations of FA_* flags
+./run.sh matrix      # seven allocator tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
 ```
 
-Logs of every run are in `build/logs`. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
+The full suite includes 20 single-thread seeds (100–119) with one million operations each and eight multithreaded seeds (200–207) with 40 rounds each. It also exercises 2,000 forks and 100,000 short-lived threads.
+
+The runner writes logs to `tests/build/logs` relative to the repository root. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
 `pool_exhaustion` keeps over 40000 OS mappings alive, where `vm.max_map_count`
 is still the old default of 65530 raise it with
 `sudo sysctl -w vm.max_map_count=262144`.
@@ -25,7 +27,7 @@ of the allocator.
 
 ## Factorio 2.1.28 correctness checks
 
-The normal suites use synthetic inputs and work without a game installation.
+The standard suites work without a game installation. Older Factorio code snippets in decoder tests are regression fixtures only.
 To also check the entity loops and electric network decoder against a **local
 Linux 2.1.28 executable with symbols**, run the following from the repository root.
 
@@ -49,10 +51,7 @@ tests/factorio.sh /absolute/path/to/bin/x64/factorio
 The script runs a 2,200-tick `--test-scenario` with isolated configuration,
 mods and output under `tests/build/`. It compares native Factorio with
 `FA_ALL_OPT=1`, a verification configuration and a Lab-only override.
-The all-features and verification runs use an effective `FA_EN_WINDOW_MIN`
-of 256 so the small test network dispatches real workers. The test compares 220 samples
-of consumer energy, research progress and radar progress, plus sector scan ticks
-and coordinates. It does not check the entire simulation checksum or use saves.
+All three preloaded runs use `FA_POOL_GB=-1` and `FA_STATS=2`. The preset and verification runs lower the effective `FA_EN_WINDOW_MIN` from 4,096 to 256 so the small test network dispatches real workers. The test compares 220 samples of consumer energy, research progress and radar progress, plus sector scan ticks and coordinates. It does not check the entire simulation checksum or use saves.
 
 ## Builds
 
@@ -126,6 +125,4 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 
 ## GitHub Actions
 
-`.github/workflows/tests.yml` runs every suite on each push and pull request,
-one parallel job per suite. The huge job reserves one 1 GiB page first and skips
-its tests when the runner cannot.
+[`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix and huge as separate jobs on each push and pull request. Quick and full include the optimization tests. The local Factorio checks require a game installation and run separately. The huge job skips its tests if the runner cannot reserve a 1 GiB page.

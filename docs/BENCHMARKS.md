@@ -2,7 +2,9 @@
 
 [Back to README](../README.md) · [Configuration reference](CONFIGURATION.md) · [Huge-page guide](HUGE_PAGES.md)
 
-Performance of [`factorio_alloc` (falloc)](https://github.com/rsttls/factorio_alloc/) compared with the system glibc allocator and mimalloc. Results are workload- and hardware-specific; they should not be interpreted as guaranteed improvements for every factory.
+For the **Factorio 2.1.28** branch, see the [four-save comparison in the README](../README.md#performance). It compares the full settings now selected by `FA_ALL_OPT=1` against `main` with control behavior prefetching and executable remapping enabled.
+
+This page preserves an earlier, single-save comparison of the RC allocator with glibc and mimalloc. Its only optional features were `FA_CB_OPT` and `FA_HUGE_TEXT`. The results below exclude the energy, entity and radar optimizations.
 
 ## Results overview
 
@@ -22,7 +24,7 @@ The first Linux benchmark batch uses Factorio 2.1.28 (headless) and the unmodded
 The overview uses the geometric mean of the per-system UPS ratios, with equal weighting for the Intel and AMD systems. The mimalloc reference is the fastest tested mimalloc configuration on each host (huge pages, purge delay −1 on both). CB1 was used on Intel and CB2 on AMD; the combined rows summarize the tested host-specific settings, rather than a single identical CB mode. Positive values indicate more UPS; negative values indicate less UPS.
 
 - Across both systems, the core allocator with THP delivers **+20.60% UPS vs glibc** and **+4.96% vs best mimalloc**, without enabling the optional executable remapping or control behavior optimization.
-- With huge pages and optional optimizations, falloc delivers **+25.78% UPS vs glibc** and **+9.48% vs best mimalloc** across both systems (geometric means).
+- With huge pages, CB1/CB2 and HT2, falloc delivers **+25.78% UPS vs glibc** and **+9.48% vs best mimalloc** across both systems (geometric means).
 - All 160 reported simulation checksums match (`1568392812`).
 
 ## Detailed results
@@ -114,7 +116,7 @@ mimalloc 3.7 was built in Release mode with the following CMake options:
 #### Interpretation
 
 - The fastest **core-only** setting on both machines uses huge pages: +20.0% UPS on Intel and +22.4% on AMD versus glibc.
-- Adding the optional optimizations to the huge-page configuration yields a further +4.0% UPS on Intel and +3.5% on AMD versus core falloc with huge pages.
+- Adding CB1/CB2 and HT2 to the huge-page configuration yields a further +4.0% UPS on Intel and +3.5% on AMD versus core falloc with huge pages.
 - The Intel and AMD optional configurations use different CB modes. These results do not directly establish whether CB1 or CB2 is faster on either CPU.
 - The differences between core THP and core huge-page runs are small in this batch (about 0.4% and 0.6% UPS on Intel and AMD respectively). Further workloads and controlled repeats are needed before drawing broad conclusions about page sizes.
 - Matching checksums support determinism for this workload and these runs; they are not a guarantee of compatibility for all saves or Factorio versions.
@@ -187,7 +189,17 @@ Each comparison uses the corresponding baseline on its own host. Per-configurati
 
 Use the same save, game version, mods, CPU affinity, power settings and background load across configurations. Use enough runs and updates to obtain stable results, and compare the simulation checksum against vanilla on every run. Do not mix results from different workloads or hosts into one baseline.
 
-The commands below are examples; set the actual path and desired run length. They follow the initial batch's run count and length.
+The examples use the initial batch's run count and length. Start with a clean environment so inherited `FA_*` settings do not override the examples. Use the same page configuration for both sides of a comparison.
+
+### Full 2.1.28 preset
+
+```bash
+FA_ALL_OPT=1 FA_POOL_GB=-1 \
+  LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
+  ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
+```
+
+This example uses THP. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
 
 ### Vanilla (glibc)
 
@@ -210,14 +222,14 @@ FA_POOL_GB=-1 \
 Reserve sufficient 1 GiB huge pages first, following the [huge-page guide](HUGE_PAGES.md). The initial batch explicitly used `FA_POOL_GB=18` on Intel and `FA_POOL_GB=10` on AMD. Adjust the reservation and pool size for your system.
 
 ```bash
-FA_POOL_GB=18\
+FA_POOL_GB=18 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
 `FA_POOL_GB=0` is an alternative that automatically detects free reservations; verify that the intended page backing was actually used.
 
-### Optional optimizations
+### Earlier RC settings (control behavior and executable remapping)
 
 ```bash
 FA_POOL_GB=10 FA_HUGE_TEXT=2 FA_CB_OPT=2 \
@@ -225,7 +237,7 @@ FA_POOL_GB=10 FA_HUGE_TEXT=2 FA_CB_OPT=2 \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-The example above is the AMD huge-page configuration from this batch. The Intel equivalent used `FA_POOL_GB=18 FA_HUGE_TEXT=2 FA_CB_OPT=1`. For THP runs, use `FA_POOL_GB=-1`. Test CB1, CB2 and HT2 separately and in combination. The optional optimizations are disabled by default; the examples do not constitute a universal recommendation. See [configuration reference](CONFIGURATION.md).
+The example above is the AMD huge-page configuration from this batch. The Intel equivalent used `FA_POOL_GB=18 FA_HUGE_TEXT=2 FA_CB_OPT=1`. For THP runs, use `FA_POOL_GB=-1`. See the [configuration reference](CONFIGURATION.md).
 
 > **Important:** Disable Factorio's non-blocking saving when using 1 GiB HugeTLB pages, as described in the [huge-page guide](HUGE_PAGES.md).
 

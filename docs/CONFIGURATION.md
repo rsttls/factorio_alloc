@@ -2,6 +2,12 @@
 
 [Back to README](../README.md)
 
+## Recommended settings
+
+Use this branch only with Factorio 2.1.28 on x86-64 Linux. The core allocator matches `main`. Set `FA_ALL_OPT=1` in your [launch command](../README.md#quick-start) to request the extra energy, entity and radar optimizations alongside control behavior prefetching and executable remapping.
+
+The tables show defaults with the preset **off**. Individual variables override the preset. For example, `FA_ALL_OPT=1 FA_RADAR_SCAN=0` keeps chart lookup optimization but leaves sector selection to Factorio. Use `FA_STATS=1` to [check which hooks installed](TROUBLESHOOTING.md#compatibility-and-diagnostics).
+
 ## Environment variables
 
 ### Pool and lifecycle
@@ -13,7 +19,7 @@
 | `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
-| `FA_STATS` | `0` | `1` prints pool usage, flags and the top 25 arenas on exit. `2` adds [feature diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) and shows up to 128 arenas with a peak of at least four pool pages. |
+| `FA_STATS` | `0` | `1` prints pool usage, flags and up to 25 arenas on exit. `2` adds [feature diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) and shows up to 128 arenas with a peak of at least four pool pages. |
 
 ### Allocation layout
 
@@ -51,23 +57,27 @@
 | `FA_CB_D1` | `16` | Stage 0 lookahead distance in behaviors. |
 | `FA_CB_D2` | `10` | Stage 1 lookahead distance in behaviors. |
 | `FA_CB_D3` | `4` | Stage 2 lookahead distance in behaviors. |
-| `FA_EN_OPT` | `0` | Bit-identical AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore). |
+| `FA_EN_OPT` | `0` | AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore). |
 | `FA_EN_SPARSE` | `0` | Sparse full-power energy replay scoped to `ElectricNetworkManager::update` (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
 | `FA_EN_SPARSE_THRESH` | `25` | Max percentage of changed 4-wide blocks for sparse replay (clamped to `1`–`100`). |
-| `FA_EN_WINDOW` | `0` | Parallel LPT `getDemand` window (`0` off, `1` 2-way LPT, `2` diag, `3` 2-way + verify, `4` 3-way, `5` 4-way). |
-| `FA_EN_WINDOW_MIN` | `4096` | Minimum source count to dispatch a network to the parallel window (clamped to `256`–`65536`). |
+| `FA_EN_WINDOW` | `0` | Parallel `getDemand` calculation (`0` off, `1` two threads, `2` diagnostics only, `3` two threads with serial verification, `4` three threads, `5` four threads). |
+| `FA_EN_WINDOW_MIN` | `4096` | Minimum total source count for a parallel window of at least two eligible groups (clamped to `256`–`65536`). |
 | `FA_EOL_OPT` | `0` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep). |
 | `FA_EOL_MASK` | `0` | Decimal bitmask for `FA_EOL_OPT`. Zero uses the mode's default lists. Bits 0 through 7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
-| `FA_RADAR_SCAN` | `0` | `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+| `FA_RADAR_SCAN` | `0` | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 
 The three energy options share AVX2 demand hooks. Sparse replay and parallel windows can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0`.
 
+### Process detection
+
+The allocator checks whether the executable name starts with `factorio`. It does not check the game version. Use the [main branch](https://github.com/rsttls/factorio_alloc/tree/main) for other Factorio versions. The game hooks need matching ELF symbols and machine code even with `FA_SYM=0`.
+
 ### Other Linux programs
 
-By default, non-Factorio programs use a 4 GiB pool with the THP fallback. They can allocate beyond the pool through the OS fallback. To force the Factorio initialization path on another executable:
+By default, non-Factorio programs use a 4 GiB pool with the THP fallback. They can allocate beyond the pool through the OS fallback. For allocator testing, the following command forces target initialization with the THP fallback.
 
 ```bash
 FA_FORCE_INIT=1 FA_POOL_GB=-1 \

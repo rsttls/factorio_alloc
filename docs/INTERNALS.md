@@ -2,6 +2,8 @@
 
 [Back to README](../README.md)
 
+This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. The [`FA_ALL_OPT=1` preset](CONFIGURATION.md#optional-features) also enables the electric network, entity update and radar optimizations described below.
+
 ## Core allocator
 
 - **Unified virtual pool.** Reserves up to 128 GiB of virtual address space for Factorio, with lazy 1 GiB HugeTLB backing at the front and seamless overflow into 2 MiB THP. Allocations that exceed the pool can use a separate `mmap` fallback.
@@ -18,11 +20,11 @@ Huge pages can also reduce instruction and read-only data TLB misses. At startup
 - `FA_HUGE_TEXT=1` remaps executable segments.
 - `FA_HUGE_TEXT=2` also remaps read-only load segments and GNU RELRO ranges.
 
-On Factorio 1.1, the executable and some read-only data can share a segment. Both modes can remap the data within that segment. This feature requires kernel support for `MADV_COLLAPSE`. If collapse or remapping fails, the original segment mapping is retained.
+Executable remapping requires kernel support for `MADV_COLLAPSE`. If collapse or remapping fails, the original segment mapping is retained.
 
 ## Control behavior prefetching (`FA_CB_OPT`)
 
-This optional accelerator replaces `ControlBehaviorManager::update` with a batched, three-stage AMAC (Asynchronous Memory Access Chaining) prefetch pipeline. It is designed for Factorio 2.x. The installer uses the executable's ELF `.symtab` to discover the manager and its finish function, and decodes the machine code to recover the relevant field offsets and virtual-table index. Installation requires a recognized layout and a patchable function prologue. Before the installation a small interpreter runs the native function on made-up behavior lists. It has to update every behavior once and in order and to finish each claimed batch, with the same arguments as the replacement and without any other work. A game version that changes any of this is not replaced. A stripped binary or an unsupported version leaves the native update function active, and the allocator prints `[FA] warn: FA_CB_OPT has no effect` to stderr at startup. Factorio 1.1 has no matching manager update function.
+This optional accelerator replaces `ControlBehaviorManager::update` with a batched, three-stage AMAC (Asynchronous Memory Access Chaining) prefetch pipeline. The installer uses the executable's ELF `.symtab` to discover the manager and its finish function, and decodes the machine code to recover the relevant field offsets and virtual-table index. Installation requires a recognized layout and a patchable function prologue. Before the installation a small interpreter runs the native function on made-up behavior lists. It has to update every behavior once and in order and to finish each claimed batch, with the same arguments as the replacement and without any other work. A stripped binary or an unrecognized layout leaves the native update function active, and the allocator prints `[FA] warn: FA_CB_OPT has no effect` to stderr at startup.
 
 ### Pipeline and dispatch
 
@@ -49,3 +51,23 @@ For a recognized `GenericOnOffControlBehavior` layout, Stage 1 prefetches the be
 The installer requires CPU support for PRFCHW and a decoded state offset between `0x1c0` and `0x1ff`, at least 64 bytes after each wire field. If these conditions fail, the worker uses the read hint. Set `FA_CB_PREFETCHW=0` to disable the write hint. The installer selects the worker once, so the update loop does not repeatedly test the setting.
 
 Prefetch effectiveness depends on the CPU and the distribution of behaviors in the save. The batch-only mode provides a baseline for measuring the effect of prefetching separately from batching.
+
+## Electric networks
+
+The energy hooks require AVX2 and matching `ElectricSourceGroup::getDemand` and `useDemand` implementations. The preset requests three related optimizations.
+
+- `FA_EN_OPT=1` processes four values at a time, skips zero-demand blocks and avoids redundant stores. Partial-power calculations keep multiplication and addition separate to preserve Factorio's rounding.
+- `FA_EN_SPARSE=1` records changed blocks during demand calculation. At full power, eligible groups can update just those blocks. If more than 25% of the blocks change, the default threshold sends the group through the dense path.
+- `FA_EN_WINDOW=1` divides demand calculations between the calling thread and one helper. A window needs at least two eligible groups with non-overlapping buffers and at least 4,096 sources in total by default. Work is assigned largest group first. Results are consumed in game traversal order.
+
+Sparse replay and parallel windows also need the network manager hook. Parallel windows require a recognized network layout. See [diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) to distinguish installation from actual use.
+
+## Entity updates
+
+With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The Lab loop also checks energy and handles deactivation. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
+
+## Radar
+
+Both radar hooks require BMI2. `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.
+
+The [Factorio correctness scenario](../tests/README.md#factorio-2128-correctness-checks) compares selected energy values, research progress and radar events against native Factorio.
