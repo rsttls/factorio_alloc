@@ -21,4 +21,4 @@ Follow the [launch instructions](../README.md#quick-start) to use the default pr
 
 The source modules in `src/` are compiled through `factorio_alloc.c`. Run `make test` for the quick suite, `make -C tests opts` for the optimization tests, or `make -C tests full` for the extended randomized suite. All three work offline.
 
-Run `make test-factorio` to download all eight supported headless test releases and compare each one with native Factorio. See [Factorio correctness checks](../tests/README.md#factorio-correctness-checks) for prerequisites and instructions for testing an existing installation.
+Run `make test-factorio` to download all eight supported headless test releases and compare each one with native Factorio. With QEMU user-mode emulation installed, this also checks the baseline portable library with and without AVX2. See [Factorio correctness checks](../tests/README.md#factorio-correctness-checks) for prerequisites and instructions for testing an existing installation.

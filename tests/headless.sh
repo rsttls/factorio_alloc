@@ -4,6 +4,11 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 umask 077
 ulimit -c 0
+portable=${1:-../libfactorio_alloc_portable.so}
+qemu=${QEMU_X86_64:-$(command -v qemu-x86_64 || command -v qemu-x86_64-static)}
+if [[ -z $qemu ]]; then
+    echo "SKIP portable energy CPU checks (install qemu-user to enable)"
+fi
 
 for flag in avx2 bmi2; do
     if ! grep -qw "$flag" /proc/cpuinfo; then
@@ -29,6 +34,9 @@ check_release() (
     tar -xJf "$work/game.tar.xz" -C "$work" factorio/bin/x64/factorio factorio/data
     binary="$work/factorio/bin/x64/factorio"
     "$binary" --version | grep -F "Version: $version ("
+    if [[ -n $qemu ]]; then
+        QEMU_X86_64="$qemu" ./check_en_cpu.sh "$binary" "$portable"
+    fi
     FA_TEST_FACTORIO="$binary" ./run.sh opts | sed '/^  PASS /d'
     runner=legacy
     if "$binary" --help | grep -- --test-scenario >/dev/null; then runner=factorio; fi

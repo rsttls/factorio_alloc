@@ -44,7 +44,28 @@ It reports a failure if any release fails to download, verify or pass.
 Downloads and extracted games stay in private temporary directories under
 `TMPDIR` (default `/tmp`), which must allow execution. Each release is removed
 after testing, including on failure. Only the test outputs under `tests/build/`
-remain. The target uses the native library and runs correctness checks only.
+remain. The scenarios use the native library and run correctness checks only.
+
+### Portable CPU checks
+
+When `qemu-x86_64` or `qemu-x86_64-static` is available, `make test-factorio`
+also runs each release's `--version` with the baseline portable library.
+GitHub Actions installs `qemu-user` and requires these checks. Locally, only
+the CPU checks are skipped if QEMU is missing. Set `QEMU_X86_64` to select
+a specific emulator.
+
+The test first verifies that all three energy hooks install on an emulated
+Haswell CPU. It then masks AVX2 while keeping AVX and checks that all three
+stay inactive, including separate requests for sparse replay and parallel
+windows. A Nehalem CPU model checks startup without AVX.
+
+To run just these checks on an installed release, use a QEMU build that
+supports AVX2 emulation and run from the repository root.
+
+```bash
+make -B portable
+./tests/check_en_cpu.sh /absolute/path/to/bin/x64/factorio
+```
 
 ### Single installed release
 

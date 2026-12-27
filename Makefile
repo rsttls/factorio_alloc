@@ -23,9 +23,9 @@ $(PORTABLE_TARGET): $(SRCS) Makefile
 test:
 	$(MAKE) -C tests test
 
-test-factorio: $(TARGET)
+test-factorio: $(TARGET) $(PORTABLE_TARGET)
 	$(MAKE) -C tests opts-build
-	./tests/headless.sh
+	./tests/headless.sh "$(abspath $(PORTABLE_TARGET))"
 
 clean:
 	rm -f $(TARGET) $(PORTABLE_TARGET)
