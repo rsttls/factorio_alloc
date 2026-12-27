@@ -694,6 +694,9 @@ typedef struct {
     uint64_t        gd_cyc_bkt[5];
 } EnWinDiagCtx;
 
+// Worker queues and diagnostic predictions are shared. Only the manager
+// holding this flag may use them, until its last cached result is consumed.
+static unsigned char en_win_owned;
 static EnWinDiagCtx *en_win_diag;
 
 static inline uint64_t en_rdtsc(void) {
@@ -1083,7 +1086,7 @@ typedef struct {
     uint32_t log_off;
     uint32_t nchanged;
     uint8_t  too_dense;
-    uint8_t  valid;
+    uint8_t  logged;
     uint8_t  worker_id;
     uint8_t  pad[5];
 } EnWinRes;
@@ -1244,9 +1247,9 @@ static void fa_esg_gd_scan_pure(const EnWinDesc *d, uint32_t *log_dst,
     out->log_off = 0U;
     out->nchanged = want_log ? nchanged : 0U;
     out->too_dense = want_log
-        ? (uint8_t)((uint64_t)nchanged * 100ULL > (uint64_t)d->nblocks * (uint64_t)cfg_en_sparse_thresh)
+        ? (uint8_t)(cfg_en_sparse != 2 && (uint64_t)nchanged * 100ULL > (uint64_t)d->nblocks * (uint64_t)cfg_en_sparse_thresh)
         : 1U;
-    out->valid = 1U;
+    out->logged = (uint8_t)want_log;
     out->worker_id = 0U;
 }
 
@@ -1276,6 +1279,7 @@ static void *en_win_helper_main(void *arg) {
                 spins++;
             }
         }
+        if (__atomic_load_n(&p->shutdown, __ATOMIC_ACQUIRE)) return NULL;
         uint32_t jmx = p->job_mxcsr;
         if (jmx != my_mxcsr) { _mm_setcsr(jmx); my_mxcsr = jmx; }
         uint32_t log_used = 0U;
@@ -1305,7 +1309,7 @@ static int en_win_mode_helpers(int mode) {
 static EnWinPool *en_win_ensure_pool(int n_helpers) {
     EnWinPool *p = en_win_pool;
     if (__builtin_expect(p != NULL, 1)) {
-        return (p->init_failed || p->disabled) ? NULL : p;
+        return (p->init_failed || p->disabled || p->shutdown) ? NULL : p;
     }
     if (n_helpers < 1) n_helpers = 1;
     if (n_helpers > (int)EN_WIN_MAX_HELPERS) n_helpers = (int)EN_WIN_MAX_HELPERS;
@@ -1360,7 +1364,9 @@ static void fa_en_window_shutdown(void) {
     for (int i = 0; i < p->n_helpers; i++) {
         EnWinHelper *h = &p->helpers[i];
         if (!h->started) continue;
-        __atomic_fetch_add(&h->cmd_seq, 0U, __ATOMIC_SEQ_CST);
+        // Change the futex word before waking. A worker between its last
+        // shutdown check and FUTEX_WAIT must see EAGAIN instead of sleeping.
+        __atomic_fetch_add(&h->cmd_seq, 1U, __ATOMIC_SEQ_CST);
         syscall(SYS_futex, &h->cmd_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
         pthread_join(h->tid, NULL);
         h->started = 0;
@@ -1368,19 +1374,12 @@ static void fa_en_window_shutdown(void) {
 }
 
 static void fa_en_window_atfork_child(void) {
-    EnWinPool *p = en_win_pool;
-    if (!p) return;
-    for (int i = 0; i < (int)EN_WIN_MAX_HELPERS; i++) {
-        p->helpers[i].started = 0;
-        p->helpers[i].cmd_seq = 0U;
-        p->helpers[i].done_seq = 0U;
-        p->helpers[i].owner_seq = 0U;
-        p->helpers[i].sleeping = 0U;
-    }
-    p->n_helpers = 0;
+    // Only the calling thread survived. Never join or dispatch inherited workers.
     en_win_pool = NULL;
+    en_window_active = 0;
     en_window_par_active = 0;
     en_window_diag_active = 0;
+    en_win_owned = 0;
 }
 
 static int en_win_fill_desc(void *g_ptr, EnWinDesc *out) {
@@ -1507,7 +1506,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
     // 3. Start new Mode B window at g_ptr
     EnWinDesc first;
     if (!en_win_fill_desc(g_ptr, &first)) return 0;
-    if (p && (p->init_failed || p->disabled)) return 0;
+    if (p && (p->init_failed || p->disabled || p->shutdown)) return 0;
 
     const uint8_t *mgr = (const uint8_t *)ctx->win_cur_mgr;
     const uint8_t *nets_sent = mgr + fa_en.mgr_nets_off;
@@ -1524,13 +1523,14 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
     uint32_t guard = 0U;
     int found = 0;
     while (net_node != nets_sent && !found) {
-        if (!net_node) return 0;
+        if (!net_node || ++guard > 65536U) return 0;
         const uint8_t *subs_sent = net_node + fa_en.net_subs_off;
         if (!sub_node) {
             sub_node = *(const uint8_t *const *)subs_sent;
             gp = NULL;
         }
         while (sub_node != subs_sent && !found) {
+            if (!sub_node || ++guard > 65536U) return 0;
             const uint8_t *sub_obj = sub_node + fa_en.sub_node_delta;
             const void *node_parent = *(const void *const *)(sub_node + fa_en.node_parent_off);
             void *const *gend = *(void *const *const *)(sub_node + fa_en.sub_grps_end_off);
@@ -1569,10 +1569,14 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
     int stop_win = 0;
 
     while (sub_node != subs_sent && !stop_win) {
+        if (!sub_node || ++guard > 65536U) return 0;
         const uint8_t *sub_obj = sub_node + fa_en.sub_node_delta;
         const void *node_parent = *(const void *const *)(sub_node + fa_en.node_parent_off);
         void *const *gend = *(void *const *const *)(sub_node + fa_en.sub_grps_end_off);
+        // gp is reset at every subnetwork boundary, including empty lists.
+        if (!gp) gp = *(void *const *const *)(sub_node + fa_en.sub_grps_beg_off);
         while (gp < gend) {
+            if (++guard > 65536U) return 0;
             void *cand = *gp;
             if (!cand) { stop_win = 1; break; }
             if (!en_win_sub_should_visit((const uint8_t *)cand, sub_obj, node_parent)) {
@@ -1717,7 +1721,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
             const EnWinDesc *desc = &p->descs[i];
             const EnWinRes  *res  = &p->results[i];
             EnWinRes ref;
-            int can_l = p->job_want_log && (desc->nblocks + 1U <= EN_WIN_LOG_CAP);
+            int can_l = res->logged;
             fa_esg_gd_scan_pure(desc, can_l ? p->shadow_log_buf : NULL,
                                 p->job_zero_skip, can_l, &ref);
             if (memcmp(&res->sum, &ref.sum, 8) != 0 ||
@@ -1737,7 +1741,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
             if (mm) {
                 par_stat_shadow_mismatch++;
                 p->disabled = 1;
-                break;
+                return 0; // Discard the whole window before committing any results.
             }
         }
     }
@@ -1848,7 +1852,9 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
     ctx->depth++;
     if (ctx->depth == 1) {
         en_sp_reset_table(ctx);
-        ctx->win_cur_mgr    = mgr;
+        int own_window = (en_window_diag_active || en_window_par_active) &&
+                         !__atomic_test_and_set(&en_win_owned, __ATOMIC_ACQUIRE);
+        ctx->win_cur_mgr    = own_window ? mgr : NULL;
         ctx->win_walked     = 0;
         ctx->win_next_net   = NULL;
         ctx->win_cur_net    = NULL;
@@ -1860,11 +1866,11 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
         ctx->win_skip_pos   = 0U;
     }
     uint64_t t0 = 0ULL;
-    if (__builtin_expect(en_window_diag_active && ctx->depth == 1, 0)) {
+    if (__builtin_expect(en_window_diag_active && ctx->depth == 1 && ctx->win_cur_mgr, 0)) {
         t0 = en_rdtsc();
     }
     en_orig_enm_upd(mgr, tick);
-    if (__builtin_expect(en_window_diag_active && ctx->depth == 1, 0)) {
+    if (__builtin_expect(en_window_diag_active && ctx->depth == 1 && ctx->win_cur_mgr, 0)) {
         if (ctx->win_walked && en_win_diag) {
             uint64_t dt = en_rdtsc() - t0;
             if (dt > en_win_diag->last_walk_cyc) dt -= en_win_diag->last_walk_cyc;
@@ -1876,11 +1882,12 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
         }
     }
     if (ctx->depth == 1) {
-        if (__builtin_expect(en_window_par_active && en_win_pool != NULL, 0)) {
+        if (__builtin_expect(ctx->win_cur_mgr && en_window_par_active && en_win_pool != NULL, 0)) {
             if (__atomic_load_n(&en_win_pool->phase_active, __ATOMIC_RELAXED) != 0) {
                 __atomic_store_n(&en_win_pool->phase_active, 0, __ATOMIC_RELEASE);
             }
         }
+        if (ctx->win_cur_mgr) __atomic_clear(&en_win_owned, __ATOMIC_RELEASE);
         ctx->win_cur_mgr    = NULL;
         ctx->win_walked     = 0;
         ctx->win_active_cnt = 0U;
@@ -2471,8 +2478,7 @@ int fa_test_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_ad
     return 1;
 }
 
-int fa_test_en_window_diag_run(void *mgr, void **pred_out, uint32_t pred_cap,
-                               uint32_t *pred_n, uint64_t out_summary[24]) {
+static void fa_test_en_window_setup(void) {
     fa_en.mgr_busy_off     = 0x90U;
     fa_en.mgr_nets_off     = 0x28U;
     fa_en.net_subs_off     = 0x10U;
@@ -2492,7 +2498,11 @@ int fa_test_en_window_diag_run(void *mgr, void **pred_out, uint32_t pred_cap,
     fa_en.limit_off        = 0x48U;
     fa_en.var_buf_off      = 0x61U;
     fa_en.win_valid        = 1;
+}
 
+int fa_test_en_window_diag_run(void *mgr, void **pred_out, uint32_t pred_cap,
+                               uint32_t *pred_n, uint64_t out_summary[24]) {
+    fa_test_en_window_setup();
     EnWinDiagCtx *d = en_win_get_diag();
     if (!d) return 0;
     void **saved_pred = d->pred_groups;

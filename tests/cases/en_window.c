@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 
 static int (*p_decode)(const uint8_t *, size_t, uintptr_t, uintptr_t, uint32_t[14], uintptr_t, size_t);
 static int (*p_diag_run)(void *, void **, uint32_t, uint32_t *, uint64_t[24]);
@@ -190,7 +191,57 @@ static void test_diag_walk(void) {
     if (sum[20] != (1000ULL + 800ULL + 100ULL)) die("Mode B lpt2 mismatch");
 }
 
-int main(void) {
+// Exercise actual worker dispatch across subnetwork boundaries, including an
+// empty subnetwork. The diagnostic walk above never executes the worker path.
+static void test_parallel_walk(int mode) {
+    int (*run)(void *, int, int) = dlsym(RTLD_DEFAULT, "fa_test_en_window_run");
+    if (!run) die("missing parallel window hook");
+    FakeMgr mgr = {0};
+    FakeNet net = {0};
+    FakeSub sub[3] = {0};
+    FakeGroup g[4];
+    FakeGroup *groups[] = {&g[0], &g[1], &g[2], &g[3]};
+    FakeSub *owners[] = {&sub[0], &sub[0], &sub[2], &sub[2]};
+    double src[4][65][6] = {0};
+
+    PUT(&mgr, 0x00, FakeGroup **, groups);
+    PUT(&mgr, 0x28, uint8_t *, net.bytes);
+    PUT(&net, 0x00, uint8_t *, mgr.bytes + 0x28);
+    PUT(&net, 0x10, uint8_t *, sub[0].bytes + 0x18);
+    for (int i = 0; i < 3; ++i) {
+        PUT(&sub[i], 0x18, uint8_t *, i < 2 ? sub[i+1].bytes + 0x18 : net.bytes + 0x10);
+        PUT(&sub[i], 0x38, uint8_t *, net.bytes);
+        if (i == 1) continue;
+        PUT(&sub[i], 0x50, FakeGroup **, groups + i);
+        PUT(&sub[i], 0x58, FakeGroup **, groups + i + 2);
+    }
+    for (int rep = 0; rep < 32; ++rep) {
+        for (int i = 0; i < 4; ++i) {
+            init_group(&g[i], i & 1, (uint8_t *)src[i], 65, i & 1 ? 5.0 : DBL_MAX,
+                       0, &owners[i], 1);
+            for (int j = 0; j < 65; ++j) src[i][j][4] = src[i][j][5] = 100.0;
+            src[i][i + 4][4] = 96.0;
+            src[i][64][4] = 97.0;
+        }
+        if (!run(&mgr, mode, rep & 1)) die("parallel dispatch/replay failed");
+        if (rep == 1) {
+            int (*has_workers)(void) = dlsym(RTLD_DEFAULT, "fa_test_en_has_workers");
+            if (!has_workers || !has_workers()) die("missing parent workers");
+            pid_t pid = fork();
+            if (pid == 0) _exit(has_workers());
+            int status;
+            if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+                WEXITSTATUS(status) != 0 || !has_workers()) die("worker state after fork");
+        }
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 65; ++j) {
+                if (src[i][j][4] != 100.0) die("worker replay missed a source");
+            }
+        }
+    }
+}
+
+int main(int argc, char **argv) {
     p_decode   = dlsym(RTLD_DEFAULT, "fa_test_decode_enm_window");
     p_diag_run = dlsym(RTLD_DEFAULT, "fa_test_en_window_diag_run");
     if (!p_decode || !p_diag_run) {
@@ -199,6 +250,7 @@ int main(void) {
     test_real_elf_decoder();
     test_thread_exit();
     test_diag_walk();
+    if (__builtin_cpu_supports("avx2")) test_parallel_walk(argc > 1 ? atoi(argv[1]) : 3);
     printf("PASS en_window\n");
     return 0;
 }
