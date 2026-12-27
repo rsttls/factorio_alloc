@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +41,7 @@ typedef struct {
     uint8_t   fail_step;
 } TestRadarScanInfo;
 
-extern int fa_test_rscan_run_mode(const TestRadarScanInfo *info, int mode,
+typedef int (*run_mode_fn)(const TestRadarScanInfo *info, int mode,
                                   const uint8_t *chart, const uint8_t *radar,
                                   uint64_t packed_center, int32_t radius,
                                   uint64_t *out_kind, uint64_t *out_pos);
@@ -96,8 +97,8 @@ static void ref_scan(const uint8_t *chart, const uint8_t *radar,
     int64_t min_ty = -(int64_t)(mh >> 1), max_ty = (int64_t)(((uint64_t)mh + 1ULL) >> 1);
     int64_t x0 = (int64_t)cx - r, x1 = (int64_t)cx + r;
     int64_t y0 = (int64_t)cy - r, y1 = (int64_t)cy + r;
-    if ((x0 << 5) < min_tx || ((x1 << 5) + 31) >= max_tx ||
-        (y0 << 5) < min_ty || ((y1 << 5) + 31) >= max_ty) {
+    if ((x0 * 32) < min_tx || ((x1 * 32) + 31) >= max_tx ||
+        (y0 * 32) < min_ty || ((y1 * 32) + 31) >= max_ty) {
         *out_kind = 2; *out_pos = 0; return;
     }
     const TestCol *cols = *(const TestCol *const *)(chart + info->chart_cols_off);
@@ -137,6 +138,8 @@ static void ref_scan(const uint8_t *chart, const uint8_t *radar,
 }
 
 int main(void) {
+    run_mode_fn run_mode = dlsym(RTLD_DEFAULT, "fa_test_rscan_run_mode");
+    assert(run_mode);
     static uint8_t chart[128], radar[256], surf[256], mgs[256];
     static TestCol cols[W];
     static const uint64_t *ptrs[W * W];
@@ -199,7 +202,7 @@ int main(void) {
         ref_scan(chart, radar, &info, cx, cy, r, &rk, &rp);
         for (int m = 0; m < 4; m++) {
             uint64_t gk = 0, gp = 0;
-            assert(fa_test_rscan_run_mode(&info, modes[m], chart, radar, ref_pack(cx, cy), r, &gk, &gp) == 1);
+            assert(run_mode(&info, modes[m], chart, radar, ref_pack(cx, cy), r, &gk, &gp) == 1);
             assert(gk == rk && gp == rp);
         }
     }

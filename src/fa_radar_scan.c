@@ -187,8 +187,8 @@ static inline int fa_rscan_prepare(const uint8_t *chart, const uint8_t *radar,
     int64_t y1 = (int64_t)cy + (int64_t)r;
 
     if (x0 < -67108864LL || x1 > 67108863LL || y0 < -67108864LL || y1 > 67108863LL ||
-        (x0 << 5) < min_tx || ((x1 << 5) + 31LL) >= max_tx ||
-        (y0 << 5) < min_ty || ((y1 << 5) + 31LL) >= max_ty) {
+        (x0 * 32) < min_tx || ((x1 * 32) + 31LL) >= max_tx ||
+        (y0 * 32) < min_ty || ((y1 * 32) + 31LL) >= max_ty) {
         if (out_rej_reason) *out_rej_reason = 2; // map bounds
         return 0;
     }
