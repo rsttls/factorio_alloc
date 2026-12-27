@@ -568,6 +568,45 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 - **Decision:** Null / below budget — **do not enable, skip Stage B/C, no standalone branch.** Three empirical blockers cap the opportunity far below the `+0.6%` bar: (1) only **3,044–6,374** total active electric visits/tick (6×–10× below §18's 14k–57k visits/tick target), (2) **63–86%** of visits have active pollution (`poll_act`), and (3) **29–33%** finish a craft every tick, plus 1-entry cache hit rates are only **58.2%–78.3%**. Kept opt-in (`FA_CRAFT_OPT=0`) on `2.1.28-experiemental`.
 
+### Exp 22 — `FA_RADAR_SCAN`: Reuse Radar Sector Search Geometry (Idea #19) — **WON (+7.00%–+8.67% ammo, +1.96%–+2.82% prom)**
+- **Implementation:** Self-contained `src/fa_radar_scan.c` + dynamic zero-hardcoded-offset decoder `fa_decode_radar_scan()` in `src/fa_factorio.c` hooking `_ZN5Radar6updateEv` at `0x295b619` (with verified missing exit `0x295b87f` and selected exit `0x295b8f3`). Replaces the ring-order per-point Morton lookup loop with precomputed ring-order / rank tables and stack-built live column slices + BMI2 PDEP axis arrays (`58`/`78` PDEPs instead of `1,682`/`3,042`).
+  - Modes: `0`=off, `1`=ordered axes, `2`=shadow diagnostic + live bitwise verifier, `3`=ordered axes + `prefetchnta`, `4`=columns-first (contiguous `SubChart**` scan, `radar_rank` tie-break, ordered-axes fallback on unqueued hole), `5`=columns-first + `prefetchnta`.
+- **Stage A1 — 4-save shadow diag (`20261226T235044Z-50299b04e5b5`, Intel, `1×300`, `FA_RADAR_SCAN=2`, `FA_STATS=2`, stacked on `stack_cb1 + EN_WINDOW=1`):**
+  - Clean on all 4 saves: `rscan:v=1(on=1,mode=2,err=0)`, **`mism=(ord=0,col=0) tid=0 unp=0`** across **39,044** scans, **100.0% eligible** (`rej=0`), **0 holes**.
+  - `8M-ammo`: `20,400` scans (`15,300` r14 + `5,100` r19), `rep128=20,333` (`99.7%`, dist=67.0), `cyc=(nat=14462.8, ord=13106.7, col=4215.9)`.
+  - `8M-prom`: `18,600` scans (`13,200` r14 + `5,400` r19), `rep128=18,540` (`99.7%`, dist=60.0), `cyc=(nat=15087.9, ord=14643.7, col=4688.7)`.
+- **Stage A2 — Intel live ablation (`20261226T235254Z-ef1a6df2995d`, `1×600`, `--timings all`, `FA_STATS=0`, `8M-ammo` + `8M-prom`, ticks 100–599):**
+
+| Run | Mode | `8M-ammo` UPS | `8M-ammo` `Radar` µs/t | `8M-prom` UPS | `8M-prom` `Radar` µs/t | Geomean |
+|---|---|---:|---:|---:|---:|---:|
+| `run0` | `0` (ctrl) | `163.54` (`+0.00%`) | `630.8` | `62.68` (`+0.00%`) | `631.9` | `+0.00%` |
+| `run1` | `1` (ordered) | `174.15` (`+6.49%`) | `268.8` (`-57.4%`) | `64.16` (`+2.36%`) | `280.4` (`-55.6%`) | `+4.40%` |
+| `run2` | `3` (ordered+pf) | `168.65` (`+3.13%`) | `450.2` (`-28.6%`) | `63.42` (`+1.19%`) | `435.5` (`-31.1%`) | `+2.15%` |
+| **`run3`** | **`4` (columns)** | **`174.37` (`+6.63%`)** | **`245.9` (`-61.0%`)** | **`64.20` (`+2.43%`)** | **`256.7` (`-59.4%`)** | **`+4.51%`** |
+| `run4` | `5` (columns+pf) | `171.11` (`+4.63%`) | `362.6` (`-42.5%`) | `63.76` (`+1.72%`) | `356.9` (`-43.5%`) | `+3.17%` |
+
+- **Stage B — 2-host confirmation (`20261226T235801Z-3feddb39689a`, `2×1500`, `CB_OPT=1`, `FA_STATS=0`, `8M-ammo` + `8M-prom`):**
+
+| Host | Config | `8M-ammo` UPS | `8M-prom` UPS | Geomean vs `run0` |
+|---|---|---:|---:|---:|
+| AMD | `run0` (`HT=2 CB=1`) | `100.84` (`+0.00%`) | `40.24` (`+0.00%`) | `+0.00%` |
+| AMD | `run1` (`+ RADAR_SCAN=4`) | `108.73` (`+7.83%`) | `41.54` (`+3.22%`) | `+5.50%` |
+| AMD | `run2` (`stack_cb1 + EN_WINDOW=1`) | `112.88` (`+11.94%`) | `41.82` (`+3.93%`) | `+7.86%` |
+| **AMD** | **`run3` (`stack + RADAR_SCAN=4`)** | **`122.67` (`+21.65%` / `+8.67%` vs `run2`)** | **`42.64` (`+5.96%` / `+1.96%` vs `run2`)** | **`+13.54%`** |
+| Intel | `run0` (`HT=2 CB=1`) | `159.00` (`+0.00%`) | `61.91` (`+0.00%`) | `+0.00%` |
+| Intel | `run1` (`+ RADAR_SCAN=4`) | `173.63` (`+9.20%`) | `63.80` (`+3.06%`) | `+6.09%` |
+| Intel | `run2` (`stack_cb1 + EN_WINDOW=1`) | `170.79` (`+7.41%`) | `64.23` (`+3.75%`) | `+5.57%` |
+| **Intel** | **`run3` (`stack + RADAR_SCAN=4`)** | **`182.75` (`+14.94%` / `+7.00%` vs `run2`)** | **`65.80` (`+6.30%` / `+2.44%` vs `run2`)** | **`+10.53%`** |
+
+- **Stage C — AMD `CB_OPT=2` confirmation (`20261227T001216Z-824b23894080`, AMD, `2×1500`, `FA_STATS=0`, `8M-ammo` + `8M-prom`):**
+
+| Run | Config | `8M-ammo` UPS | `8M-prom` UPS | Geomean |
+|---|---|---:|---:|---:|
+| `run0` | `stack_cb2 + EN_WINDOW=1` | `113.23` (`+0.00%`) | `41.89` (`+0.00%`) | `+0.00%` |
+| **`run1`** | **`stack_cb2 + EN_WINDOW=1 + RADAR_SCAN=4`** | **`121.41` (`+7.22%`)** | **`43.08` (`+2.82%`)** | **`+5.00%`** |
+
+- **Decision:** **BIG WIN** — far exceeds the `+0.6%` bar on both AMD and Intel on both `8M-ammo` and `8M-prom` (both standalone on RC and stacked over `FA_RADAR_OPT=1` + `EN_WINDOW=1`). Standalone branch `RADAR_SCAN` cut off `main` (`b3f606b`).
+
 ---
 
 ## Abandoned R&D Branches (Tested & Removed)
