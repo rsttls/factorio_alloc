@@ -66,7 +66,9 @@ Build once with GCC, GNU Make and glibc. Use the same library for each game on a
 | 2.1.7, 2.1.18 | Yes | 8 | Yes | Optimized |
 | 2.1.28 | Yes | 8 | Yes | Optimized |
 
-The 1.1 build lacks the two asteroid lists. Its control behavior update also stays native on `main`. Energy requires AVX2 and radar requires BMI2. The table lists individual releases tested with Linux headless binaries. Other builds, including intermediate patches, may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
+On **1.1.110**, the warning `FA_CB_OPT has no effect` is expected. This build lacks the `ControlBehaviorManager::update` worker that the preset tries to optimize. Control behavior stays native, as it does on `main`. Set `FA_CB_OPT=0` to silence the warning while keeping the other optimizations enabled. The two asteroid lists are also absent in 1.1.
+
+Energy requires AVX2 and radar requires BMI2. The table lists individual releases tested with Linux headless binaries. Other builds, including intermediate patches, may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
 
 Run [`make test-factorio`](tests/README.md#factorio-correctness-checks) to download and check all eight headless releases. This is opt-in. The regular `make test` suite runs offline.
 
