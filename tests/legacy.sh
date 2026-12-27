@@ -5,9 +5,10 @@ set -eu
 ulimit -c 0
 binary=$(realpath "${1:?pass the path to bin/x64/factorio}")
 data=$(realpath "$(dirname "$binary")/../../data")
-cd "$(dirname "$0")"
-library=$(realpath "${2:-../libfactorio_alloc.so}")
-test -r "$library"
+script_dir=$(cd "$(dirname "$0")" && pwd)
+library=$(realpath "${2:-$script_dir/../libfactorio_alloc.so}")
+test -r "$library" || { echo "Missing library $library" >&2; exit 1; }
+cd "$script_dir"
 case $("$binary" --version) in
     *"Version: 1.1."*) poles=true; lists=6 ;;
     *"Version: 2.0."*) poles=false; lists=8 ;;
