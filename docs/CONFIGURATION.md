@@ -13,7 +13,7 @@
 | `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
-| `FA_STATS` | `0` | `1` prints pool usage, flags and the top 25 arenas on exit. `2` shows up to 128 arenas with a peak of at least four pool pages. |
+| `FA_STATS` | `0` | `1` prints pool usage, flags and the top 25 arenas on exit. `2` adds [feature diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) and shows up to 128 arenas with a peak of at least four pool pages. |
 
 ### Allocation layout
 
@@ -43,7 +43,7 @@
 
 | Variable | Default | Description |
 | :--- | :---: | :--- |
-| `FA_ALL_OPT` | `0` | Meta-flag enabling the recommended optimization stack (`FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1`, `FA_RADAR_SCAN=4`). Any explicit individual variable overrides its default. |
+| `FA_ALL_OPT` | `0` | `1` enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD or `1` elsewhere, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1` and `FA_RADAR_SCAN=4`. Explicit individual settings override these defaults. |
 | `FA_HUGE_TEXT` | `0` | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -57,11 +57,13 @@
 | `FA_EN_WINDOW` | `0` | Parallel LPT `getDemand` window (`0` off, `1` 2-way LPT, `2` diag, `3` 2-way + verify, `4` 3-way, `5` 4-way). |
 | `FA_EN_WINDOW_MIN` | `4096` | Minimum source count to dispatch a network to the parallel window (clamped to `256`–`65536`). |
 | `FA_EOL_OPT` | `0` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep). |
-| `FA_EOL_MASK` | `0` | Optional bitmask override (bits `0`–`7`) selecting which `FA_EOL_OPT` entity lists are active. |
+| `FA_EOL_MASK` | `0` | Decimal bitmask for `FA_EOL_OPT`. Zero uses the mode's default lists. Bits 0 through 7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
 | `FA_RADAR_SCAN` | `0` | `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 
-The lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
+The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
+
+The three energy options share AVX2 demand hooks. Sparse replay and parallel windows can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0`.
 
 ### Other Linux programs
 

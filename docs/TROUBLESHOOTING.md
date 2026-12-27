@@ -13,6 +13,11 @@ Set `FA_STATS=1` to check the allocator's high-water memory usage, peak live pag
 - `cb=2(b=64,16/10/4,on=1)` for the configured CB mode, effective batch and distances, and whether the detour was installed.
 - `cbw=1(state=0x1d8)` when the optional state write hint is active, with the decoded byte offset.
 - `[FA DISCOVER]` with the decoded CB layout or `cbm:off` when discovery was unsuccessful.
+- `en`, `ensp` and `enw` for the shared energy hooks, sparse replay and parallel windows. Each `on` flag reports whether installation succeeded.
+- `eol=2(n=8)` when all eight entity loops were installed in mode 2. A smaller count can result from a mask or an unrecognized loop.
+- `radar` and `rscan` for chart lookups and sector search. Both need BMI2.
+
+With `FA_STATS=2`, check `dispatches` for actual parallel work and `replay_g` for sparse replay. Small networks may have neither. With `FA_EN_WINDOW=3`, `shadow` compares the parallel results to a serial rerun of the same calculation. With `FA_EN_SPARSE=2`, `mismatch` counts discrepancies in the changed-block log. If either reports differences, disable the energy options and check the same input with native Factorio.
 
 A large save can exceed the available HugeTLB reservation and continue in the THP portion of the pool. Check `high-water` and `peak-live` when choosing the number of 1 GiB huge pages to reserve.
 

@@ -15,6 +15,7 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 - Huge-page support to reduce TLB pressure.
 - Optional huge-page remapping of executable code and read-only data.
 - Optional batched prefetching for control network behaviors.
+- Optional electric network, entity update and radar optimizations.
 - Configurable optimization parameters.
 - No external allocator dependencies.
 
@@ -30,7 +31,7 @@ In the initial Linux benchmarks (Factorio 2.1.28 headless, one unmodded save, In
 | Core falloc (1 GiB huge pages) | +21.22% | +5.50% |
 | falloc (huge pages + optional optimizations) | **+25.78%** | **+9.48%** |
 
-These are geometric means across the two CPUs. The mimalloc baseline is mimalloc 3.7 with huge pages and purging disabled, the fastest tested mimalloc configuration on both machines. All 160 benchmark runs produced matching simulation checksums.
+These are geometric means across the two CPUs. The optional settings in this table cover only `FA_HUGE_TEXT` and `FA_CB_OPT`. The mimalloc baseline is mimalloc 3.7 with huge pages and purging disabled, the fastest tested mimalloc configuration on both machines. All 160 benchmark runs produced matching simulation checksums.
 
 See [benchmarks](docs/BENCHMARKS.md) for detailed per-CPU results, the save download and methodology. Extended benchmarks on internal saves can be found in the experimental branches.
 
@@ -43,7 +44,7 @@ The core allocator is designed for x86-64 Linux and Factorio 1.1, 2.0 and 2.1, i
 falloc is split into a core memory allocator and optional optimizations, which have different risk profiles:
 
 - **Core allocator (default):** Pure `LD_PRELOAD` allocator with no binary patching or modification of Factorio's code. In addition to its own test suite (`make test`), it has been stress-tested on large non-Factorio workloads (including compiling the Linux kernel and Z3 proof suites) and verified for bit-identical Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Optional features (`FA_HUGE_TEXT`, `FA_CB_OPT`):** Disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup and retains the original mapping if remapping fails. `FA_CB_OPT` validates the function prologue and decoded layout at runtime and leaves Factorio's native update loop active if anything does not match. Neither alters simulation logic or determinism.
+- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The experimental energy, entity and radar paths have correctness tests for Factorio 2.1.28 on x86-64 Linux. See the [test instructions](tests/README.md#factorio-2128-correctness-checks) for coverage and limitations.
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
 This is still experimental software. Test on a copy of your save and compare simulation checksums and UPS before adopting it for long-term play.
@@ -80,7 +81,7 @@ LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
 
-Additional optimization flags can be specified before `LD_PRELOAD`. To enable the full recommended stack (`FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1`, `FA_RADAR_SCAN=4`):
+To enable all optional features, including the experimental ones, use the following launch options.
 
 ```bash
 FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
@@ -130,15 +131,18 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 
 - `FA_HUGE_TEXT`: remaps eligible executable segments using transparent huge pages (`1` for executable segments, `2` also for read-only segments).
 - `FA_CB_OPT`: batches control behavior updates (`1` temporal prefetching, `2` non-temporal body prefetching, `3` batching only). Primarily benefits circuit- and combinator-heavy Factorio 2.x factories.
+- `FA_EN_OPT`, `FA_EN_SPARSE` and `FA_EN_WINDOW` use AVX2 for energy demand, skip unchanged energy buffers under full power and distribute eligible groups across workers.
+- `FA_EOL_OPT` prefetches entities on the main thread while walking selected update lists.
+- `FA_RADAR_OPT` and `FA_RADAR_SCAN` use BMI2 for chart lookups and sector selection.
 
-Both features are disabled by default. For users who want to enable the optional optimizations, the recommended starting points are:
+The initial benchmarks used these optional settings.
 
 | CPU | Optional settings |
 | :--- | :--- |
 | AMD | `FA_CB_OPT=2 FA_HUGE_TEXT=2` |
 | Intel | `FA_CB_OPT=1 FA_HUGE_TEXT=2` |
 
-These settings reflect the current tuning recommendations and were used in the documented AMD and Intel benchmarks, respectively. The initial benchmark batch does not compare CB1 and CB2 head-to-head on either CPU. Actual performance depends on your processor and save; benchmark both modes to find the best configuration for your workload.
+The initial benchmark batch did not compare CB1 and CB2 head-to-head on either CPU. Actual performance depends on your processor and save.
 
 See the [configuration reference](docs/CONFIGURATION.md) for all settings.
 
