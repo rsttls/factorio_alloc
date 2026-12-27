@@ -289,7 +289,7 @@ static int en_mapping_find(FaLoopText t, int old, int k, FaCodePatch *patch) {
         if ((uint32_t)fa_rscan_read_i32(p) != loop->first ||
             memcmp(p + loop->len, exit, 8) ||
             fa_loop_signature(p, loop->len) != loop->signature) continue;
-        if (found || !fa_loop_boundaries(t, i, i + loop->len)) return 0;
+        if (found || !fa_loop_boundaries(t, i, i + loop->len, 29)) return 0;
         // GCC outlines the saturated store and the short scalar tail.
         if (old && k == 2 && (t.len-i < 281 || fa_loop_signature(p+256,25) != 0xa1302654fa2acbaaULL)) return 0;
         if (old && k == 3 && (t.len-i < 667 || fa_loop_signature(p+657,10) != 0xdca6faa2d755a8beULL)) return 0;

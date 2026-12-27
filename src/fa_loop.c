@@ -35,8 +35,8 @@ typedef struct { const uint8_t *code; size_t len; } FaLoopText;
 
 // Check every instruction boundary and reject branches into a patch. A
 // replacement can skip a whole loop, but must never straddle its entry test.
-static int fa_loop_boundaries(FaLoopText t, size_t start, size_t end) {
-    if (start >= end || end > t.len) return 0;
+static int fa_loop_boundaries(FaLoopText t, size_t start, size_t end, size_t width) {
+    if (start >= end || end > t.len || width > end - start) return 0;
     int entry = 0, exit = end == t.len;
     for (size_t pos = 0; pos < t.len;) {
         X86Insn ins;
@@ -46,19 +46,26 @@ static int fa_loop_boundaries(FaLoopText t, size_t start, size_t end) {
         size_t next = pos + ins.len;
         if (ins.is_branch && ins.has_imm && !ins.is_ret) {
             size_t target = next + ins.imm;
-            if ((pos < start || pos >= end) && target > start && target < start + 29) return 0;
+            if ((pos < start || pos >= end) && target > start && target < start + width) return 0;
         }
         pos = next;
     }
     return entry && exit;
 }
 
-static FaCodePatch fa_loop_call(const uint8_t *entry, FaLoopFn fn, const uint8_t *resume) {
+static FaCodePatch fa_loop_header(const uint8_t *entry, FaLoopFn fn) {
     // call [rip+2]; jmp past the bridge and callback pointers; jmp resume
     FaCodePatch p = {(uintptr_t)entry, 29, {0xff,0x15,2,0,0,0,0xeb,16}};
     void (*bridge)(void) = fa_loop_bridge;
     memcpy(p.bytes + 8, &bridge, 8);
     memcpy(p.bytes + 16, &fn, 8);
+    p.len = 24;
+    return p;
+}
+
+static FaCodePatch fa_loop_call(const uint8_t *entry, FaLoopFn fn, const uint8_t *resume) {
+    FaCodePatch p = fa_loop_header(entry, fn);
+    p.len = 29;
     p.bytes[24] = 0xe9;
     int32_t rel = (int32_t)(resume - entry - 29);
     memcpy(p.bytes + 25, &rel, 4);

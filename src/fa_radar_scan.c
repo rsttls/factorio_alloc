@@ -856,6 +856,8 @@ static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
     return 1;
 }
 
+#include "fa_radar_vector.c"
+
 static void install_radar_scan_detour(void) {
     if (!cfg_target_proc || cfg_radar_scan < 1 || cfg_radar_scan > 5 ||
         !fa_radar_scan.valid || !fa_has_bmi2()) {

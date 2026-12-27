@@ -465,6 +465,7 @@ static void on_load(void) {
         if (cfg_eol_opt > 0) install_eol_opt_detours();
         if (cfg_radar_opt > 0) install_radar_detour();
         if (cfg_radar_scan > 0) install_radar_scan_detour();
+        install_vector_radar();
     }
     if (!func_arena_table) sym_release();
     remap_exe_huge_segments();

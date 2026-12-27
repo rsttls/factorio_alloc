@@ -30,6 +30,10 @@ script.on_init(function()
     table.insert(storage.consumers, entity("assembling-machine-2", x, y-(server_test and 80 or 48)))
   end
   storage.radar = entity("radar", -12, -12)
+  if server_test then
+    -- Exercise competing chart requests and negative chunk coordinates.
+    for i=1,5 do entity("radar", -12 - 4*i, -12) end
+  end
   for i=1,5 do
     local lab = entity("lab", -20, 5*i)
     lab.insert{name="automation-science-pack",count=4}
