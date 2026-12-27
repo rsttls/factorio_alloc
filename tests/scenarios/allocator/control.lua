@@ -29,6 +29,23 @@ script.on_init(function()
     table.insert(storage.consumers, entity("inserter", x,y))
     table.insert(storage.consumers, entity("assembling-machine-2", x, y-(server_test and 80 or 48)))
   end
+  if server_test and not legacy_poles then
+    -- Independent feedback counters exercise several batches of control
+    -- behaviors. Every output depends on the preceding tick's input.
+    storage.counters = {}
+    local wire = defines.wire_connector_id
+    local signal = {type="virtual",name="signal-A"}
+    for i=0,71 do
+      local counter = entity("arithmetic-combinator", -48 - 3*(i%8), -20 + 4*math.floor(i/8))
+      counter.get_or_create_control_behavior().parameters = {
+        first_signal=signal, second_constant=1, operation="+", output_signal=signal
+      }
+      local input = counter.get_wire_connector(wire.combinator_input_red, true)
+      local output = counter.get_wire_connector(wire.combinator_output_red, true)
+      assert(output.connect_to(input))
+      storage.counters[#storage.counters+1] = counter
+    end
+  end
   storage.radar = entity("radar", -12, -12)
   if server_test then
     -- Exercise competing chart requests and negative chunk coordinates.
@@ -64,6 +81,14 @@ script.on_event(defines.events.on_tick, function(e)
     }
     for _, entity in ipairs(storage.consumers) do
       values[#values+1] = string.format("%.17g",entity.energy)
+    end
+    if storage.counters then
+      for _, counter in ipairs(storage.counters) do
+        local value = counter.get_signal({type="virtual", name="signal-A"},
+                                         defines.wire_connector_id.combinator_output_red)
+        if e.tick == 2200 then assert(value > 0) end
+        values[#values+1] = value
+      end
     end
     write_sample("state.txt",table.concat(values,",").."\n", e.tick > 10)
   end

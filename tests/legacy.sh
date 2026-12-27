@@ -90,6 +90,9 @@ done
 scenario native
 opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
 scenario all "${opts[@]}"
+if [[ $poles == false ]]; then
+    grep -Eq "cb=2\(b=64,16/10/4,on=1\)" "$work/all/run.log"
+fi
 grep -Fq "en=1(on=1)" "$work/all/run.log"
 grep -Fq "en:layout=mapping,gd=1,ud=1,enm=0,win=1" "$work/all/run.log"
 grep -Fq "radar:layout=vector" "$work/all/run.log"
