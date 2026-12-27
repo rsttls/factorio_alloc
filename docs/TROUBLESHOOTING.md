@@ -18,7 +18,7 @@ At exit, look for the following fields on standard error.
 - `[FA DISCOVER]` with the decoded CB layout or `cbm:off` when discovery was unsuccessful. On 1.1.110 this is expected. Set `FA_CB_OPT=0` to suppress the warning while using the other options.
 - `en`, `ensp` and `enw` for the shared energy hooks, sparse replay and parallel windows. Each `on` flag reports whether installation succeeded. Without AVX2, expect `on=0` for all three even with the default preset. On AVX2 CPUs you can see `en=0(on=1)` if sparse replay or parallel windows still need the shared hooks.
 - `eol=2(n=8)` when all eight entity loops were installed in mode 2. Expect `n=6` on 1.1.110 because the two asteroid lists are absent. An explicit mask or unrecognized loop can lower either count.
-- `radar` and `rscan` for chart lookups and sector search. Both need BMI2.
+- `radar` and `rscan` for chart lookups and sector search. Without BMI2, the default preset reports `radar=1(on=0) rscan=4(on=0)`. Energy hooks can still install if AVX2 is available.
 
 With `FA_STATS=2`, check `dispatches` for actual parallel work and `replay_g` for sparse replay. Small networks may have neither. With `FA_EN_WINDOW=3`, `shadow` compares the parallel results to a serial rerun of the same calculation. With `FA_EN_SPARSE=2`, `mismatch` counts discrepancies in the changed-block log or the full-buffer checks on older layouts. If either reports differences, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0` and check the same input with native Factorio.
 

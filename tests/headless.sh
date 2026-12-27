@@ -7,7 +7,7 @@ ulimit -c 0
 portable=${1:-../libfactorio_alloc_portable.so}
 qemu=${QEMU_X86_64:-$(command -v qemu-x86_64 || command -v qemu-x86_64-static)}
 if [[ -z $qemu ]]; then
-    echo "SKIP portable energy CPU checks (install qemu-user to enable)"
+    echo "SKIP portable energy and radar CPU checks (install qemu-user to enable)"
 fi
 
 for flag in avx2 bmi2; do
@@ -35,7 +35,7 @@ check_release() (
     binary="$work/factorio/bin/x64/factorio"
     "$binary" --version | grep -F "Version: $version ("
     if [[ -n $qemu ]]; then
-        QEMU_X86_64="$qemu" ./check_en_cpu.sh "$binary" "$portable"
+        QEMU_X86_64="$qemu" ./check_cpu.sh "$binary" "$portable"
     fi
     FA_TEST_FACTORIO="$binary" ./run.sh opts | sed '/^  PASS /d'
     runner=legacy

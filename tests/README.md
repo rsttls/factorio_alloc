@@ -54,17 +54,23 @@ GitHub Actions installs `qemu-user` and requires these checks. Locally, only
 the CPU checks are skipped if QEMU is missing. Set `QEMU_X86_64` to select
 a specific emulator.
 
-The test first verifies that all three energy hooks install on an emulated
-Haswell CPU. It then masks AVX2 while keeping AVX and checks that all three
-stay inactive, including separate requests for sparse replay and parallel
-windows. A Nehalem CPU model checks startup without AVX.
+The test checks all three energy hooks and both radar hooks on every startup.
+The Haswell cases also request sparse replay, parallel windows, radar lookups
+and sector searches separately when the required CPU feature is missing.
+
+| Emulated CPU | Energy hooks | Radar hooks |
+|---|---|---|
+| Haswell | On | On |
+| Haswell without AVX2 | Off | On |
+| Haswell without BMI2 | On | Off |
+| Nehalem (no AVX or BMI2) | Off | Off |
 
 To run just these checks on an installed release, use a QEMU build that
-supports AVX2 emulation and run from the repository root.
+supports AVX2 and BMI2 emulation and run from the repository root.
 
 ```bash
 make -B portable
-./tests/check_en_cpu.sh /absolute/path/to/bin/x64/factorio
+./tests/check_cpu.sh /absolute/path/to/bin/x64/factorio
 ```
 
 ### Single installed release
