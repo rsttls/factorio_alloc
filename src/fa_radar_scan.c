@@ -48,7 +48,6 @@ typedef struct {
     uint64_t total;
     uint64_t eligible;
     uint64_t vector_checked;
-    int vector_chart;
     uint64_t rej_radius;
     uint64_t rej_map;
     uint64_t rej_col_x;
@@ -636,7 +635,7 @@ static void fa_rscan_shadow_verify(uint64_t actual_kind, uint64_t actual_pos) {
 static void fa_radar_scan_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
     const FaRscanStats *s = &rscan_stats;
-    if (s->vector_chart) {
+    if (radar_vector_layout) {
         snprintf(buf, cap, "[FA RADAR_SCAN] total=%lu elig=%lu checked=%lu holes=%lu "
                  "selected=%lu mism=(ord=%lu,col=%lu)\n",
                  (unsigned long)s->total, (unsigned long)s->eligible,

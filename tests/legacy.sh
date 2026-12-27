@@ -85,6 +85,8 @@ scenario native
 opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
 scenario all "${opts[@]}"
 grep -Fq "en=1(on=1)" "$work/all/run.log"
+grep -Fq "en:layout=mapping,gd=1,ud=1,enm=0,win=1" "$work/all/run.log"
+grep -Fq "radar:layout=vector" "$work/all/run.log"
 grep -Fq "radar=1(on=1) rscan=4(on=1)" "$work/all/run.log"
 grep -Eq "dispatches=[1-9].*desync=0 miss=0" "$work/all/run.log"
 grep -Eq "replay_g=[1-9]" "$work/all/run.log"

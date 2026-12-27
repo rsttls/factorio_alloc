@@ -393,13 +393,11 @@ fail:
 static void install_vector_radar(void) {
     if ((!cfg_radar_opt && !cfg_radar_scan) || fa_radar.valid || fa_radar_scan.valid || !sym_table || !sym_strtab || !fa_has_bmi2() ||
         !vector_discover(&vector_radar)) return;
-    fa_radar.valid = 1;
+    radar_vector_layout = 1;
     fa_radar.func_len = vector_radar.text.len;
     fa_radar.table_addr = vector_radar.table;
     if (cfg_radar_scan) {
         radar_scan_active = vector_install_scan(&vector_radar);
-        fa_radar_scan.valid = radar_scan_active;
-        rscan_stats.vector_chart = radar_scan_active;
         fa_radar_scan.upd_len = vector_radar.text.len;
     }
     if (cfg_radar_opt) radar_opt_active = vector_install_key(&vector_radar);

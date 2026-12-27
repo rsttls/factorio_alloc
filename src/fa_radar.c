@@ -126,6 +126,11 @@ static void fa_radar_format_stats(char *buf, size_t cap) {
     uint64_t mism  = __atomic_load_n(&radar_stat_mismatch, __ATOMIC_RELAXED);
     uint64_t ocyc  = __atomic_load_n(&radar_stat_orig_cyc, __ATOMIC_RELAXED);
     uint64_t bcyc  = __atomic_load_n(&radar_stat_bmi2_cyc, __ATOMIC_RELAXED);
+    if (radar_vector_layout) {
+        snprintf(buf, cap, "[FA RADAR] calls=%lu mismatch=%lu layout=vector\n",
+                 (unsigned long)calls, (unsigned long)mism);
+        return;
+    }
     double avg_o = calls ? (double)ocyc / (double)calls : 0.0;
     double avg_b = calls ? (double)bcyc / (double)calls : 0.0;
     snprintf(buf, cap,

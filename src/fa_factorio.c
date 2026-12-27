@@ -2254,12 +2254,16 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                           fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
         }
     }
-    if ((cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0) && (size_t)n < cap) {
+    if (en_mapping_active && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] en:layout=mapping,gd=1,ud=1,enm=0,win=%d\n",
+                      en_window_active);
+    } else if ((cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0) && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "[FA DISCOVER] en:gd=%d,ud=%d,enm=%d\n",
                       fa_en.gd_valid, fa_en.ud_valid, fa_en.enm_upd_valid);
     }
-    if (cfg_en_window > 0 && (size_t)n < cap) {
+    if (cfg_en_window > 0 && !en_mapping_active && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "[FA DISCOVER] enw:win=%d,gd_m=0x%x,nc_m=0x%x\n",
                       fa_en.win_valid,
@@ -2270,12 +2274,16 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       "[FA DISCOVER] eol:valid=%d,len=%zu,bridges=%d\n",
                       fa_eol.valid, fa_eol.func_len, eol_opt_count);
     }
-    if (cfg_radar_opt > 0 && (size_t)n < cap) {
+    if (radar_vector_layout && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] radar:layout=vector,len=%zu,key=%d,scan=%d\n",
+                      fa_radar.func_len, radar_opt_active, radar_scan_active);
+    } else if (cfg_radar_opt > 0 && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "[FA DISCOVER] radar:valid=%d,len=%zu,tbl=0x%lx\n",
                       fa_radar.valid, fa_radar.func_len, (unsigned long)fa_radar.table_addr);
     }
-    if (cfg_radar_scan > 0 && (size_t)n < cap) {
+    if (cfg_radar_scan > 0 && !radar_vector_layout && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "[FA DISCOVER] rscan:valid=%d,fail=%u,len=%zu\n",
                       fa_radar_scan.valid, (unsigned)fa_radar_scan.fail_step, fa_radar_scan.upd_len);

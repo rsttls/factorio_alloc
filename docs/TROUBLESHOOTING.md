@@ -22,7 +22,7 @@ At exit, look for the following fields on standard error.
 
 With `FA_STATS=2`, check `dispatches` for actual parallel work and `replay_g` for sparse replay. Small networks may have neither. With `FA_EN_WINDOW=3`, `shadow` compares the parallel results to a serial rerun of the same calculation. With `FA_EN_SPARSE=2`, `mismatch` counts discrepancies in the changed-block log or the full-buffer checks on older layouts. If either reports differences, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0` and check the same input with native Factorio.
 
-The older energy path hooks the individual loops directly, so `enm=0` can appear with `enw=1(on=1,...)`. For radar verification on 1.1/2.0, use `FA_RADAR_SCAN=2 FA_RADAR_OPT=2 FA_STATS=2` and check that `checked` equals `elig` and both `mism` counts are zero. Scans outside the supported radius or map bounds use the native search.
+With `FA_STATS=2`, `en:layout=mapping` and `radar:layout=vector` identify the older layouts. The older energy path hooks the individual loops directly, so `enm=0` can appear with `enw=1(on=1,...)`. For radar verification on 1.1/2.0, use `FA_RADAR_SCAN=2 FA_RADAR_OPT=2 FA_STATS=2` and check that `checked` equals `elig` and both `mism` counts are zero. Scans outside the supported radius or map bounds use the native search.
 
 A large save can exceed the available HugeTLB reservation and continue in the THP portion of the pool. Check `high-water` and `peak-live` when choosing the number of 1 GiB huge pages to reserve.
 

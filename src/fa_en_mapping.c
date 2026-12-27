@@ -316,8 +316,7 @@ static void en_mapping_install(void) {
             en_window_active = cfg_en_window != 0;
             en_window_diag_active = cfg_en_window == 2;
             en_window_par_active = en_window_active && !en_window_diag_active;
-            fa_en.win_valid = 1;
-            fa_en.gd_valid = fa_en.ud_valid = 1;
+            en_mapping_active = 1;
         }
         return;
     }

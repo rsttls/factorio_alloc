@@ -222,6 +222,7 @@ static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
 static int            cfg_all_opt          = 0;  // 0=off, 1=enable recommended opt stack
 static int            cfg_en_opt           = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
+static int            en_mapping_active    = 0;
 static int            en_detour_active     = 0;
 static int            cfg_en_sparse        = 0;  // 0=off, 1=sparse replay+pf, 2=diag verify (dense), 3=sparse replay no-pf
 static int            cfg_en_sparse_thresh = 25; // max % changed 4-wide blocks for sparse replay (1..100)
@@ -235,6 +236,7 @@ static int            cfg_eol_opt      = 0;  // 0=off, 1=6-list AMAC, 2=8-list A
 static int            cfg_eol_mask     = 0;  // optional bitmask override (bits 0..7)
 static int            eol_opt_count    = 0;
 static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
+static int            radar_vector_layout = 0;
 static int            radar_opt_active = 0;
 static int            cfg_radar_scan   = 0;  // 0=off, 1=ordered axes, 2=shadow diag, 3=ordered+pf, 4=columns, 5=columns+pf
 static int            radar_scan_active = 0;
