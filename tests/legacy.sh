@@ -58,7 +58,7 @@ LUA
         --start-server-load-scenario allocator <&3 >"$dir/run.log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        if grep -q 'Allocator scenario passed' "$dir/run.log"; then
+        if [[ -f $dir/run.log ]] && grep -q 'Allocator scenario passed' "$dir/run.log"; then
             echo /quit >&3
             break
         fi
