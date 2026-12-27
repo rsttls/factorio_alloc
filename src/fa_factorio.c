@@ -966,6 +966,48 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
     return 0;
 }
 
+// Startup only. Obtain write access to every site before changing any code.
+// A rejected second or third site must leave the entire native path intact.
+typedef struct {
+    uintptr_t addr;
+    size_t len;
+    uint8_t bytes[128]; // Also fits the in-place Chart::beingProcessed body.
+} FaCodePatch;
+
+static FaCodePatch fa_entry_patch(uintptr_t addr, void *target) {
+    FaCodePatch patch = {addr, 14U, {0xff, 0x25}};
+    memcpy(patch.bytes + 6, &target, sizeof(target));
+    return patch;
+}
+
+static int fa_patch_protect(const FaCodePatch *p, int prot) {
+    uintptr_t page = p->addr & ~4095ULL;
+    return mprotect((void *)page, p->addr - page + p->len, prot);
+}
+
+static int fa_apply_patches(const FaCodePatch *patches, size_t count) {
+    size_t ready = 0;
+    for (; ready < count; ++ready) {
+        const FaCodePatch *p = &patches[ready];
+        if (!p->addr || !p->len || p->len > sizeof(p->bytes) ||
+            fa_patch_protect(p, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) break;
+    }
+    if (ready == count) {
+        for (size_t i = 0; i < count; ++i) {
+            const FaCodePatch *p = &patches[i];
+            memcpy((void *)p->addr, p->bytes, p->len);
+            __builtin___clear_cache((char *)p->addr, (char *)(p->addr + p->len));
+        }
+    }
+    for (size_t i = 0; i < ready; ++i) {
+        if (fa_patch_protect(&patches[i], PROT_READ | PROT_EXEC) != 0) {
+            static const char msg[] = "[FA] warn: could not restore text permissions\n";
+            fa_write_stderr(msg, sizeof(msg) - 1);
+        }
+    }
+    return ready == count;
+}
+
 static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
     if (!addr || func_len < 14U) return NULL;
     const uint8_t *code = (const uint8_t *)addr;
@@ -990,9 +1032,10 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
         steal += ins.len;
     }
 
+    if (fa_prologue_has_internal_target(code, steal, func_len)) return NULL;
     uint8_t *tr = NULL;
     if (!has_rip) {
-        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) return NULL;
         tr = (uint8_t *)m;
@@ -1003,7 +1046,7 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
                 int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
                 if (cand <= 0x10000LL) continue;
                 void *m = mmap((void *)(uintptr_t)cand, 4096,
-                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               PROT_READ | PROT_WRITE,
                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 if (m == MAP_FAILED) continue;
                 int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
@@ -1038,6 +1081,10 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
     uint64_t ret_addr = (uint64_t)(addr + steal);
     memcpy(tr + steal + 6, &ret_addr, 8);
     __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    if (mprotect(tr, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(tr, 4096);
+        return NULL;
+    }
     return tr;
 }
 
@@ -1195,6 +1242,29 @@ static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t ad
 // ============================================================================
 // ElectricNetworkManager::update Window & Priority-Table Decoder (FA_EN_WINDOW)
 // ============================================================================
+
+// A decoded RIP displacement is only a candidate, even if the surrounding
+// instructions match. Validate the entire table before dereferencing it.
+typedef struct {
+    uintptr_t bias;
+    const Elf64_Phdr *phdr;
+    size_t count;
+} FaImage;
+
+static FaImage fa_main_image(void) {
+    return (FaImage){exe_load_bias, (const Elf64_Phdr *)getauxval(AT_PHDR), getauxval(AT_PHNUM)};
+}
+
+static int fa_image_contains(FaImage image, uintptr_t addr, size_t len, unsigned flags) {
+    if (!image.phdr || addr < image.bias) return 0;
+    uintptr_t va = addr - image.bias;
+    for (size_t i = 0; i < image.count; ++i) {
+        const Elf64_Phdr *ph = image.phdr + i;
+        if (ph->p_type != PT_LOAD || (ph->p_flags & flags) != flags || va < ph->p_vaddr) continue;
+        if (len <= ph->p_filesz && va - ph->p_vaddr <= ph->p_filesz - len) return 1;
+    }
+    return 0;
+}
 
 static int fa_enm_check_nocall_handler(const uint8_t *code, size_t len, uintptr_t base_addr,
                                        uintptr_t start_addr, uintptr_t loop_next_addr) {
@@ -1611,7 +1681,7 @@ static int fa_decode_radar_scan(const uint8_t *code, size_t len, uintptr_t base,
         out->fail_step = 3;
         return 0;
     }
-    if (((16U + 8U * npushes + sub_imm) & 15U) != 0U) {
+    if (sub_imm > 65536U || ((16U + 8U * npushes + sub_imm) & 15U) != 0U) {
         out->fail_step = 4;
         return 0;
     }
@@ -1814,6 +1884,33 @@ static int fa_decode_radar_scan(const uint8_t *code, size_t len, uintptr_t base,
         return 0;
     }
 
+    // All scratch slots used by the stubs must be inside the allocated frame.
+    int32_t slots[] = {out->chart_slot, out->radar_slot, out->sel_slot, out->miss_slot,
+                       req_beg_slot, req_end_slot, out->radius_slot};
+    int32_t saved = (int32_t)npushes * 8;
+    for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
+        int32_t size = (i == 6) ? 4 : 8;
+        if (slots[i] < -saved - (int32_t)sub_imm || slots[i] > -saved - size ||
+            (slots[i] & (size - 1))) {
+            out->fail_step = 11;
+            return 0;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (slots[i] < slots[j] + 8 && slots[i] + size > slots[j]) {
+                out->fail_step = 11;
+                return 0;
+            }
+        }
+    }
+    if (out->ent_surf_off >= 128 || out->surf_idx_off >= 128 ||
+        out->surf_mgs_off > 65536 || out->mgs_w_off > 65536 ||
+        out->mgs_h_off != out->mgs_w_off + 4 || out->chart_cols_off >= 128 ||
+        out->chart_xlo_off != out->chart_cols_off + 8 || out->chart_xhi_off != out->chart_xlo_off + 4 ||
+        out->chart_req_end_off >= 128 || out->chart_req_end_off != out->chart_req_beg_off + 8) {
+        out->fail_step = 11;
+        return 0;
+    }
+
     // Verify bp_call argument setup immediately before call bp_addr:
     // mov req_beg_slot(%rbp), %rdi (7B)
     // mov req_end_slot(%rbp), %rsi (7B)
@@ -1861,7 +1958,8 @@ static int fa_decode_radar_scan(const uint8_t *code, size_t len, uintptr_t base,
         if (!got_dirs && rem >= 7U && p[0] == 0x48 && p[1] == 0x8d && p[2] == 0x15) {
             uintptr_t daddr = base + pos + 7U + (uintptr_t)(intptr_t)fa_rscan_read_i32(p + 3);
             static const int32_t expected_dirs[8] = {1, 0, 0, 1, -1, 0, 0, -1};
-            if (memcmp((const void *)daddr, expected_dirs, sizeof(expected_dirs)) != 0) {
+            if (!fa_image_contains(fa_main_image(), daddr, sizeof(expected_dirs), PF_R) ||
+                memcmp((const void *)daddr, expected_dirs, sizeof(expected_dirs)) != 0) {
                 out->fail_step = 15;
                 return 0;
             }
@@ -1977,6 +2075,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_radar_scan, 0, sizeof(fa_radar_scan));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
+    FaImage image = fa_main_image();
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
@@ -1996,6 +2095,9 @@ static void fa_factorio_discover(void) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
 
+        if (sym_table[i].end <= sym_table[i].start ||
+            !fa_image_contains(image, exe_load_bias + sym_table[i].start,
+                               sym_table[i].end - sym_table[i].start, PF_R | PF_X)) continue;
         if (!s_cbm && strcmp(name, "_ZN22ControlBehaviorManager6updateEj") == 0) {
             s_cbm = &sym_table[i];
         } else if (!s_fin && strcmp(name, "_ZN20MultithreadingOutput6finishEm") == 0) {
@@ -2103,13 +2205,13 @@ static void fa_factorio_discover(void) {
         }
     }
 
-    if (s_radar_bp) {
+    if ((cfg_radar_opt || cfg_radar_scan) && s_radar_bp) {
         uintptr_t raddr = exe_load_bias + (uintptr_t)s_radar_bp->start;
         size_t    rlen  = (size_t)(s_radar_bp->end - s_radar_bp->start);
         (void)fa_decode_chart_being_processed((const uint8_t *)raddr, rlen, raddr, &fa_radar);
     }
 
-    if (cfg_radar_scan > 0 && s_radar_upd && s_get_chart && s_radar_bp && s_chart_req) {
+    if (cfg_radar_scan > 0 && s_radar_upd && s_get_chart && fa_radar.valid && s_chart_req) {
         uintptr_t uaddr  = exe_load_bias + (uintptr_t)s_radar_upd->start;
         size_t    ulen   = (size_t)(s_radar_upd->end - s_radar_upd->start);
         uintptr_t gaddr  = exe_load_bias + (uintptr_t)s_get_chart->start;

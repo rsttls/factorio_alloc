@@ -27,3 +27,21 @@ int fa_test_decode_insn(const uint8_t *code, size_t max_len, FaTestInsn *out) {
 int fa_test_prologue_internal_target(const uint8_t *code, size_t n, size_t func_len) {
     return fa_prologue_has_internal_target(code, n, func_len);
 }
+
+// Simulate refusal of a later patch. No byte of the first site may change.
+int fa_test_patch_batch(void) {
+    uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 0;
+    memset(page, 0x90, 4096);
+    FaCodePatch patches[] = {
+        fa_entry_patch((uintptr_t)page, page + 256),
+        fa_entry_patch(UINTPTR_MAX - 4095, page + 256)
+    };
+    int ok = !fa_apply_patches(patches, 2) && page[0] == 0x90;
+    patches[1].addr = (uintptr_t)page + 32;
+    ok = ok && fa_apply_patches(patches, 2) &&
+         !memcmp(page, patches[0].bytes, 14) && !memcmp(page + 32, patches[1].bytes, 14);
+    munmap(page, 4096);
+    return ok;
+}

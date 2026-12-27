@@ -493,8 +493,9 @@ __attribute__((target("bmi2")))
 static void fa_rscan_shadow_enter(const uint8_t *chart, const uint8_t *radar,
                                   uint64_t packed_center, int32_t r) {
     uint64_t tid = (uint64_t)(uintptr_t)pthread_self();
-    if (rscan_diag_tid == 0) rscan_diag_tid = tid;
-    if (tid != rscan_diag_tid) {
+    uint64_t owner = 0;
+    if (!__atomic_compare_exchange_n(&rscan_diag_tid, &owner, tid, 0,
+                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED) && owner != tid) {
         __atomic_fetch_add(&rscan_stats.other_tid, 1ULL, __ATOMIC_RELAXED);
         tls_rscan_shadow.active = 0;
         return;
@@ -665,7 +666,7 @@ static void fa_radar_scan_format_stats(char *buf, size_t cap) {
             }
             if ((size_t)pos < cap - 1U) buf[pos++] = '\n';
         }
-        buf[pos] = '\0';
+        buf[(size_t)pos < cap ? (size_t)pos : cap - 1U] = '\0';
     }
 }
 
@@ -736,22 +737,18 @@ static uint8_t *fa_rscan_alloc_near(uintptr_t anchor) {
     return NULL;
 }
 
-static int fa_rscan_patch_site(uintptr_t addr, size_t site_len, uintptr_t target) {
+static int fa_rscan_patch_site(FaCodePatch *p, uintptr_t addr, size_t site_len, uintptr_t target) {
     if (site_len < 5U || site_len > 16U) return 0;
     int64_t rel = (int64_t)target - (int64_t)(addr + 5U);
     if (rel < INT32_MIN || rel > INT32_MAX) return 0;
-    uint8_t patch[16];
+    p->addr = addr;
+    p->len = site_len;
+    uint8_t *patch = p->bytes;
     patch[0] = 0xe9;
     int32_t r32 = (int32_t)rel;
     memcpy(patch + 1, &r32, 4);
     for (size_t i = 5U; i < site_len; i++) patch[i] = 0x90;
 
-    uintptr_t pg = addr & ~4095ULL;
-    size_t plen = (((addr + site_len) + 4095ULL) & ~4095ULL) - pg;
-    if (mprotect((void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    memcpy((void *)addr, patch, site_len);
-    (void)mprotect((void *)pg, plen, PROT_READ | PROT_EXEC);
-    __builtin___clear_cache((char *)addr, (char *)(addr + site_len));
     return 1;
 }
 
@@ -843,15 +840,13 @@ static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
     }
     __builtin___clear_cache((char *)page, (char *)(page + e.pos));
 
-    if (!fa_rscan_patch_site(info->hook_addr, info->hook_len, hook_stub)) {
+    FaCodePatch patches[3];
+    if (!fa_rscan_patch_site(&patches[0], info->hook_addr, info->hook_len, hook_stub) ||
+        (mode == 2 && (!fa_rscan_patch_site(&patches[1], info->missing_exit, info->miss_len, miss_stub) ||
+                       !fa_rscan_patch_site(&patches[2], info->selected_exit, info->sel_len, sel_stub))) ||
+        !fa_apply_patches(patches, mode == 2 ? 3U : 1U)) {
         munmap(page, 4096U);
         return 0;
-    }
-    if (mode == 2) {
-        if (!fa_rscan_patch_site(info->missing_exit, info->miss_len, miss_stub) ||
-            !fa_rscan_patch_site(info->selected_exit, info->sel_len, sel_stub)) {
-            return 0;
-        }
     }
     rscan_stub_page = page;
     return 1;

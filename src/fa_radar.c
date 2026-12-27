@@ -86,17 +86,6 @@ __asm__(
     ".popsection\n"
 );
 
-static int fa_patch_inplace(uintptr_t addr, const uint8_t *stub, size_t stub_len) {
-    if (!addr || !stub || stub_len == 0) return 0;
-    uintptr_t page = addr & ~4095ULL;
-    size_t plen = (((addr + stub_len) + 4095ULL) & ~4095ULL) - page;
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    memcpy((void *)addr, stub, stub_len);
-    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
-    __builtin___clear_cache((char *)addr, (char *)(addr + stub_len));
-    return 1;
-}
-
 static inline uint64_t fa_radar_rdtsc(void) {
     unsigned lo, hi;
     __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
@@ -149,21 +138,21 @@ static void install_radar_detour(void) {
     if (!cfg_target_proc || cfg_radar_opt <= 0 || !fa_radar.valid || !fa_has_bmi2()) return;
     if (cfg_radar_opt == 1) {
         size_t stub_len = (size_t)(fa_radar_inplace_end - fa_radar_inplace_start);
-        if (stub_len > 0 && stub_len <= fa_radar.func_len &&
-            fa_patch_inplace(fa_radar.addr, fa_radar_inplace_start, stub_len)) {
-            radar_opt_active = 1;
+        FaCodePatch patch = {fa_radar.addr, stub_len, {0}};
+        if (stub_len && stub_len <= fa_radar.func_len && stub_len <= sizeof(patch.bytes)) {
+            memcpy(patch.bytes, fa_radar_inplace_start, stub_len);
+            radar_opt_active = fa_apply_patches(&patch, 1);
         }
     } else if (cfg_radar_opt == 2) {
         orig_chart_being_processed =
             (radar_bp_fn)fa_build_trampoline(fa_radar.addr, fa_radar.func_len);
         if (!orig_chart_being_processed) return;
-        if (fa_patch_entry_jmp(fa_radar.addr, (void *)&fa_chart_being_processed_diag)) {
-            radar_opt_active = 1;
-        }
+        FaCodePatch patch = fa_entry_patch(fa_radar.addr, (void *)&fa_chart_being_processed_diag);
+        radar_opt_active = fa_apply_patches(&patch, 1);
+        if (!radar_opt_active) munmap((void *)orig_chart_being_processed, 4096);
     } else if (cfg_radar_opt == 3) {
-        if (fa_patch_entry_jmp(fa_radar.addr, (void *)&fa_chart_being_processed_bmi2)) {
-            radar_opt_active = 1;
-        }
+        FaCodePatch patch = fa_entry_patch(fa_radar.addr, (void *)&fa_chart_being_processed_bmi2);
+        radar_opt_active = fa_apply_patches(&patch, 1);
     }
 }
 

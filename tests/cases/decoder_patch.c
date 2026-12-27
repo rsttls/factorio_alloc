@@ -535,6 +535,7 @@ int main(void) {
     test_x86_decoder();
     test_assembled_lengths();
     test_prologue_and_patching();
+    CHECK(fa_test_patch_batch(), "patch sites must install together");
     test_goocb_decoder();
     test_cbm_decoder();
 
