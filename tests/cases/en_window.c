@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include "factorio_image.h"
+#include <errno.h>
 #include <float.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +34,19 @@ typedef struct {
 } FakeMgr;
 
 #define PUT(obj, off, T, val) (*(T *)((obj)->bytes + (off)) = (val))
+
+static void test_thread_exit(void) {
+    void *(*worker)(void *) = dlsym(RTLD_DEFAULT, "fa_test_en_thread_maps");
+    pthread_t tid;
+    void *maps[2] = {0};
+    if (!worker || pthread_create(&tid, NULL, worker, maps) || pthread_join(tid, NULL))
+        die("energy thread failed");
+    for (int i = 0; i < 2; ++i) {
+        unsigned char vec;
+        if (!maps[i] || mincore(maps[i], 1, &vec) != -1 || errno != ENOMEM)
+            die("energy mapping survived thread exit");
+    }
+}
 
 static void test_real_elf_decoder(void) {
     TestImage im;
@@ -182,6 +197,7 @@ int main(void) {
         die("missing FA_TESTING symbols (run with LD_PRELOAD=libfa_test.so)");
     }
     test_real_elf_decoder();
+    test_thread_exit();
     test_diag_walk();
     printf("PASS en_window\n");
     return 0;

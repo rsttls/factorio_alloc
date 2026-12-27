@@ -445,6 +445,22 @@ typedef struct {
 } EnSparseCtx;
 
 static __thread EnSparseCtx *tls_en_sp_ctx;
+static pthread_once_t en_sp_key_once = PTHREAD_ONCE_INIT;
+static pthread_key_t en_sp_key;
+static int en_sp_key_ready;
+
+// TLS stores only a pointer. The two private mappings otherwise outlive a
+// manager thread, including any larger replay log allocated during play.
+static void en_sp_destroy_ctx(void *ptr) {
+    EnSparseCtx *ctx = ptr;
+    tls_en_sp_ctx = NULL;
+    munmap(ctx->log_buf, (size_t)ctx->log_cap * sizeof(uint32_t));
+    munmap(ctx, sizeof(*ctx));
+}
+
+static void en_sp_make_key(void) {
+    en_sp_key_ready = pthread_key_create(&en_sp_key, en_sp_destroy_ctx) == 0;
+}
 
 // Diagnostic counters (updated only when cfg_stats >= 2)
 static uint64_t en_sp_stat_replay_groups;
@@ -488,6 +504,7 @@ static void en_sp_reset_table(EnSparseCtx *ctx) {
 static EnSparseCtx *en_sp_get_ctx(void) {
     EnSparseCtx *ctx = tls_en_sp_ctx;
     if (__builtin_expect(ctx != NULL, 1)) return ctx;
+    if (pthread_once(&en_sp_key_once, en_sp_make_key) || !en_sp_key_ready) return NULL;
     void *mem = mmap(NULL, sizeof(EnSparseCtx), PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) return NULL;
@@ -501,6 +518,10 @@ static EnSparseCtx *en_sp_get_ctx(void) {
     ctx->log_buf = (uint32_t *)lbuf;
     ctx->log_cap = EN_SP_INIT_LOG_CAP;
     ctx->gen = 1U;
+    if (pthread_setspecific(en_sp_key, ctx)) {
+        en_sp_destroy_ctx(ctx);
+        return NULL;
+    }
     tls_en_sp_ctx = ctx;
     return ctx;
 }

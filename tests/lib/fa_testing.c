@@ -410,3 +410,4 @@ size_t fa_test_remap_2m(uintptr_t start, uintptr_t end, int prot) {
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"
 #include "fa_test_cb.c"
+#include "fa_test_en.c"
