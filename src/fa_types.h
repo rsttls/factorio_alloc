@@ -430,8 +430,6 @@ typedef struct {
     uintptr_t addr;
     size_t    func_len;
     int       valid;
-    uintptr_t lab_update;
-    uintptr_t crafting_clone;
 } FaEolInfo;
 
 static FaEolInfo fa_eol;
@@ -445,6 +443,8 @@ typedef struct {
     uintptr_t projectile_upd;
     uintptr_t acoll_upd;
     uintptr_t radar_upd;
+    uintptr_t lab_update;
+    uintptr_t crafting_clone;
 } FaEolSyms;
 
 static FaEolSyms fa_eol_syms;

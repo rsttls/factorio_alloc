@@ -46,13 +46,14 @@ static void test_lab(int deep) {
 static void test_real_loops(void) {
     TestImage im;
     if (!load_factorio_image(&im)) return;
-    static const char *const names[8] = {
+    static const char *const names[10] = {
         "_ZN8Inserter6updateEv", "_ZN15CraftingMachine6updateEv",
         "_ZN3Lab15performResearchEv", "_ZN15UpdatableEntity10deactivateER6Entity",
         "_ZN8Asteroid6updateEv", "_ZN10Projectile6updateEv",
-        "_ZN17AsteroidCollector6updateEv", "_ZN5Radar6updateEv"
+        "_ZN17AsteroidCollector6updateEv", "_ZN5Radar6updateEv",
+        "_ZN3Lab6updateEv", "_ZN15CraftingMachine6updateEv.constprop.0"
     };
-    uintptr_t syms[8] = {0}, ent[8], ext[8];
+    uintptr_t syms[10] = {0}, ent[8], ext[8];
     uint8_t *code = NULL;
     size_t len = 0;
     for (size_t i = 0; i < im.count; ++i) {
@@ -64,9 +65,24 @@ static void test_real_loops(void) {
             code = im.image + s->st_value;
             len = s->st_size;
         }
-        for (int j = 0; j < 8; ++j) {
+        for (int j = 0; j < 10; ++j) {
             if (!strcmp(name, names[j])) syms[j] = (uintptr_t)im.image + s->st_value;
         }
+    }
+    if (!syms[2] && syms[8] && code) {
+        int (*find)(const uint8_t *,size_t,const uintptr_t *,uintptr_t *) =
+            dlsym(RTLD_DEFAULT,"fa_test_find_eol_hints");
+        int expected = syms[4] ? 8 : 6;
+        REQUIRE(find && find(code,len,syms,ent) == expected, "missing legacy prefetch site");
+        for (int i = 0; i < expected; ++i) {
+            uint8_t *hint = (uint8_t *)ent[i];
+            uintptr_t tmp[8];
+            hint[2] ^= 8;
+            REQUIRE(find(code,len,syms,tmp) == expected-1, "accepted changed hint %d",i);
+            hint[2] ^= 8;
+        }
+        unload_factorio_image(&im);
+        return;
     }
     uintptr_t base = (uintptr_t)code;
     REQUIRE(code && fa_test_find_eol_bridges(code, len, base, syms, ent, ext) == 8,

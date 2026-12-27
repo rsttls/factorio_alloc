@@ -2135,9 +2135,9 @@ static void fa_factorio_discover(void) {
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
             fa_eol_syms.crafting_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!strcmp(name, "_ZN3Lab6updateEv")) {
-            fa_eol.lab_update = exe_load_bias + sym_table[i].start;
+            fa_eol_syms.lab_update = exe_load_bias + sym_table[i].start;
         } else if (!strcmp(name, "_ZN15CraftingMachine6updateEv.constprop.0")) {
-            fa_eol.crafting_clone = exe_load_bias + sym_table[i].start;
+            fa_eol_syms.crafting_clone = exe_load_bias + sym_table[i].start;
         } else if (!fa_eol_syms.lab_perf && strcmp(name, "_ZN3Lab15performResearchEv") == 0) {
             fa_eol_syms.lab_perf = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.ent_deact && strcmp(name, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {

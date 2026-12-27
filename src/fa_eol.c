@@ -743,16 +743,16 @@ static int eol_hint_patch(FaCodePatch *p, const uint8_t *hints, size_t avail,
     return 1;
 }
 
-static int eol_hint_target(const uint8_t *b, int split, int *node) {
+static int eol_hint_target(const uint8_t *b, const FaEolSyms *syms, int split, int *node) {
     *node = split ? 0xb0 : 0xb8;
     if (split ? !memcmp(b, "\x48\x8b\x82\x50\xff\xff\xff\x48\x8d\xba\x50\xff\xff\xff\xff\x90\x20\x0b\0\0", 20)
               : !memcmp(b, "\x48\x8b\x87\x48\xff\xff\xff\x48\x81\xc7\x48\xff\xff\xff\xff\x90\xa0\x12\0\0", 20))
         return EOL_IDX_ASSEMBLER;
     if (memcmp(b, split ? "\x48\x81\xef" : "\x48\x81\xc7", 3) || b[7] != 0xe8) return -1;
     const uintptr_t targets[] = {
-        fa_eol_syms.inserter_upd, 0, split ? fa_eol.crafting_clone : fa_eol_syms.crafting_upd,
-        fa_eol.lab_update, fa_eol_syms.asteroid_upd, fa_eol_syms.projectile_upd,
-        fa_eol_syms.acoll_upd, fa_eol_syms.radar_upd
+        syms->inserter_upd, 0, split ? syms->crafting_clone : syms->crafting_upd,
+        syms->lab_update, syms->asteroid_upd, syms->projectile_upd,
+        syms->acoll_upd, syms->radar_upd
     };
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
         if (!eol_rel32_to(b + 8, (uintptr_t)b + 12, targets[i])) continue;
@@ -763,8 +763,8 @@ static int eol_hint_target(const uint8_t *b, int split, int *node) {
     return -1;
 }
 
-static int eol_install_hints(const uint8_t *code, size_t len, int mask) {
-    FaCodePatch patches[EOL_NUM_BRIDGES];
+static int eol_find_hints(const uint8_t *code, size_t len, int mask,
+                          const FaEolSyms *syms, FaCodePatch patches[EOL_NUM_BRIDGES]) {
     unsigned seen = 0;
     int count = 0;
     for (size_t i = 0; i + 48 <= len; ++i) {
@@ -789,7 +789,7 @@ static int eol_install_hints(const uint8_t *code, size_t len, int mask) {
         } else continue;
         if (pf >= len || body > len - 20) continue;
         int node;
-        int idx = eol_hint_target(code + body, split, &node);
+        int idx = eol_hint_target(code + body, syms, split, &node);
         if (idx < 0 || !(mask & (1 << idx))) continue;
         // The second CraftingMachine site is an agricultural tower. Only
         // Furnace has eleven hints followed by a jump to this exact body.
@@ -805,11 +805,16 @@ static int eol_install_hints(const uint8_t *code, size_t len, int mask) {
             if (j + 2 > len || code[j] != 0xeb || j + 2 + (int8_t)code[j+1] != body) continue;
         }
         if (!eol_hint_patch(&patches[count], code + pf, len - pf, sentinel, cfg_eol_opt >= 3)) continue;
+        size_t width = patches[count].len;
+        if (!fa_loop_boundaries((FaLoopText){code,len}, pf, pf+width, width)) continue;
+        // The fallthrough and split paths must describe the same entity.
+        if (split && sentinel == 13 && (b[2] == 2) != (idx == EOL_IDX_ASSEMBLER)) continue;
+        if (!split && ((i - body == 35) != (idx == EOL_IDX_ASSEMBLER))) continue;
         if (seen & (1U << idx)) return 0;
         seen |= 1U << idx;
         if (++count == EOL_NUM_BRIDGES) break;
     }
-    return count && fa_apply_patches(patches, count) ? count : 0;
+    return count;
 }
 
 static void install_eol_opt_detours(void) {
@@ -818,7 +823,9 @@ static void install_eol_opt_detours(void) {
     int mask = (cfg_eol_mask > 0) ? cfg_eol_mask : ((cfg_eol_opt == 1) ? 0x3f : 0xff);
     if (fa_eol_find_bridges((const uint8_t *)fa_eol.addr, fa_eol.func_len,
                             fa_eol.addr, &fa_eol_syms, br) <= 0) {
-        eol_opt_count = eol_install_hints((const uint8_t *)fa_eol.addr, fa_eol.func_len, mask);
+        FaCodePatch hints[EOL_NUM_BRIDGES];
+        int n = eol_find_hints((const uint8_t *)fa_eol.addr, fa_eol.func_len, mask, &fa_eol_syms, hints);
+        if (n && fa_apply_patches(hints, n)) eol_opt_count = n;
         return;
     }
     int deep = (cfg_eol_opt >= 3);
@@ -866,7 +873,7 @@ static void install_eol_opt_detours(void) {
 int fa_test_find_eol_bridges(const uint8_t *code, size_t len, uintptr_t base,
                              const uintptr_t syms8[8],
                              uintptr_t out_entries[8], uintptr_t out_exits[8]) {
-    FaEolSyms syms;
+    FaEolSyms syms = {0};
     syms.inserter_upd   = syms8[0];
     syms.crafting_upd   = syms8[1];
     syms.lab_perf       = syms8[2];
