@@ -7,7 +7,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 ```bash
 cd tests
 make test            # build everything and run the quick suite, about a minute
-make opts            # energy, entity and radar tests with GCC, UBSan and Clang
+make opts            # control behavior, energy, entity and radar tests with GCC, UBSan and Clang
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # seven allocator tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
@@ -28,8 +28,8 @@ of the allocator.
 ## Factorio correctness checks
 
 The standard suites work without a game installation.
-To also check the entity loops and electric network decoder against a **local
-Linux 1.1.110, 2.0.77 or 2.1.28 executable with symbols**, run the following from the repository root.
+To check the control behavior, entity and electric network decoders against a local
+[verified Linux headless executable](../README.md#compatibility) with symbols, run the following from the repository root.
 
 ```bash
 FA_TEST_FACTORIO=/absolute/path/to/bin/x64/factorio make -C tests opts
@@ -45,20 +45,23 @@ library build. Both runners use isolated settings, mods and output under
 `tests/build/`. They compare samples with an unmodified run of the same version.
 They do not load user saves or check the entire simulation checksum.
 
-### Factorio 1.1.110 and 2.0.77
+### Releases without `--test-scenario`
+
+Use this runner on 1.1.110, 2.0.7, 2.0.32, 2.0.60, 2.0.77, 2.1.7 and 2.1.18.
 
 ```bash
 make
 tests/legacy.sh /absolute/path/to/bin/x64/factorio
 ```
 
-These releases lack `--test-scenario`. The runner starts a private server on
+The runner starts a private server on
 IPv4 loopback with public and LAN visibility disabled. It sends `/quit` once
 the scenario completes. A temporary test mod supplies two additional radar
 radii to exercise both search exits and native fallback. The runner compares
 220 samples from 640 consumers, research and radar progress, and eight sector
-events. It checks the preset with a lower worker threshold, diagnostic modes,
-standalone radar search modes, four-thread energy work and each entity mask bit.
+events. On the 2.x builds it also compares 72 wired arithmetic combinators
+that feed their outputs back into their inputs. It checks the preset with a lower worker threshold, diagnostic modes,
+standalone radar lookup and search modes, four-thread energy work and each entity mask bit.
 
 ### Factorio 2.1.28
 
@@ -130,6 +133,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks. Working update functions are accepted in three layouts and refused when they make another call, pass other arguments, skip a behavior or touch other memory |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
+| `cb_layout` | worker slot assignment, final batch completion, optional ELF checks of both manager signatures and refusal of altered workers |
 | `eol_opt` | entity loop signatures, changed instructions, truncation, Lab deactivation and energy updates, optional checks of older prefetch hints and all eight 2.1.28 loops |
 | `en_mapping` | randomized contiguous source arrays, partial power, full buffers, scalar tails, sparse distribution and ordered two- to four-thread demand |
 | `en_sparse` | dense and sparse energy results, partial-power rounding, vector tails, changed parameters and replay verification |

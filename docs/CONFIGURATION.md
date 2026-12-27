@@ -61,17 +61,17 @@ The tables show defaults with the preset **off**. Individual variables override 
 | `FA_EN_SPARSE` | `0` | Sparse full-power energy updates (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
 | `FA_EN_SPARSE_THRESH` | `25` | Max percentage of changed 4-wide blocks for sparse replay (clamped to `1`–`100`). |
 | `FA_EN_WINDOW` | `0` | Parallel `getDemand` calculation (`0` off, `1` two threads, `2` diagnostics only, `3` two threads with serial verification, `4` three threads, `5` four threads). |
-| `FA_EN_WINDOW_MIN` | `4096` | Minimum source count in a window (clamped to `256`–`65536`). Counts one contiguous range on 1.1/2.0 or two or more eligible groups on 2.1. |
+| `FA_EN_WINDOW_MIN` | `4096` | Minimum source count in a window (clamped to `256`–`65536`). Counts one contiguous range on source mappings or two or more eligible groups on 2.1.28. |
 | `FA_EOL_OPT` | `0` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` first six mask bits, `2` all available lists, `3` deeper lookahead). |
 | `FA_EOL_MASK` | `0` | Decimal bitmask for `FA_EOL_OPT`. Zero uses the mode's default lists. Bits 0 through 7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` | BMI2 `PDEP` for pending-chunk lookups (`0` off, `1` assembly, `2` shadow verify, `3` C detour). |
-| `FA_RADAR_SCAN` | `0` | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+| `FA_RADAR_SCAN` | `0` | BMI2 radar sector search (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 
 The three energy options share AVX2 demand hooks. Sparse replay and parallel windows can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0`.
 
-On the tested 1.1 and 2.0 layouts, `FA_EN_SPARSE_THRESH` applies to batches of up to 256 contiguous sources. `FA_EN_WINDOW=2` counts ranges meeting the size threshold without dispatching workers. The [technical notes](INTERNALS.md#electric-networks) describe how these paths differ from 2.1.
+On source mappings (1.1.110, tested 2.0 builds, 2.1.7 and 2.1.18), `FA_EN_SPARSE_THRESH` applies to batches of up to 256 contiguous sources. `FA_EN_WINDOW=2` counts ranges meeting the size threshold without dispatching workers. The [technical notes](INTERNALS.md#electric-networks) describe how these paths differ from 2.1.28.
 
 ### Process detection
 

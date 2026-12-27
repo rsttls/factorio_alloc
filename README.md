@@ -1,8 +1,8 @@
 # factorio_alloc (falloc)
 
-> **One x86-64 Linux library for Factorio 1.1.110, 2.0.77 and 2.1.28.** The `universal` branch detects supported code layouts at startup.
+> **One x86-64 Linux library for [eight tested Factorio releases](#compatibility).** The `universal` branch detects supported code layouts at startup.
 >
-> **Set `FA_ALL_OPT=1` when launching Factorio.** The core allocator is the same as on `main`. The only difference for players is the extra electric network, entity update and radar optimizations. They are off by default.
+> **Set `FA_ALL_OPT=1` when launching Factorio.** The core allocator is the same as on `main`. This branch adds electric network, entity update and radar optimizations and extends control behavior support to older 2.0 builds. These features are off by default.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -62,17 +62,18 @@ Build once with GCC, GNU Make and glibc. Use the same library for each game on a
 | Factorio | Electric demand, sparse updates and workers | Entity lists | Radar lookup and search | Control behavior |
 |---|---|---:|---|---|
 | 1.1.110 | Yes | 6 | Yes | Native |
-| 2.0.77 | Yes | 8 | Yes | Optimized |
+| 2.0.7, 2.0.32, 2.0.60, 2.0.77 | Yes | 8 | Yes | Optimized |
+| 2.1.7, 2.1.18 | Yes | 8 | Yes | Optimized |
 | 2.1.28 | Yes | 8 | Yes | Optimized |
 
-The 1.1 build lacks the two asteroid lists. Its control behavior update also stays native on `main`. Energy requires AVX2 and radar requires BMI2. Other builds may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
+The 1.1 build lacks the two asteroid lists. Its control behavior update also stays native on `main`. Energy requires AVX2 and radar requires BMI2. The table lists individual releases tested with Linux headless binaries. Other builds, including intermediate patches, may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
 
 ## Stability
 
 falloc is split into a core memory allocator and optional optimizations, which have different risk profiles:
 
 - **Core allocator (default):** Pure `LD_PRELOAD` allocator with no binary patching or modification of Factorio's code. In addition to its own test suite (`make test`), it has been stress-tested on large non-Factorio workloads (including compiling the Linux kernel and Z3 proof suites) and verified for bit-identical Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The energy, entity and radar paths have scenario tests on the three builds above. See the [test instructions](tests/README.md#factorio-correctness-checks) for coverage and limitations.
+- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The energy, entity and radar paths have scenario tests on all eight builds above. See the [test instructions](tests/README.md#factorio-correctness-checks) for coverage and limitations.
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
 This is still experimental software. Test on a copy of your save and compare simulation checksums and UPS before adopting it for long-term play.
