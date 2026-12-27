@@ -1288,17 +1288,19 @@ static void *en_win_helper_main(void *arg) {
         uint32_t log_used = 0U;
         if (p->mapping_tasks) {
             en_mapping_worker(p->mapping_tasks, hid + 1);
-        } else for (uint32_t a = 0U; a < h->n_assign; a++) {
-            uint32_t idx = h->assign_idx[a];
-            const EnWinDesc *desc = &p->descs[idx];
-            int can_l = p->job_want_log && (desc->nblocks + 1U <= h->log_cap - log_used);
-            EnWinRes r;
-            fa_esg_gd_scan_pure(desc, can_l ? (h->log_buf + log_used) : NULL,
-                                p->job_zero_skip, can_l, &r);
-            r.log_off = log_used;
-            r.worker_id = (uint8_t)(hid + 1U);
-            if (can_l && !r.too_dense) log_used += r.nchanged;
-            p->results[idx] = r;
+        } else {
+            for (uint32_t a = 0U; a < h->n_assign; a++) {
+                uint32_t idx = h->assign_idx[a];
+                const EnWinDesc *desc = &p->descs[idx];
+                int can_l = p->job_want_log && (desc->nblocks + 1U <= h->log_cap - log_used);
+                EnWinRes r;
+                fa_esg_gd_scan_pure(desc, can_l ? (h->log_buf + log_used) : NULL,
+                                    p->job_zero_skip, can_l, &r);
+                r.log_off = log_used;
+                r.worker_id = (uint8_t)(hid + 1U);
+                if (can_l && !r.too_dense) log_used += r.nchanged;
+                p->results[idx] = r;
+            }
         }
         last_seq = seq;
         __atomic_store_n(&h->done_seq, last_seq, __ATOMIC_RELEASE);

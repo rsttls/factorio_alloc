@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct { uint64_t pad[4]; double energy, cap; uint64_t tail[2]; } Source;
+typedef struct {
+    uint64_t pad[4];
+    double energy, cap;
+    uint64_t tail[2];
+} Source;
 static uint32_t state = 0x78a21;
 static double sample(void) {
     state = state * 1664525u + 1013904223u;
@@ -12,8 +16,8 @@ static double sample(void) {
 
 int main(int argc, char **argv) {
     int window = argc == 2 ? argv[1][0] - '0' : 0;
-    double (*run)(void *,size_t,double,double,double,int,int,int,int) =
-        dlsym(RTLD_DEFAULT,"fa_test_mapping");
+    double (*run)(void *, size_t, double, double, double, int, int, int, int) =
+        dlsym(RTLD_DEFAULT, "fa_test_mapping");
     if (!run) return 2;
     Source a[1024] = {0}, b[1024];
     for (int pass = 0; pass < 4096; ++pass) {

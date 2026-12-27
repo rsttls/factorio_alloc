@@ -16,7 +16,9 @@ typedef struct {
     int use, limited;
 } EnMapping;
 
-typedef struct { double energy, delta; } EnMappingResult;
+typedef struct {
+    double energy, delta;
+} EnMappingResult;
 
 // The two compilers place different operands second in MINSD. Preserve
 // that distinction even for signed zero and unordered comparisons.
@@ -36,15 +38,15 @@ static EnMappingResult en_mapping_one(const EnMapping *m, const EnMappingSource 
     return (EnMappingResult){v, v - b};
 }
 
-__attribute__((target("avx2")))
-static double en_mapping_run(const EnMapping *m, double sum, EnMappingResult *out) {
+__attribute__((target("avx2"))) static double en_mapping_run(const EnMapping *m, double sum,
+                                                             EnMappingResult *out) {
     __m256d param = _mm256_set1_pd(m->param), lim = _mm256_set1_pd(m->limit);
     size_t i = 0, skip = 0;
     for (; i + 4 <= m->count; i += 4) {
         EnMappingSource *s = m->p + i;
         if (cfg_en_opt == 2 && i + 12 < m->count) __builtin_prefetch(s + 12);
         __m256d even = _mm256_loadu2_m128d(&s[2].energy, &s[0].energy);
-        __m256d odd  = _mm256_loadu2_m128d(&s[3].energy, &s[1].energy);
+        __m256d odd = _mm256_loadu2_m128d(&s[3].energy, &s[1].energy);
         __m256d b = _mm256_unpacklo_pd(even, odd);
         __m256d cap = _mm256_unpackhi_pd(even, odd);
         __m256d v, d;
@@ -62,8 +64,7 @@ static double en_mapping_run(const EnMapping *m, double sum, EnMappingResult *ou
         _mm256_storeu_pd(values, v);
         _mm256_storeu_pd(deltas, d);
         if (out) {
-            for (int j = 0; j < 4; ++j)
-                out[i+j] = (EnMappingResult){values[j], deltas[j]};
+            for (int j = 0; j < 4; ++j) out[i + j] = (EnMappingResult){values[j], deltas[j]};
             continue;
         }
         __m256i diff = _mm256_xor_si256(_mm256_castpd_si256(b), _mm256_castpd_si256(v));
@@ -77,13 +78,18 @@ static double en_mapping_run(const EnMapping *m, double sum, EnMappingResult *ou
         for (int j = 0; j < 4; ++j) sum += deltas[j];
     }
     if (!out && cfg_stats >= 2) {
-        __atomic_fetch_add(m->use ? &en_stat_ud_blocks : &en_stat_gd_blocks, i/4, __ATOMIC_RELAXED);
-        __atomic_fetch_add(m->use ? &en_stat_ud_skip_blocks : &en_stat_gd_zero_blocks, skip, __ATOMIC_RELAXED);
+        __atomic_fetch_add(m->use ? &en_stat_ud_blocks : &en_stat_gd_blocks, i / 4, __ATOMIC_RELAXED);
+        __atomic_fetch_add(m->use ? &en_stat_ud_skip_blocks : &en_stat_gd_zero_blocks, skip,
+                           __ATOMIC_RELAXED);
     }
     for (; i < m->count; ++i) {
-        EnMappingResult r = en_mapping_one(m, m->p+i);
-        if (out) out[i] = r;
-        else { m->p[i].energy = r.energy; sum += r.delta; }
+        EnMappingResult r = en_mapping_one(m, m->p + i);
+        if (out)
+            out[i] = r;
+        else {
+            m->p[i].energy = r.energy;
+            sum += r.delta;
+        }
     }
     return sum;
 }
@@ -104,8 +110,7 @@ static double en_mapping_sparse(const EnMapping *m) {
         for (size_t i = 0; i < n; ++i) {
             EnMappingSource *p = m->p + base + i;
             if (cfg_en_sparse == 1 && i + 12 < n) __builtin_prefetch(p + 12);
-            if (!(p->capacity > 0 && p->capacity <= DBL_MAX &&
-                  p->energy == p->capacity))
+            if (!(p->capacity > 0 && p->capacity <= DBL_MAX && p->energy == p->capacity))
                 mask |= 1ULL << (i / 4);
         }
         unsigned changed = __builtin_popcountll(mask);
@@ -113,7 +118,7 @@ static double en_mapping_sparse(const EnMapping *m) {
         if (cfg_en_sparse == 2) {
             int mismatch = 0;
             for (size_t i = 0; i < n; ++i) {
-                if (mask & (1ULL << (i/4))) continue;
+                if (mask & (1ULL << (i / 4))) continue;
                 EnMappingSource *p = m->p + base + i;
                 EnMappingResult r = en_mapping_one(m, p);
                 if (memcmp(&r.energy, &p->energy, 8) || r.delta != 0) mismatch = 1;
@@ -124,7 +129,8 @@ static double en_mapping_sparse(const EnMapping *m) {
             __atomic_fetch_add(&en_sp_stat_diag_ch_blocks, changed, __ATOMIC_RELAXED);
             dense = 1;
         } else if (cfg_stats >= 2) {
-            if (dense) __atomic_fetch_add(&en_sp_stat_too_dense, 1, __ATOMIC_RELAXED);
+            if (dense)
+                __atomic_fetch_add(&en_sp_stat_too_dense, 1, __ATOMIC_RELAXED);
             else {
                 __atomic_fetch_add(&en_sp_stat_replay_groups, 1, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&en_sp_stat_replay_blocks, blocks, __ATOMIC_RELAXED);
@@ -165,12 +171,11 @@ static void en_mapping_worker(void *tasks, unsigned idx) {
 static double en_mapping_demand(const EnMapping *m, double sum) {
     if (en_window_diag_active) {
         __atomic_fetch_add(&mapping_observed, 1, __ATOMIC_RELAXED);
-        if (m->count >= (size_t)cfg_en_window_min)
-            __atomic_fetch_add(&mapping_eligible, 1, __ATOMIC_RELAXED);
+        if (m->count >= (size_t)cfg_en_window_min) __atomic_fetch_add(&mapping_eligible, 1, __ATOMIC_RELAXED);
     }
     const size_t max_count = EN_WIN_LOG_CAP * sizeof(uint32_t) / sizeof(EnMappingResult);
-    if (!en_window_par_active || m->count < (size_t)cfg_en_window_min ||
-        m->count > max_count || __atomic_test_and_set(&en_win_owned, __ATOMIC_ACQUIRE))
+    if (!en_window_par_active || m->count < (size_t)cfg_en_window_min || m->count > max_count ||
+        __atomic_test_and_set(&en_win_owned, __ATOMIC_ACQUIRE))
         return en_mapping_run(m, sum, NULL);
 
     EnWinPool *p = en_win_ensure_pool(en_win_mode_helpers(cfg_en_window));
@@ -183,11 +188,11 @@ static double en_mapping_demand(const EnMapping *m, double sum) {
     unsigned nw = (unsigned)p->n_helpers + 1;
     for (unsigned w = 0; w < nw; ++w) {
         size_t first = m->count * w / nw;
-        size_t last = m->count * (w+1) / nw;
+        size_t last = m->count * (w + 1) / nw;
         tasks[w] = (EnMappingTask){*m, out + first};
         tasks[w].part.p += first;
         tasks[w].part.count = last - first;
-        if (w) p->helpers[w-1].n_assign = 1;
+        if (w) p->helpers[w - 1].n_assign = 1;
     }
     p->mapping_tasks = tasks;
     p->job_mxcsr = _mm_getcsr();
@@ -204,8 +209,8 @@ static double en_mapping_demand(const EnMapping *m, double sum) {
     if (cfg_en_window == 3) {
         par_stat_shadow_checked++;
         for (size_t i = 0; i < m->count; ++i) {
-            EnMappingResult expected = en_mapping_one(m, m->p+i);
-            if (memcmp(&expected, out+i, sizeof(expected))) {
+            EnMappingResult expected = en_mapping_one(m, m->p + i);
+            if (memcmp(&expected, out + i, sizeof(expected))) {
                 par_stat_shadow_mismatch++;
                 p->disabled = 1;
                 __atomic_clear(&en_win_owned, __ATOMIC_RELEASE);
@@ -228,7 +233,7 @@ static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
     int acc, limit, param;
     if (old) {
         begin = use && limited ? f->rsi : f->rax;
-        end   = use && limited ? f->rdi : f->rdx;
+        end = use && limited ? f->rdi : f->rdx;
         acc = use ? 1 : 2;
         param = use ? 2 : 3;
         limit = use ? 7 : 5;
@@ -239,21 +244,27 @@ static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
         param = use ? 0 : 3;
         limit = use ? 1 : 2;
     }
-    EnMapping m = {(EnMappingSource *)begin, (end - begin) / sizeof(EnMappingSource),
-                   f->xmm[param][0], limited ? f->xmm[limit][0] : 0, use, limited};
+    EnMapping m = {(EnMappingSource *)begin,
+                   (end - begin) / sizeof(EnMappingSource),
+                   f->xmm[param][0],
+                   limited ? f->xmm[limit][0] : 0,
+                   use,
+                   limited};
     f->xmm[acc][0] = use ? en_mapping_sparse(&m) : en_mapping_demand(&m, f->xmm[acc][0]);
 }
 
-#define EN_MAPPING_CALL(name,old,use,limited) \
-    static void name(FaLoopFrame *f) { en_mapping_call(f,old,use,limited); }
-EN_MAPPING_CALL(en_gd_gcc, 1,0,0)
-EN_MAPPING_CALL(en_gdl_gcc,1,0,1)
-EN_MAPPING_CALL(en_ud_gcc, 1,1,0)
-EN_MAPPING_CALL(en_udl_gcc,1,1,1)
-EN_MAPPING_CALL(en_gd_clang, 0,0,0)
-EN_MAPPING_CALL(en_gdl_clang,0,0,1)
-EN_MAPPING_CALL(en_ud_clang, 0,1,0)
-EN_MAPPING_CALL(en_udl_clang,0,1,1)
+#define EN_MAPPING_CALL(name, old, use, limited)                                                             \
+    static void name(FaLoopFrame *f) {                                                                       \
+        en_mapping_call(f, old, use, limited);                                                               \
+    }
+EN_MAPPING_CALL(en_gd_gcc, 1, 0, 0)
+EN_MAPPING_CALL(en_gdl_gcc, 1, 0, 1)
+EN_MAPPING_CALL(en_ud_gcc, 1, 1, 0)
+EN_MAPPING_CALL(en_udl_gcc, 1, 1, 1)
+EN_MAPPING_CALL(en_gd_clang, 0, 0, 0)
+EN_MAPPING_CALL(en_gdl_clang, 0, 0, 1)
+EN_MAPPING_CALL(en_ud_clang, 0, 1, 0)
+EN_MAPPING_CALL(en_udl_clang, 0, 1, 1)
 #undef EN_MAPPING_CALL
 
 // Match a complete arithmetic loop, including stride, operand order, branch
@@ -270,29 +281,33 @@ static const EnMappingLoop en_mapping_loops[2][4] = {
         {0x100f41f2, 47, 0x6b0e14adafd25df4ULL, en_gd_clang},
         {0x100f41f2, 51, 0x05b0bccae41689bfULL, en_gdl_clang},
         {0x48100ff2, 52, 0x27a765e71aa46331ULL, en_ud_clang},
-        {0x50100ff2, 60, 0x835babadeb53beccULL, en_udl_clang}
-    }, {
+        {0x50100ff2, 60, 0x835babadeb53beccULL, en_udl_clang},
+    },
+    {
         {0x40100ff2, 46, 0xb2d341d4b7344cb9ULL, en_gd_gcc},
         {0x40100ff2, 50, 0x77b8e41f61f69c6eULL, en_gdl_gcc},
         {0x70100ff2, 65, 0x7d815f998fc74e2cULL, en_ud_gcc},
-        {0xc0578d48,445, 0x0123970fffa03c0dULL, en_udl_gcc}
-    }
+        {0xc0578d48, 445, 0x0123970fffa03c0dULL, en_udl_gcc},
+    },
 };
 
 static int en_mapping_find(FaLoopText t, int old, int k, FaCodePatch *patch) {
     const EnMappingLoop *loop = &en_mapping_loops[old][k];
-    const char *exit = old ? (k < 2 ? "\x4d\x8b\x50\x28\x49\x8b\x58\x30" : "\x4d\x8b\x60\x28\x4d\x8b\x70\x30")
-                           : (k < 2 ? "\x4c\x8b\x46\x30\x4c\x8b\x4e\x38" : "\x49\x8b\x47\x30\x49\x8b\x4f\x38");
+    const char *exit =
+        old ? (k < 2 ? "\x4d\x8b\x50\x28\x49\x8b\x58\x30" : "\x4d\x8b\x60\x28\x4d\x8b\x70\x30")
+            : (k < 2 ? "\x4c\x8b\x46\x30\x4c\x8b\x4e\x38" : "\x49\x8b\x47\x30\x49\x8b\x4f\x38");
     int found = 0;
     for (size_t i = 0; i + loop->len + 8 <= t.len; ++i) {
         const uint8_t *p = t.code + i;
-        if ((uint32_t)fa_rscan_read_i32(p) != loop->first ||
-            memcmp(p + loop->len, exit, 8) ||
-            fa_loop_signature(p, loop->len) != loop->signature) continue;
+        if ((uint32_t)fa_rscan_read_i32(p) != loop->first || memcmp(p + loop->len, exit, 8) ||
+            fa_loop_signature(p, loop->len) != loop->signature)
+            continue;
         if (found || !fa_loop_boundaries(t, i, i + loop->len, 29)) return 0;
         // GCC outlines the saturated store and the short scalar tail.
-        if (old && k == 2 && (t.len-i < 281 || fa_loop_signature(p+256,25) != 0xa1302654fa2acbaaULL)) return 0;
-        if (old && k == 3 && (t.len-i < 667 || fa_loop_signature(p+657,10) != 0xdca6faa2d755a8beULL)) return 0;
+        if (old && k == 2 && (t.len - i < 281 || fa_loop_signature(p + 256, 25) != 0xa1302654fa2acbaaULL))
+            return 0;
+        if (old && k == 3 && (t.len - i < 667 || fa_loop_signature(p + 657, 10) != 0xdca6faa2d755a8beULL))
+            return 0;
         *patch = fa_loop_call(p, loop->handler, p + loop->len);
         found = 1;
     }
@@ -305,12 +320,14 @@ static void en_mapping_install(void) {
     if (!gd.code) return;
     FaCodePatch patches[4];
     for (int old = 0; old <= 1; ++old) {
-        if (!en_mapping_find(gd,old,0,patches) || !en_mapping_find(gd,old,1,patches+1)) continue;
-        FaLoopText ud = fa_loop_symbol(old ?
-            "_ZN15ElectricNetwork9useDemandEdM18ElectricSubNetworkNS0_19EnergySourceMappingERSt6vectorIfSaIfEE.part.0" :
-            "_ZN18ElectricSubNetwork9useDemandEdRNS_19EnergySourceMappingER7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE");
-        if (!en_mapping_find(ud,old,2,patches+2) || !en_mapping_find(ud,old,3,patches+3)) continue;
-        if (fa_apply_patches(patches,4)) {
+        if (!en_mapping_find(gd, old, 0, patches) || !en_mapping_find(gd, old, 1, patches + 1)) continue;
+        FaLoopText ud = fa_loop_symbol(
+            old ? "_ZN15ElectricNetwork9useDemandEdM18ElectricSubNetworkNS0_"
+                  "19EnergySourceMappingERSt6vectorIfSaIfEE.part.0"
+                : "_ZN18ElectricSubNetwork9useDemandEdRNS_"
+                  "19EnergySourceMappingER7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE");
+        if (!en_mapping_find(ud, old, 2, patches + 2) || !en_mapping_find(ud, old, 3, patches + 3)) continue;
+        if (fa_apply_patches(patches, 4)) {
             en_detour_active = 1;
             en_sparse_active = cfg_en_sparse != 0;
             en_window_active = cfg_en_window != 0;

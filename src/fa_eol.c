@@ -791,7 +791,7 @@ static int eol_find_hints(const uint8_t *code, size_t len, int mask,
         int node;
         int idx = eol_hint_target(code + body, syms, split, &node);
         if (idx < 0 || !(mask & (1 << idx))) continue;
-        // The second CraftingMachine site is an agricultural tower. Only
+        // An agricultural tower also calls CraftingMachine::update. Only
         // Furnace has eleven hints followed by a jump to this exact body.
         if (!split && idx == EOL_IDX_FURNACE) {
             size_t j = pf;
