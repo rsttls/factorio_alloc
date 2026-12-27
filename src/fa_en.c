@@ -2364,8 +2364,11 @@ static void fa_en_sparse_format_stats(char *buf, size_t cap) {
     }
 }
 
+#include "fa_en_mapping.c"
+
 static void install_en_detours(void) {
-    if (!cfg_target_proc || !fa_en.gd_valid || !fa_en.ud_valid || !fa_has_avx2()) return;
+    if (!cfg_target_proc || !fa_has_avx2()) return;
+    if (!fa_en.gd_valid || !fa_en.ud_valid) { en_mapping_install(); return; }
 
     int sparse = cfg_en_sparse && fa_en.enm_upd_valid;
     int window = cfg_en_window && fa_en.enm_upd_valid && fa_en.win_valid;

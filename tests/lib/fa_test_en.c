@@ -49,3 +49,10 @@ int fa_test_en_window_run(void *mgr, int mode, int sparse) {
            en_sp_stat_replay_groups == replay + (sparse ? 4U : 0U) &&
            par_stat_shadow_mismatch == 0 && !par_stat_desync && !par_stat_miss;
 }
+
+double fa_test_mapping(void *src, size_t count, double sum, double param,
+                       double limit, int use, int limited, int mode) {
+    EnMapping m = {src, count, param, limit, use, limited};
+    cfg_en_opt = mode;
+    return en_mapping_run(&m, sum, NULL);
+}

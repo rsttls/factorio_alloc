@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <float.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,7 @@
 #include "src/fa_sym.c"
 #include "src/fa_pool.c"
 #include "src/fa_factorio.c"
+#include "src/fa_loop.c"
 #include "src/fa_cb.c"
 #include "src/fa_en.c"
 #include "src/fa_eol.c"

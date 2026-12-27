@@ -72,7 +72,7 @@ $(B):
 test quick: all
 	./run.sh quick
 
-opts: $(addprefix $(B)/,libfa_test.so libfa_ubsan.so libfa_clang.so eol_opt en_sparse en_window radar_opt radar_scan)
+opts: $(addprefix $(B)/,libfa_test.so libfa_ubsan.so libfa_clang.so eol_opt en_mapping en_sparse en_window radar_opt radar_scan)
 	./run.sh opts
 
 full matrix smoke huge: all
