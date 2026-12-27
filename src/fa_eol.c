@@ -32,122 +32,125 @@ typedef uint8_t (*eol_lab_perf_fn)(void *);
 typedef void    (*eol_ent_deact_fn)(void *, void *);
 typedef void    (*eol_es_upd_fn)(void *, void *, void *, int, int);
 
-static uint8_t *eol_opt_tramp_page;
-static size_t   eol_opt_tramp_off;
+// Match the iterator, count, update call and back edges as one loop. A call
+// to the right method alone does not establish the node offset or semantics.
+static int eol_rel32_to(const uint8_t *disp, uintptr_t next, uintptr_t target) {
+    int32_t rel;
+    memcpy(&rel, disp, sizeof(rel));
+    return target && next + (uintptr_t)(intptr_t)rel == target;
+}
 
-static inline int eol_insn_len(const uint8_t *code, size_t max_len) {
-    X86Insn ins;
-    return x86_decode_insn(code, max_len, &ins) ? (int)ins.len : 0;
+static int eol_decode_loop(const uint8_t *p, size_t len, uintptr_t addr,
+                           const FaEolSyms *syms, size_t *exit_off) {
+    if (len < 48 || p[9] != 0xeb || p[10] > 127) return -1;
+    int lab = memcmp(p, "\x4d\x8b\x37\x4c\x89\x33\x45\x31\xe4", 9) == 0;
+    if (!lab && memcmp(p, "\x49\x8b\x3e\x48\x89\x3b\x45\x31\xff", 9)) return -1;
+
+    // Entry jumps directly to the sentinel test. The loop reloads the
+    // iterator after every call, since an update may remove the next node.
+    size_t cmp = 11U + p[10];
+    if (cmp < 17 || cmp + 20U > len) return -1;
+    if (memcmp(p + cmp - 6, lab ? "\x4c\x8b\x33\x41\xff\xc4\x4d\x39\xfe"
+                                : "\x48\x8b\x3b\x41\xff\xc7\x4c\x39\xf7", 9)) return -1;
+    size_t next = cmp + 3;
+    if (p[next] == 0x74) {
+        *exit_off = next + 2U + (int8_t)p[next + 1];
+        next += 2;
+    } else if (p[next] == 0x0f && p[next + 1] == 0x84) {
+        int32_t rel;
+        memcpy(&rel, p + next + 2, 4);
+        *exit_off = next + 6U + rel;
+        next += 6;
+    } else return -1;
+    if (*exit_off <= next + 11U || *exit_off > len - 5U || p[*exit_off] != 0xe8) return -1;
+    if (memcmp(p + next, lab ? "\x49\x8b\x06\x48\x89\x03\x4c\x39\xf8\x74"
+                             : "\x48\x8b\x07\x48\x89\x03\x4c\x39\xf0\x74", 10)) return -1;
+    size_t body = next + 11U + (int8_t)p[next + 10];
+    if (body >= *exit_off) return -1;
+    size_t pf = next + 11U;
+    size_t end = *exit_off;
+    int idx = -1;
+    int32_t node = 0xb8;
+
+    if (!lab) {
+        if (body < 11) return -1;
+        if (body + 18 != cmp) {
+            // Assembling machines dispatch through the entity vtable.
+            if (body + 26 != cmp ||
+                memcmp(p + body, "\x48\x8b\x87\x48\xff\xff\xff", 7) ||
+                memcmp(p + body + 14, "\xff\x90\xd8\x12\x00\x00", 6)) return -1;
+            idx = EOL_IDX_ASSEMBLER;
+        } else {
+            if (p[body + 7] != 0xe8) return -1;
+            const uintptr_t targets[EOL_NUM_BRIDGES] = {
+                syms->inserter_upd, 0, syms->crafting_upd, 0, syms->asteroid_upd,
+                syms->projectile_upd, syms->acoll_upd, syms->radar_upd
+            };
+            for (int i = 0; i < EOL_NUM_BRIDGES; ++i) {
+                if (eol_rel32_to(p + body + 8, addr + body + 12, targets[i])) idx = i;
+            }
+            if (idx < 0) return -1;
+            if (idx == EOL_IDX_PROJECTILE) node = 0x88;
+        }
+        size_t adjust = body + (idx == EOL_IDX_ASSEMBLER ? 7U : 0U);
+        int32_t delta;
+        memcpy(&delta, p + adjust + 3, 4);
+        if (memcmp(p + adjust, "\x48\x81\xc7", 3) || delta != -node) return -1;
+        if (p[end - 2] == 0xeb && end + (int8_t)p[end - 1] == body) end -= 2;
+        else if (p[end - 5] == 0xe9 && eol_rel32_to(p + end - 4, addr + end, addr + body)) end -= 5;
+        else return -1;
+    } else {
+        // Lab inlines its state write, conditional deactivation and energy
+        // source update. Reject changes to any operation or either back edge.
+        if (body <= pf || body + 80 != end) return -1;
+        const uint8_t *b = p + body;
+        uintptr_t loop = addr + cmp - 6;
+        if (memcmp(b, "\x4d\x8d\xae\x48\xff\xff\xff\x4c\x89\xef\xe8", 11) ||
+            !eol_rel32_to(b + 11, addr + body + 15, syms->lab_perf) ||
+            memcmp(b + 15, "\x41\x88\x46\x4c\x3c\x02\x72\x0c\x49\x8d\x7e\xf8\x4c\x89\xee\xe8", 16) ||
+            !eol_rel32_to(b + 31, addr + body + 35, syms->ent_deact) ||
+            memcmp(b + 35, "\x49\x8b\xbe\xe8\x00\x00\x00\x0f\xb6\x47\x10\xa8\xfb\x0f\x85", 15) ||
+            !eol_rel32_to(b + 50, addr + body + 54, loop) ||
+            memcmp(b + 54, "\x49\x8b\x76\xc0\x48\x8b\x07\x4c\x89\xea\xb9\x01\x00\x00\x00\x45\x31\xc0\xff\x50\x78\xe9", 22) ||
+            !eol_rel32_to(b + 76, addr + end, loop)) return -1;
+        idx = EOL_IDX_LAB;
+        end = body;
+    }
+
+    // Only skip native prefetch hints, never an additional side effect.
+    int lines = 0;
+    while (pf < end) {
+        X86Insn ins;
+        if (!x86_decode_insn(p + pf, end - pf, &ins) || ins.op_class != 2 ||
+            ins.op != 0x18 || ins.reg != 1 || ins.mem_base != 0 ||
+            ins.has_sib || ins.disp != lines * 64 - node) return -1;
+        pf += ins.len;
+        lines++;
+    }
+    // Distinguish Furnace from the other direct CraftingMachine call and
+    // require the known entity layout before reading child pointers.
+    static const int expected_lines[] = {11, 13, 13, 10, 4, 9, 8, 6};
+    return pf == end && lines == expected_lines[idx] ? idx : -1;
 }
 
 static int fa_eol_find_bridges(const uint8_t *code, size_t len, uintptr_t base,
                                const FaEolSyms *syms, FaEolBridge out[EOL_NUM_BRIDGES]) {
     memset(out, 0, sizeof(FaEolBridge) * EOL_NUM_BRIDGES);
     if (!code || len < 48U || !syms) return 0;
-
-    static const uint8_t std_pat[9] = { 0x49, 0x8b, 0x3e, 0x48, 0x89, 0x3b, 0x45, 0x31, 0xff };
-    static const uint8_t lab_pat[9] = { 0x4d, 0x8b, 0x37, 0x4c, 0x89, 0x33, 0x45, 0x31, 0xe4 };
-
-    for (size_t off = 0; off + 48U <= len; off++) {
-        if (memcmp(code + off, std_pat, 9) == 0) {
-            size_t p = off;
-            size_t end = (off + 96U < len) ? (off + 96U) : len;
-            uintptr_t call_target = 0;
-            int is_asm_vcall = 0;
-            uintptr_t exit_addr = 0;
-            while (p < end) {
-                int il = eol_insn_len(code + p, len - p);
-                if (il <= 0) break;
-                if (!call_target && !is_asm_vcall) {
-                    if (il == 5 && code[p] == 0xe8) {
-                        int32_t rel = 0;
-                        memcpy(&rel, code + p + 1, 4);
-                        call_target = base + p + 5U + (uintptr_t)(intptr_t)rel;
-                    } else if (il == 6 && memcmp(code + p, "\xff\x90\xd8\x12\x00\x00", 6) == 0) {
-                        is_asm_vcall = 1;
-                    }
-                }
-                if (!exit_addr && il == 3 && memcmp(code + p, "\x4c\x39\xf7", 3) == 0) {
-                    size_t q = p + 3U;
-                    if (q + 2U <= len && code[q] == 0x74) {
-                        int8_t d8 = (int8_t)code[q + 1U];
-                        exit_addr = base + q + 2U + (uintptr_t)(intptr_t)d8;
-                    } else if (q + 6U <= len && code[q] == 0x0f && code[q + 1U] == 0x84) {
-                        int32_t d32 = 0;
-                        memcpy(&d32, code + q + 2U, 4);
-                        exit_addr = base + q + 6U + (uintptr_t)(intptr_t)d32;
-                    }
-                }
-                if (exit_addr && (call_target || is_asm_vcall)) break;
-                p += (size_t)il;
-            }
-            if (!exit_addr || exit_addr <= base + off + 32U) continue;
-            size_t exit_off = (size_t)(exit_addr - base);
-            if (exit_off + 5U > len || code[exit_off] != 0xe8) continue;
-
-            int idx = -1;
-            if (is_asm_vcall)                                              idx = EOL_IDX_ASSEMBLER;
-            else if (syms->inserter_upd   && call_target == syms->inserter_upd)   idx = EOL_IDX_INSERTER;
-            else if (syms->crafting_upd   && call_target == syms->crafting_upd)   idx = EOL_IDX_FURNACE;
-            else if (syms->asteroid_upd   && call_target == syms->asteroid_upd)   idx = EOL_IDX_ASTEROID;
-            else if (syms->projectile_upd && call_target == syms->projectile_upd) idx = EOL_IDX_PROJECTILE;
-            else if (syms->acoll_upd      && call_target == syms->acoll_upd)      idx = EOL_IDX_ACOLL;
-            else if (syms->radar_upd      && call_target == syms->radar_upd)      idx = EOL_IDX_RADAR;
-
-            if (idx >= 0) {
-                out[idx].entry_addr = base + off;
-                out[idx].exit_addr  = exit_addr;
-                out[idx].valid      = 1U;
-                out[idx].is_lab     = 0U;
-            }
-        } else if (memcmp(code + off, lab_pat, 9) == 0) {
-            size_t p = off;
-            size_t end = (off + 96U < len) ? (off + 96U) : len;
-            uintptr_t exit_addr = 0;
-            while (p < end) {
-                int il = eol_insn_len(code + p, len - p);
-                if (il <= 0) break;
-                if (il == 3 && memcmp(code + p, "\x4d\x39\xfe", 3) == 0) {
-                    size_t q = p + 3U;
-                    if (q + 6U <= len && code[q] == 0x0f && code[q + 1U] == 0x84) {
-                        int32_t d32 = 0;
-                        memcpy(&d32, code + q + 2U, 4);
-                        exit_addr = base + q + 6U + (uintptr_t)(intptr_t)d32;
-                        break;
-                    }
-                }
-                p += (size_t)il;
-            }
-            if (!exit_addr || exit_addr <= base + off + 64U) continue;
-            size_t exit_off = (size_t)(exit_addr - base);
-            if (exit_off + 5U > len || code[exit_off] != 0xe8) continue;
-
-            int saw_perf = 0, saw_deact = 0;
-            size_t q = off;
-            while (q < exit_off) {
-                int il = eol_insn_len(code + q, len - q);
-                if (il <= 0) break;
-                if (il == 5 && code[q] == 0xe8) {
-                    int32_t rel = 0;
-                    memcpy(&rel, code + q + 1, 4);
-                    uintptr_t tgt = base + q + 5U + (uintptr_t)(intptr_t)rel;
-                    if (syms->lab_perf  && tgt == syms->lab_perf)  saw_perf = 1;
-                    if (syms->ent_deact && tgt == syms->ent_deact) saw_deact = 1;
-                }
-                q += (size_t)il;
-            }
-            if (saw_perf && saw_deact) {
-                out[EOL_IDX_LAB].entry_addr = base + off;
-                out[EOL_IDX_LAB].exit_addr  = exit_addr;
-                out[EOL_IDX_LAB].valid      = 1U;
-                out[EOL_IDX_LAB].is_lab     = 1U;
-            }
-        }
-    }
-
+    unsigned seen = 0;
     int count = 0;
-    for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
-        if (out[i].valid) count++;
+    for (size_t off = 0; off <= len - 48; ++off) {
+        size_t exit_off;
+        int idx = eol_decode_loop(code + off, len - off, base + off, syms, &exit_off);
+        if (idx < 0) continue;
+        if (seen & (1U << idx)) {
+            count -= out[idx].valid;
+            out[idx].valid = 0;
+            continue;
+        }
+        seen |= 1U << idx;
+        out[idx] = (FaEolBridge){base + off, base + off + exit_off, 1, idx == EOL_IDX_LAB};
+        count++;
     }
     return count;
 }
@@ -683,19 +686,7 @@ static inline __attribute__((always_inline)) uint32_t eol_radar_impl(void *sent,
 static uint32_t fa_eol_radar_d2(void *s, void **it) { return eol_radar_impl(s, it, 0); }
 static uint32_t fa_eol_radar_d3(void *s, void **it) { return eol_radar_impl(s, it, 1); }
 
-static int install_eol_one_bridge(const FaEolBridge *b, void *c_loop_fn) {
-    if (!b || !b->valid || !c_loop_fn) return 0;
-    if (!eol_opt_tramp_page) {
-        void *tp = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (tp == MAP_FAILED) return 0;
-        eol_opt_tramp_page = (uint8_t *)tp;
-        eol_opt_tramp_off = 0;
-    }
-    if (eol_opt_tramp_off + 64U > 4096U) return 0;
-    uint8_t *br = eol_opt_tramp_page + eol_opt_tramp_off;
-    eol_opt_tramp_off += 64U;
-
+static void build_eol_bridge(uint8_t *br, const FaEolBridge *b, void *c_loop_fn) {
     size_t o = 0;
     if (b->is_lab) {
         // mov %r15,%rdi; mov %rbx,%rsi; movabs fn,%rax; call *%rax; mov %eax,%r12d; jmp exit
@@ -720,18 +711,6 @@ static int install_eol_one_bridge(const FaEolBridge *b, void *c_loop_fn) {
     memcpy(back + 6, &b->exit_addr, 8);
     memcpy(br + o, back, 14); o += 14;
     __builtin___clear_cache((char *)br, (char *)(br + o));
-
-    uintptr_t entry = b->entry_addr;
-    uintptr_t pg = entry & ~4095ULL;
-    size_t mlen = ((entry + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    uint8_t stub[14] = { 0xff, 0x25, 0, 0, 0, 0 };
-    uintptr_t dst = (uintptr_t)br;
-    memcpy(stub + 6, &dst, 8);
-    memcpy((void *)entry, stub, 14);
-    __builtin___clear_cache((char *)entry, (char *)(entry + 14));
-    mprotect((void *)pg, mlen, PROT_READ | PROT_EXEC);
-    return 1;
 }
 
 static void install_eol_opt_detours(void) {
@@ -763,13 +742,24 @@ static void install_eol_opt_detours(void) {
         (void *)&fa_eol_acoll_d3,
         (void *)&fa_eol_radar_d3
     };
-    int ok = 0;
+    uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return;
+    FaCodePatch patches[EOL_NUM_BRIDGES];
+    int n = 0;
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
         if ((mask & (1 << i)) && br[i].valid) {
-            ok += install_eol_one_bridge(&br[i], deep ? fns_d3[i] : fns_d2[i]);
+            uint8_t *stub = page + i * 64;
+            build_eol_bridge(stub, &br[i], deep ? fns_d3[i] : fns_d2[i]);
+            patches[n++] = fa_entry_patch(br[i].entry_addr, stub);
         }
     }
-    eol_opt_count = ok;
+    if (!n || mprotect(page, 4096, PROT_READ | PROT_EXEC) != 0 ||
+        !fa_apply_patches(patches, (size_t)n)) {
+        munmap(page, 4096);
+        return;
+    }
+    eol_opt_count = n;
 }
 
 #ifdef FA_TESTING

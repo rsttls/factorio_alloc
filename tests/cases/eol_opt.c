@@ -1,154 +1,115 @@
 #include "common.h"
-#include "fa_test_api.h"
-#include <elf.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
+#include "factorio_image.h"
 
-static void put_rel32(uint8_t *buf, size_t pos, uintptr_t base, uintptr_t target) {
-    int32_t rel = (int32_t)((intptr_t)target - (intptr_t)(base + pos + 4U));
-    memcpy(buf + pos, &rel, 4);
+// A Lab update can deactivate an entity and change the iterator. Both
+// prefetch depths must use the live iterator after the callback returns.
+static _Alignas(8) uint8_t lab_data[3][0x240], energy[3][0x80];
+static void *cursor;
+static int visits, deactivations, updates;
+
+static uint8_t perform_research(void *lab) {
+    REQUIRE(visits < 2 && lab == lab_data[visits * 2], "unexpected Lab order");
+    return visits++ == 0 ? 2 : 1;
+}
+
+static void deactivate(void *node, void *lab) {
+    REQUIRE(lab == lab_data[0] && node == lab_data[0] + 0xb0, "deactivation arguments");
+    REQUIRE(lab_data[0][0x104] == 2 && cursor == lab_data[1] + 0xb8, "deactivation state");
+    cursor = lab_data[2] + 0xb8;
+    deactivations++;
+}
+
+static void update_energy(void *source, void *surface, void *entity, int a, int b) {
+    REQUIRE(source == energy[0] && surface == lab_data && entity == lab_data[0] &&
+            a == 1 && b == 0 && deactivations == 1, "energy update arguments or order");
+    updates++;
+}
+
+static void test_lab(int deep) {
+    uintptr_t vtable[16] = {[15] = (uintptr_t)update_energy};
+    void *first = lab_data[0] + 0xb8;
+    memset(lab_data, 0, sizeof(lab_data));
+    visits = deactivations = updates = 0;
+    for (int i = 0; i < 3; ++i) {
+        *(void **)(lab_data[i] + 0xb8) = i == 2 ? (void *)&first : lab_data[i+1] + 0xb8;
+        *(void **)(lab_data[i] + 0x78) = lab_data;
+        *(void **)(lab_data[i] + 0x1a0) = energy[i];
+        *(uintptr_t **)energy[i] = vtable;
+        energy[i][0x10] = i == 0 ? 4 : 1;
+    }
+    REQUIRE(fa_test_eol_lab(&first, &cursor, deep, perform_research, deactivate) == 2,
+            "wrong Lab count");
+    REQUIRE(visits == 2 && deactivations == 1 && updates == 1 && cursor == &first &&
+            lab_data[1][0x104] == 0 && lab_data[2][0x104] == 1, "Lab state after update");
+}
+
+static void test_real_loops(void) {
+    TestImage im;
+    if (!load_factorio_image(&im)) return;
+    static const char *const names[8] = {
+        "_ZN8Inserter6updateEv", "_ZN15CraftingMachine6updateEv",
+        "_ZN3Lab15performResearchEv", "_ZN15UpdatableEntity10deactivateER6Entity",
+        "_ZN8Asteroid6updateEv", "_ZN10Projectile6updateEv",
+        "_ZN17AsteroidCollector6updateEv", "_ZN5Radar6updateEv"
+    };
+    uintptr_t syms[8] = {0}, ent[8], ext[8];
+    uint8_t *code = NULL;
+    size_t len = 0;
+    for (size_t i = 0; i < im.count; ++i) {
+        const Elf64_Sym *s = &im.symbols[i];
+        if (ELF64_ST_TYPE(s->st_info) != STT_FUNC || s->st_size < 14) continue;
+        const char *name = im.names + s->st_name;
+        if (!strncmp(name, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) &&
+            strstr(name, "EE6updateERSt5array") && !strstr(name, ".cold")) {
+            code = im.image + s->st_value;
+            len = s->st_size;
+        }
+        for (int j = 0; j < 8; ++j) {
+            if (!strcmp(name, names[j])) syms[j] = (uintptr_t)im.image + s->st_value;
+        }
+    }
+    uintptr_t base = (uintptr_t)code;
+    REQUIRE(code && fa_test_find_eol_bridges(code, len, base, syms, ent, ext) == 8,
+            "expected all 8 Factorio 2.1.28 bridges");
+    static const size_t offsets[8] = {0x3e2, 0x843, 0xcf0, 0x1fdf, 0x60c5, 0x4e35, 0x5f74, 0x5275};
+    for (int i = 0; i < 8; i++) REQUIRE(ent[i] - base == offsets[i], "bridge %d", i);
+
+    // Keep both Lab calls but change the status comparison in the private copy.
+    code[ext[3] - base - 60] ^= 1;
+    REQUIRE(fa_test_find_eol_bridges(code, len, base, syms, ent, ext) == 7 && !ent[3],
+            "accepted a changed Lab update");
+    unload_factorio_image(&im);
+    puts("PASS real 2.1.28 offline decode");
 }
 
 int main(void) {
-    // Part 1: Self-contained synthetic pattern verification (standard + Lab)
-    uint8_t code[256];
-    memset(code, 0x90, sizeof(code));
-    uintptr_t base = 0x10000000ULL;
-    uintptr_t fake_ins   = 0x10010000ULL;
-    uintptr_t fake_lab_p = 0x10020000ULL;
-    uintptr_t fake_deact = 0x10030000ULL;
-
-    // Standard loop at offset 0x10:
-    //   mov (%r14), %rdi; mov %rdi, (%rbx); xor %r15d, %r15d
-    //   call fake_ins
-    //   cmp %r14, %rdi; je 0x50
-    //   ... at 0x50: call fake_ins
-    size_t std_entry = 0x10;
-    size_t std_exit  = 0x50;
-    static const uint8_t std_pat[9] = { 0x49, 0x8b, 0x3e, 0x48, 0x89, 0x3b, 0x45, 0x31, 0xff };
-    memcpy(code + std_entry, std_pat, 9);
-    code[0x19] = 0xe8;
-    put_rel32(code, 0x1a, base, fake_ins);
-    memcpy(code + 0x1e, "\x4c\x39\xf7", 3); // cmp %r14, %rdi
-    code[0x21] = 0x74;
-    code[0x22] = (uint8_t)(std_exit - 0x23);
-    code[std_exit] = 0xe8;
-    put_rel32(code, std_exit + 1, base, fake_ins);
-
-    // Lab loop at offset 0x70:
-    //   mov (%r15), %r14; mov %r14, (%rbx); xor %r12d, %r12d
-    //   cmp %r15, %r14; je +disp32 -> 0xd0
-    //   call fake_lab_p; call fake_deact
-    //   ... at 0xd0: call fake_ins
-    size_t lab_entry = 0x70;
-    size_t lab_exit  = 0xd0;
-    static const uint8_t lab_pat[9] = { 0x4d, 0x8b, 0x37, 0x4c, 0x89, 0x33, 0x45, 0x31, 0xe4 };
-    memcpy(code + lab_entry, lab_pat, 9);
-    memcpy(code + 0x79, "\x4d\x39\xfe", 3); // cmp %r15, %r14
-    code[0x7c] = 0x0f;
-    code[0x7d] = 0x84;
-    put_rel32(code, 0x7e, base, base + lab_exit);
-    code[0x82] = 0xe8;
-    put_rel32(code, 0x83, base, fake_lab_p);
-    code[0x87] = 0xe8;
-    put_rel32(code, 0x88, base, fake_deact);
-    code[lab_exit] = 0xe8;
-    put_rel32(code, lab_exit + 1, base, fake_ins);
-
-    uintptr_t fake_syms[8] = {
-        fake_ins, 0, fake_lab_p, fake_deact, 0, 0, 0, 0
+    test_lab(0);
+    test_lab(1);
+    // Synthetic asteroid loop, including a reload of the mutable iterator.
+    uint8_t code[] = {
+        0x49,0x8b,0x3e, 0x48,0x89,0x3b, 0x45,0x31,0xff, 0xeb,18,
+        0x48,0x81,0xc7,0x48,0xff,0xff,0xff, 0xe8,0,0,0,0,
+        0x48,0x8b,0x3b, 0x41,0xff,0xc7, 0x4c,0x39,0xf7, 0x74,32,
+        0x48,0x8b,0x07, 0x48,0x89,0x03, 0x4c,0x39,0xf0, 0x74,0xde,
+        0x0f,0x18,0x88,0x48,0xff,0xff,0xff, 0x0f,0x18,0x48,0x88,
+        0x0f,0x18,0x48,0xc8, 0x0f,0x18,0x48,0x08, 0xeb,0xc9,
+        0xe8,0,0,0,0
     };
-    uintptr_t ent[8] = {0}, ext[8] = {0};
-    int n = fa_test_find_eol_bridges(code, sizeof(code), base, fake_syms, ent, ext);
-    if (n != 2 ||
-        ent[0] != base + std_entry || ext[0] != base + std_exit ||
-        ent[3] != base + lab_entry || ext[3] != base + lab_exit) {
-        fprintf(stderr, "FAIL synthetic eol_opt: n=%d ent0=%#lx ext0=%#lx ent3=%#lx ext3=%#lx\n",
-                n, (unsigned long)ent[0], (unsigned long)ext[0],
-                (unsigned long)ent[3], (unsigned long)ext[3]);
-        return 1;
+    uintptr_t base = (uintptr_t)code;
+    uintptr_t syms[8] = {[4] = base + 23}, ent[8], ext[8];
+    REQUIRE(fa_test_find_eol_bridges(code, sizeof(code), base, syms, ent, ext) == 1 &&
+            ent[4] == base && ext[4] == base + 66, "synthetic asteroid");
+    for (size_t len = 0; len < sizeof(code); ++len) {
+        REQUIRE(!fa_test_find_eol_bridges(code, len, base, syms, ent, ext), "truncated loop");
     }
-    printf("PASS synthetic eol_opt (n=%d)\n", n);
-
-    // Part 2: Optional offline verification against local Factorio 2.1.28 binary
-    int efd = open("/home/rsttls/tmp/factorio_linux", O_RDONLY);
-    if (efd >= 0) {
-        struct stat st;
-        if (fstat(efd, &st) == 0 && st.st_size > (off_t)sizeof(Elf64_Ehdr)) {
-            uint8_t *img = (uint8_t *)mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, efd, 0);
-            if (img != MAP_FAILED) {
-                const Elf64_Ehdr *eh = (const Elf64_Ehdr *)img;
-                const Elf64_Shdr *sh = (const Elf64_Shdr *)(img + eh->e_shoff);
-                const Elf64_Shdr *sym_sh = NULL;
-                for (uint16_t i = 0; i < eh->e_shnum; i++) {
-                    if (sh[i].sh_type == SHT_SYMTAB) { sym_sh = &sh[i]; break; }
-                }
-                if (sym_sh) {
-                    const Elf64_Sym *syms = (const Elf64_Sym *)(img + sym_sh->sh_offset);
-                    const char *strtab = (const char *)(img + sh[sym_sh->sh_link].sh_offset);
-                    size_t nsyms = sym_sh->sh_size / sizeof(Elf64_Sym);
-                    const uint8_t *eol_code = NULL;
-                    size_t eol_sz = 0;
-                    uintptr_t eol_base = 0;
-                    uintptr_t syms8[8] = {0};
-                    for (size_t i = 0; i < nsyms; i++) {
-                        if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC || syms[i].st_size < 14) continue;
-                        const char *nm = strtab + syms[i].st_name;
-                        const Elf64_Shdr *sec = &sh[syms[i].st_shndx];
-                        if (syms[i].st_shndx >= eh->e_shnum || sec->sh_type != SHT_PROGBITS) continue;
-                        const uint8_t *sc = img + sec->sh_offset + (syms[i].st_value - sec->sh_addr);
-                        size_t sz = (size_t)syms[i].st_size;
-                        if (strncmp(nm, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) == 0 &&
-                            strstr(nm, "EE6updateERSt5array") != NULL &&
-                            !strstr(nm, ".cold")) {
-                            eol_code = sc;
-                            eol_sz = sz;
-                            eol_base = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN8Inserter6updateEv") == 0) {
-                            syms8[0] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN15CraftingMachine6updateEv") == 0) {
-                            syms8[1] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN3Lab15performResearchEv") == 0) {
-                            syms8[2] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
-                            syms8[3] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN8Asteroid6updateEv") == 0) {
-                            syms8[4] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN10Projectile6updateEv") == 0) {
-                            syms8[5] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN17AsteroidCollector6updateEv") == 0) {
-                            syms8[6] = (uintptr_t)syms[i].st_value;
-                        } else if (strcmp(nm, "_ZN5Radar6updateEv") == 0) {
-                            syms8[7] = (uintptr_t)syms[i].st_value;
-                        }
-                    }
-                    int ok_bridges = 0;
-                    if (eol_code) {
-                        uintptr_t r_ent[8] = {0}, r_ext[8] = {0};
-                        int nf = fa_test_find_eol_bridges(eol_code, eol_sz, eol_base, syms8, r_ent, r_ext);
-                        static const uintptr_t exp_off[8] = {
-                            0x3e2, 0x843, 0xcf0, 0x1fdf, 0x60c5, 0x4e35, 0x5f74, 0x5275
-                        };
-                        if (nf == 8) {
-                            ok_bridges = 1;
-                            for (int b = 0; b < 8; b++) {
-                                if (r_ent[b] - eol_base != exp_off[b]) ok_bridges = 0;
-                            }
-                        }
-                    }
-                    if (!ok_bridges) {
-                        fprintf(stderr, "FAIL real 2.1.28 offline decode (eol_bridges=%d)\n", ok_bridges);
-                        munmap(img, (size_t)st.st_size);
-                        close(efd);
-                        return 1;
-                    }
-                    printf("PASS real 2.1.28 offline decode (eol_bridges=8)\n");
-                }
-                munmap(img, (size_t)st.st_size);
-            }
-        }
-        close(efd);
+    const int changed[] = {14, 19, 25, 28, 33, 39, 44, 46, 65};
+    for (size_t i = 0; i < sizeof(changed)/sizeof(changed[0]); ++i) {
+        code[changed[i]] ^= 1;
+        REQUIRE(!fa_test_find_eol_bridges(code, sizeof(code), base, syms, ent, ext),
+                "accepted mutation at %d", changed[i]);
+        code[changed[i]] ^= 1;
     }
+    test_real_loops();
+    puts("PASS eol_opt");
     return 0;
 }

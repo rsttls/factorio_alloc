@@ -28,6 +28,16 @@ int fa_test_prologue_internal_target(const uint8_t *code, size_t n, size_t func_
     return fa_prologue_has_internal_target(code, n, func_len);
 }
 
+uint32_t fa_test_eol_lab(void *sent, void **iter, int deep,
+                         eol_lab_perf_fn perform, eol_ent_deact_fn deactivate) {
+    FaEolSyms saved = fa_eol_syms;
+    fa_eol_syms.lab_perf = (uintptr_t)perform;
+    fa_eol_syms.ent_deact = (uintptr_t)deactivate;
+    uint32_t count = deep ? fa_eol_lab_d3(sent, iter) : fa_eol_lab_d2(sent, iter);
+    fa_eol_syms = saved;
+    return count;
+}
+
 // Simulate refusal of a later patch. No byte of the first site may change.
 int fa_test_patch_batch(void) {
     uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,

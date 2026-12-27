@@ -2118,7 +2118,9 @@ static void fa_factorio_discover(void) {
             s_fm = &sym_table[i];
         } else if (!s_enm_upd && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
             s_enm_upd = &sym_table[i];
-        } else if (!s_eol && strcmp(name, "_ZN15EntityOrderList6updateEv") == 0) {
+        } else if (!s_eol && cfg_eol_opt &&
+                   strncmp(name, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) == 0 &&
+                   strstr(name, "EE6updateERSt5array") != NULL) {
             s_eol = &sym_table[i];
         } else if (!s_radar_bp && strcmp(name, "_ZNK5Chart14beingProcessedERK13ChunkPosition") == 0) {
             s_radar_bp = &sym_table[i];
