@@ -64,7 +64,11 @@ double fa_test_mapping(void *src, size_t count, double sum, double param,
 
 int fa_test_mapping_match(const uint8_t *code, size_t len, int old, int k, size_t *off) {
     FaCodePatch p;
-    if (!en_mapping_find((FaLoopText){code,len},old,k,&p)) return 0;
-    *off = p.addr - (uintptr_t)code;
-    return 1;
+    for (int layout = 0; layout < MAP_COUNT; ++layout) {
+        if ((layout == MAP_GCC) != old) continue;
+        if (!en_mapping_find((FaLoopText){code,len},layout,k,&p)) continue;
+        *off = p.addr - (uintptr_t)code;
+        return 1;
+    }
+    return 0;
 }
