@@ -54,5 +54,7 @@ double fa_test_mapping(void *src, size_t count, double sum, double param,
                        double limit, int use, int limited, int mode) {
     EnMapping m = {src, count, param, limit, use, limited};
     cfg_en_opt = mode;
-    return en_mapping_run(&m, sum, NULL);
+    cfg_en_sparse = mode;
+    en_sparse_active = 1;
+    return use ? en_mapping_sparse(&m) : en_mapping_run(&m, sum, NULL);
 }

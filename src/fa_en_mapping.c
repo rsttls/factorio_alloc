@@ -88,6 +88,67 @@ static double en_mapping_run(const EnMapping *m, double sum, EnMappingResult *ou
     return sum;
 }
 
+// A mapping can be visited by several networks between demand and use.
+// Rebuild a bounded mask at distribution time instead of trusting a previous
+// group's identity. A full, finite, positive buffer contributes exactly +0
+// at unit power. Keep signed zero, non-finite and partial-power cases dense.
+static double en_mapping_sparse(const EnMapping *m) {
+    if (!en_sparse_active || m->param != 1 || (m->limited && !(m->limit > 0)))
+        return en_mapping_run(m, 0, NULL);
+    double sum = 0;
+    for (size_t base = 0; base < m->count; base += 256) {
+        size_t n = m->count - base;
+        if (n > 256) n = 256;
+        uint64_t mask = 0;
+        size_t blocks = (n + 3) / 4;
+        for (size_t i = 0; i < n; ++i) {
+            EnMappingSource *p = m->p + base + i;
+            if (cfg_en_sparse == 1 && i + 12 < n) __builtin_prefetch(p + 12);
+            if (!(p->capacity > 0 && p->capacity <= DBL_MAX &&
+                  p->energy == p->capacity))
+                mask |= 1ULL << (i / 4);
+        }
+        unsigned changed = __builtin_popcountll(mask);
+        int dense = changed * 100U > blocks * (unsigned)cfg_en_sparse_thresh;
+        if (cfg_en_sparse == 2) {
+            int mismatch = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (mask & (1ULL << (i/4))) continue;
+                EnMappingSource *p = m->p + base + i;
+                EnMappingResult r = en_mapping_one(m, p);
+                if (memcmp(&r.energy, &p->energy, 8) || r.delta != 0) mismatch = 1;
+            }
+            __atomic_fetch_add(&en_sp_stat_verify_mismatch, mismatch, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&en_sp_stat_diag_groups, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&en_sp_stat_diag_blocks, blocks, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&en_sp_stat_diag_ch_blocks, changed, __ATOMIC_RELAXED);
+            dense = 1;
+        } else if (cfg_stats >= 2) {
+            if (dense) __atomic_fetch_add(&en_sp_stat_too_dense, 1, __ATOMIC_RELAXED);
+            else {
+                __atomic_fetch_add(&en_sp_stat_replay_groups, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&en_sp_stat_replay_blocks, blocks, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&en_sp_stat_replay_ch_blocks, changed, __ATOMIC_RELAXED);
+            }
+        }
+        EnMapping slice = *m;
+        if (dense) {
+            slice.p += base;
+            slice.count = n;
+            sum = en_mapping_run(&slice, sum, NULL);
+        } else {
+            while (mask) {
+                size_t i = 4U * __builtin_ctzll(mask);
+                mask &= mask - 1;
+                slice.p = m->p + base + i;
+                slice.count = n - i < 4 ? n - i : 4;
+                sum = en_mapping_run(&slice, sum, NULL);
+            }
+        }
+    }
+    return sum;
+}
+
 static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
     // At the loop head the game has already checked for empty ranges, zero
     // limits and the unlimited sentinel. All four exits reload the shared list.
@@ -108,7 +169,7 @@ static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
     }
     EnMapping m = {(EnMappingSource *)begin, (end - begin) / sizeof(EnMappingSource),
                    f->xmm[param][0], limited ? f->xmm[limit][0] : 0, use, limited};
-    f->xmm[acc][0] = en_mapping_run(&m, use ? 0 : f->xmm[acc][0], NULL);
+    f->xmm[acc][0] = use ? en_mapping_sparse(&m) : en_mapping_run(&m, f->xmm[acc][0], NULL);
 }
 
 #define EN_MAPPING_CALL(name,old,use,limited) \
@@ -167,7 +228,7 @@ static int en_mapping_find(FaLoopText t, int old, int k, FaCodePatch *patch) {
 }
 
 static void en_mapping_install(void) {
-    if (!cfg_en_opt || !sym_table || !sym_strtab) return;
+    if ((!cfg_en_opt && !cfg_en_sparse) || !sym_table || !sym_strtab) return;
     FaLoopText gd = fa_loop_symbol("_ZN18ElectricSubNetwork9getDemandERNS_19EnergySourceMappingE");
     if (!gd.code) return;
     FaCodePatch patches[4];
@@ -179,6 +240,7 @@ static void en_mapping_install(void) {
         if (!en_mapping_find(ud,old,2,patches+2) || !en_mapping_find(ud,old,3,patches+3)) continue;
         if (fa_apply_patches(patches,4)) {
             en_detour_active = 1;
+            en_sparse_active = cfg_en_sparse != 0;
             fa_en.gd_valid = fa_en.ud_valid = 1;
         }
         return;
