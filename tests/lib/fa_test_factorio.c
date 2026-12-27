@@ -55,3 +55,11 @@ int fa_test_patch_batch(void) {
     munmap(page, 4096);
     return ok;
 }
+
+uint64_t fa_test_vector_scan(const uint8_t *chart, const uint8_t *settings, uint64_t center,
+                             int r, int old, int mode, uint64_t *pos) {
+    fa_rscan_init_tables();
+    FaRadarScanResult result = vector_select(chart, settings, center, r, old, mode);
+    *pos = result.pos;
+    return result.kind;
+}

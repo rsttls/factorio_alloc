@@ -219,6 +219,53 @@ int main(void) {
         }
     }
 
+    // Represent the same chart as two nested InfiniteVectors. Include holes,
+    // biased pending words, equal ticks and both 32- and 64-bit timestamps.
+    uint64_t (*legacy)(const uint8_t *,const uint8_t *,uint64_t,int,int,int,uint64_t *) =
+        dlsym(RTLD_DEFAULT,"fa_test_vector_scan");
+    assert(legacy);
+    typedef struct { const void *base; int32_t count, bias; } Vector;
+    Vector vx[W], outer = {vx,W,H}, pending = {bits,4096,0};
+    uint8_t vc[128] = {0};
+    for (int i = 0; i < W; ++i) vx[i] = (Vector){ptrs+i*W,W,H};
+    memcpy(vc+0x18,&outer,sizeof(outer));
+    memcpy(vc+0x58,&pending,sizeof(pending));
+    for (int i = 0x98; i <= 0xa4; i += 4) memcpy(mgs+i,&mw,4);
+    for (int t = 0; t < 1000; ++t) {
+        int r = 1 + xrand() % MAX_R;
+        int x = (int)(xrand() % 21) - 10, y = (int)(xrand() % 21) - 10;
+        int old = t & 1;
+        for (int i = 0; i < W*W; ++i) {
+            ticks[i] = t % 7 == 0 ? UINT64_MAX : xrand() % 21;
+            ptrs[i] = t % 3 && xrand() % 43 == 0 ? NULL : ticks+i;
+        }
+        for (int i = 0; i < 64; ++i) bits[i] = ((uint64_t)xrand()<<32) | xrand();
+        uint64_t kind, pos;
+        ref_scan(chart,radar,&info,x,y,r,&kind,&pos);
+        if (old) {
+            for (int i = 0; i < W*W; ++i) ticks[i] |= (uint64_t)xrand()<<32;
+        }
+        for (int m = 0; m < 4; ++m) {
+            uint64_t actual;
+            assert(legacy(vc,mgs,ref_pack(x,y),r,old,modes[m],&actual) == kind);
+            assert(actual == pos);
+        }
+    }
+    // A word at index zero lives at slot one when the vector bias is +1.
+    uint64_t pos;
+    bits[0] = 0; bits[1] = 1;
+    pending.bias = 1;
+    memcpy(vc+0x58,&pending,sizeof(pending));
+    ptrs[H*W+H] = NULL;
+    assert(legacy(vc,mgs,0,0,0,4,&pos) == 0 && pos == 0);
+    bits[1] = 0;
+    assert(legacy(vc,mgs,0,0,0,4,&pos) == 1 && pos == 0);
+    assert(legacy(vc,mgs,0,MAX_R+1,0,4,&pos) == 2);
+    assert(legacy(vc,mgs,ref_pack(55,-5),2,0,1,&pos) == 2);
+    pending.count = -1;
+    memcpy(vc+0x58,&pending,sizeof(pending));
+    assert(legacy(vc,mgs,0,1,1,1,&pos) == 2);
+
     printf("PASS radar_scan\n");
     return 0;
 }
