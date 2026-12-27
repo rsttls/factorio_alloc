@@ -16,7 +16,7 @@ At exit, look for the following fields on standard error.
 - `cb=2(b=64,16/10/4,on=1)` for the configured CB mode, effective batch and distances, and whether the detour was installed.
 - `cbw=1(state=0x1d8)` when the optional state write hint is active, with the decoded byte offset.
 - `[FA DISCOVER]` with the decoded CB layout or `cbm:off` when discovery was unsuccessful. On 1.1.110 this is expected. Set `FA_CB_OPT=0` to suppress the warning while using the other options.
-- `en`, `ensp` and `enw` for the shared energy hooks, sparse replay and parallel windows. These need AVX2. Each `on` flag reports whether installation succeeded. You can see `en=0(on=1)` if sparse replay or parallel windows still need the shared hooks.
+- `en`, `ensp` and `enw` for the shared energy hooks, sparse replay and parallel windows. Each `on` flag reports whether installation succeeded. Without AVX2, expect `on=0` for all three even with the default preset. On AVX2 CPUs you can see `en=0(on=1)` if sparse replay or parallel windows still need the shared hooks.
 - `eol=2(n=8)` when all eight entity loops were installed in mode 2. Expect `n=6` on 1.1.110 because the two asteroid lists are absent. An explicit mask or unrecognized loop can lower either count.
 - `radar` and `rscan` for chart lookups and sector search. Both need BMI2.
 
