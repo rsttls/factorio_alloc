@@ -296,6 +296,8 @@ static void vector_scan(FaLoopFrame *f) {
 static void vector_verify(FaLoopFrame *f, int hole) {
     if (!tls_rscan_shadow.active) return;
     tls_rscan_shadow.active = 0;
+    __atomic_fetch_add(&rscan_stats.vector_checked,1,__ATOMIC_RELAXED);
+    if (hole) __atomic_fetch_add(&rscan_stats.holes,1,__ATOMIC_RELAXED);
     int slot = vector_radar.separate ? (hole ? 0x130 : 0x138) : (hole ? 0x80 : 0x40);
     uint64_t pos;
     memcpy(&pos,(uint8_t *)f->rbp-slot,8);
@@ -397,6 +399,7 @@ static void install_vector_radar(void) {
     if (cfg_radar_scan) {
         radar_scan_active = vector_install_scan(&vector_radar);
         fa_radar_scan.valid = radar_scan_active;
+        rscan_stats.vector_chart = radar_scan_active;
         fa_radar_scan.upd_len = vector_radar.text.len;
     }
     if (cfg_radar_opt) radar_opt_active = vector_install_key(&vector_radar);

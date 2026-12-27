@@ -33,6 +33,9 @@ script.on_init(function()
   if server_test then
     -- Exercise competing chart requests and negative chunk coordinates.
     for i=1,5 do entity("radar", -12 - 4*i, -12) end
+    entity("allocator-radar-1", -12, -20)
+    entity("allocator-radar-25", -20, -20)
+    game.forces.player.chart(s,{{-96,-96},{32,32}})
   end
   for i=1,5 do
     local lab = entity("lab", -20, 5*i)
