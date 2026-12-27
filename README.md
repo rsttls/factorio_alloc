@@ -80,13 +80,13 @@ LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
 
-Additional optimization flags can be specified before `LD_PRELOAD`. For example, on an AMD CPU:
+Additional optimization flags can be specified before `LD_PRELOAD`. To enable the full recommended stack (`FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1`, `FA_RADAR_SCAN=4`):
 
 ```bash
-FA_HUGE_TEXT=2 FA_CB_OPT=2 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
+FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 ```
 
-For Intel CPUs, replace `FA_CB_OPT=2` with `FA_CB_OPT=1` as a starting point.
+Individual flags override the `FA_ALL_OPT=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
 ### Standalone and headless Factorio
 

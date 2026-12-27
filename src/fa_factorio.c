@@ -966,18 +966,1032 @@ static int fa_decode_goocb_code(const uint8_t *code, size_t len, int32_t delta, 
     return 0;
 }
 
+static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
+    if (!addr || func_len < 14U) return NULL;
+    const uint8_t *code = (const uint8_t *)addr;
+    size_t steal = 0;
+    int has_rip = 0;
+    struct { size_t off; uint8_t len; uint64_t target; } rips[8];
+    int nrip = 0;
+
+    while (steal < 14U) {
+        X86Insn ins;
+        if (steal >= func_len || steal >= 48U) return NULL;
+        if (!x86_decode_insn(code + steal, func_len - steal, &ins)) return NULL;
+        if (ins.is_branch || ins.is_ret) return NULL;
+        if (ins.is_rip_rel) {
+            if (!ins.has_disp || ins.has_imm || nrip >= 8) return NULL;
+            has_rip = 1;
+            rips[nrip].off = steal;
+            rips[nrip].len = ins.len;
+            rips[nrip].target = (uint64_t)(addr + steal + ins.len + (intptr_t)ins.disp);
+            nrip++;
+        }
+        steal += ins.len;
+    }
+
+    uint8_t *tr = NULL;
+    if (!has_rip) {
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return NULL;
+        tr = (uint8_t *)m;
+    } else {
+        uintptr_t base = addr & ~0x1FFFFFULL;
+        for (int step = 1; step <= 512 && !tr; step++) {
+            for (int dir = -1; dir <= 1 && !tr; dir += 2) {
+                int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
+                if (cand <= 0x10000LL) continue;
+                void *m = mmap((void *)(uintptr_t)cand, 4096,
+                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED) continue;
+                int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
+                if (diff < 0) diff = -diff;
+                if (diff < 0x70000000LL) {
+                    tr = (uint8_t *)m;
+                } else {
+                    munmap(m, 4096);
+                }
+            }
+        }
+        if (!tr) return NULL;
+    }
+
+    memcpy(tr, code, steal);
+    for (int i = 0; i < nrip; i++) {
+        uintptr_t end_pc = (uintptr_t)tr + rips[i].off + rips[i].len;
+        int64_t rel = (int64_t)rips[i].target - (int64_t)end_pc;
+        if (rel < INT32_MIN || rel > INT32_MAX) {
+            munmap(tr, 4096);
+            return NULL;
+        }
+        int32_t d32 = (int32_t)rel;
+        memcpy(tr + rips[i].off + rips[i].len - 4, &d32, 4);
+    }
+    tr[steal]     = 0xff;
+    tr[steal + 1] = 0x25;
+    tr[steal + 2] = 0;
+    tr[steal + 3] = 0;
+    tr[steal + 4] = 0;
+    tr[steal + 5] = 0;
+    uint64_t ret_addr = (uint64_t)(addr + steal);
+    memcpy(tr + steal + 6, &ret_addr, 8);
+    __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    return tr;
+}
+
+static int fa_decode_esg_getdemand(const uint8_t *code, size_t len, uintptr_t addr, FaEnInfo *out) {
+    if (!code || len < 64U || !out) return 0;
+    int have_da = 0, have_dr = 0, have_vb = 0;
+    uint32_t da_off = 0, dr_off = 0, vb_off = 0;
+    size_t norm_pos = 0;
+
+    size_t pos = 0;
+    size_t scan = (len < 64U) ? len : 64U;
+    while (pos < scan && !norm_pos) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (!have_da && ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+            ins.mem_base == 7 && ins.has_disp && ins.has_imm && ins.imm == 0) {
+            have_da = 1;
+            da_off = (uint32_t)ins.disp;
+        } else if (!have_dr && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+                   ins.reg == 1U && ins.mem_base == 7 && ins.has_disp) {
+            have_dr = 1;
+            dr_off = (uint32_t)ins.disp;
+        } else if (!have_vb && ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+                   ins.mem_base == 7 && ins.has_disp && ins.has_imm && ins.imm == 1) {
+            have_vb = 1;
+            vb_off = (uint32_t)ins.disp;
+        } else if (have_vb && ((ins.op_class == 2 && ins.op == 0x85) ||
+                               (ins.op_class == 1 && ins.op == 0x75)) && ins.has_imm) {
+            int64_t tgt = (int64_t)pos + ins.len + ins.imm;
+            if (tgt > 0 && (size_t)tgt < len) {
+                norm_pos = (size_t)tgt;
+            }
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!have_da || !have_dr || !have_vb || !norm_pos) return 0;
+
+    int have_lim = 0, n_src = 0, have_buf = 0, have_bsz = 0, have_str = 0;
+    uint32_t lim_off = 0, sb_off = 0, se_off = 0, buf_off = 0, bsz_off = 0, stride = 0;
+    int buf_reg = -1;
+
+    pos = norm_pos;
+    size_t norm_end = norm_pos + 160U;
+    if (norm_end > len) norm_end = len;
+    while (pos < norm_end) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (!have_lim && ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+            ins.mem_base == 7 && ins.has_disp) {
+            have_lim = 1;
+            lim_off = (uint32_t)ins.disp;
+        } else if (n_src < 2 && ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                   ins.mem_base == 7 && !ins.has_sib && ins.has_disp) {
+            if (n_src == 0) sb_off = (uint32_t)ins.disp;
+            else se_off = (uint32_t)ins.disp;
+            n_src++;
+        } else if (n_src == 2 && !have_buf && ins.pfx_rep == 0xf2 && ins.op_class == 2 &&
+                   ins.op == 0x10 && ins.mem_base >= 0 && ins.mem_base != 7 && ins.has_disp) {
+            have_buf = 1;
+            buf_off = (uint32_t)ins.disp;
+            buf_reg = ins.mem_base;
+        } else if (have_buf && !have_bsz && ins.pfx_rep == 0xf2 && ins.op_class == 2 &&
+                   ins.op == 0x10 && ins.mem_base == buf_reg && ins.has_disp) {
+            have_bsz = 1;
+            bsz_off = (uint32_t)ins.disp;
+        } else if (have_bsz && !have_str && ins.op_class == 1 && ins.op == 0x83 &&
+                   (ins.reg & 7U) == 0U && (ins.rex & 8U) && (ins.rm & 15U) == (uint8_t)buf_reg &&
+                   ins.has_imm && ins.imm >= 16 && ins.imm <= 128) {
+            have_str = 1;
+            stride = (uint32_t)ins.imm;
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!have_lim || n_src != 2 || !have_buf || !have_bsz || !have_str) return 0;
+    if (se_off != sb_off + 8U || bsz_off != buf_off + 8U || stride != 48U) return 0;
+
+    int have_dt = 0;
+    uint32_t dt_off = 0;
+    pos = len > 48U ? len - 48U : 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) { pos++; continue; }
+        if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x11 &&
+            ins.reg == 0U && ins.mem_base == 7 && ins.has_disp) {
+            have_dt = 1;
+            dt_off = (uint32_t)ins.disp;
+        }
+        pos += ins.len;
+    }
+    if (!have_dt) return 0;
+
+    out->gd_addr           = addr;
+    out->gd_len            = len;
+    out->sources_beg_off   = sb_off;
+    out->sources_end_off   = se_off;
+    out->limit_off         = lim_off;
+    out->drain_off         = dr_off;
+    out->var_buf_off       = vb_off;
+    out->demand_total_off  = dt_off;
+    out->drain_applied_off = da_off;
+    out->src_stride        = stride;
+    out->src_buf_off       = buf_off;
+    out->src_bsz_off       = bsz_off;
+    out->gd_valid          = 1;
+    return 1;
+}
+
+static int fa_decode_esg_usedemand(const uint8_t *code, size_t len, uintptr_t addr,
+                                   uintptr_t flatmap_fn, FaEnInfo *out) {
+    if (!code || len < 64U || !out || !out->gd_valid || !flatmap_fn) return 0;
+    int saw_da = 0, saw_dr = 0, saw_vb = 0, saw_lim = 0, saw_call = 0;
+    uint32_t eid_off = 0;
+    int have_eid = 0;
+    uint32_t last_lea_disp = 0;
+    int have_last_lea = 0;
+
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) { pos++; continue; }
+        if (ins.op_class == 1 && ins.op == 0x80 && (ins.reg & 7U) == 7U &&
+            ins.mem_base == 7 && ins.has_disp) {
+            if ((uint32_t)ins.disp == out->drain_applied_off) saw_da = 1;
+            if ((uint32_t)ins.disp == out->var_buf_off) saw_vb = 1;
+        } else if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+                   ins.mem_base == 7 && ins.has_disp) {
+            if ((uint32_t)ins.disp == out->drain_off) saw_dr = 1;
+            if ((uint32_t)ins.disp == out->limit_off) saw_lim = 1;
+        } else if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                   ins.mem_base == 7 && ins.has_disp && ins.disp >= 0 && ins.disp < 0x40) {
+            last_lea_disp = (uint32_t)ins.disp;
+            have_last_lea = 1;
+        } else if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == flatmap_fn && have_last_lea) {
+                saw_call = 1;
+                eid_off = last_lea_disp;
+                have_eid = 1;
+            }
+        }
+        pos += ins.len;
+    }
+    if (!saw_da || !saw_dr || !saw_vb || !saw_lim || !saw_call || !have_eid) return 0;
+
+    out->ud_addr        = addr;
+    out->ud_len         = len;
+    out->flatmap_sub_fn = flatmap_fn;
+    out->entity_id_off  = eid_off;
+    out->ud_valid       = 1;
+    return 1;
+}
+
 // ============================================================================
-// Startup ControlBehaviorManager Symbol Discovery
+// ElectricNetworkManager::update Window & Priority-Table Decoder (FA_EN_WINDOW)
+// ============================================================================
+
+static int fa_enm_check_nocall_handler(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                       uintptr_t start_addr, uintptr_t loop_next_addr) {
+    if (start_addr < base_addr || start_addr >= base_addr + len) return 0;
+    uintptr_t queue[32];
+    uintptr_t seen[64];
+    int qh = 0, qt = 0, ns = 0;
+    queue[qt++] = start_addr;
+    seen[ns++] = start_addr;
+    int total_insns = 0;
+
+    while (qh < qt) {
+        uintptr_t pc = queue[qh++];
+        while (total_insns < 512) {
+            if (pc == loop_next_addr) break;
+            if (pc < base_addr || pc >= base_addr + len) return 0;
+            size_t off = (size_t)(pc - base_addr);
+            X86Insn ins;
+            if (!x86_decode_insn(code + off, len - off, &ins)) return 0;
+            total_insns++;
+
+            if (ins.is_ret) return 0;
+            if (ins.op_class == 1 && ins.op == 0xe8) return 0;
+            if (ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 2U) return 0;
+            if (ins.op_class == 1 && ins.op == 0xff && (ins.reg & 7U) == 4U) return 0;
+
+            uintptr_t next_pc = pc + ins.len;
+            int is_uncond_jmp = (ins.op_class == 1 && (ins.op == 0xe9 || ins.op == 0xeb));
+            int is_cond_jcc = (ins.op_class == 1 && ins.op >= 0x70 && ins.op <= 0x7f) ||
+                              (ins.op_class == 2 && ins.op >= 0x80 && ins.op <= 0x8f);
+
+            if ((is_uncond_jmp || is_cond_jcc) && ins.has_imm) {
+                uintptr_t tgt = (uintptr_t)((intptr_t)next_pc + (intptr_t)ins.imm);
+                if (tgt != loop_next_addr) {
+                    if (tgt < base_addr || tgt >= base_addr + len) return 0;
+                    int dup = 0;
+                    for (int i = 0; i < ns; i++) {
+                        if (seen[i] == tgt) { dup = 1; break; }
+                    }
+                    if (!dup) {
+                        if (qt >= 32 || ns >= 64) return 0;
+                        queue[qt++] = tgt;
+                        seen[ns++] = tgt;
+                    }
+                }
+                if (is_uncond_jmp) break;
+            }
+            pc = next_pc;
+        }
+        if (total_insns >= 512) return 0;
+    }
+    return 1;
+}
+
+static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                uintptr_t gd_addr, FaEnInfo *out) {
+    if (!code || len < 0x350U || !gd_addr || !out) return 0;
+    size_t scan = (len < 0x450U) ? len : 0x450U;
+
+    int have_busy = 0, have_mgr = 0, have_nets = 0, have_subs = 0;
+    int have_sub_grps = 0, have_delta = 0, have_grp_subs = 0, have_parent = 0;
+    int have_prio = 0, have_pmax = 0, have_jt = 0, have_loop_next = 0;
+
+    uint32_t busy_off = 0, nets_off = 0, subs_off = 0;
+    uint32_t sgb_off = 0, sge_off = 0, sp_off = 0, np_off = 0;
+    uint32_t gsb_off = 0, gse_off = 0, prio_off = 0, pmax = 0;
+    int32_t  node_delta = 0;
+    int mgr_reg = -1, net_reg = -1, sub_node_reg = -1, grp_vec_reg = -1;
+    uintptr_t jt_addr = 0, loop_next_addr = 0;
+
+    int pend_lea_nets_dist = 0; uint32_t pend_lea_nets_off = 0;
+    int pend_lea_subs_dist = 0; uint32_t pend_lea_subs_off = 0;
+    int pend_sgb_dist = 0;      uint32_t pend_sgb_off = 0; int pend_sgb_reg = -1;
+    int saw_grp_rdi_load = 0;
+    int pend_gsb_dist = 0;      uint32_t pend_gsb_off = 0;
+    int pend_sp_dist = 0;       uint32_t pend_sp_off = 0; int pend_sp_reg = -1;
+    int pend_prio_dist = 0, pend_pmax_dist = 0, pend_jt_dist = 0;
+
+    size_t pos = 0;
+    while (pos < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, scan - pos, &ins)) break;
+        size_t next = pos + ins.len;
+
+        if (pend_lea_nets_dist > 0) pend_lea_nets_dist--;
+        if (pend_lea_subs_dist > 0) pend_lea_subs_dist--;
+        if (pend_sgb_dist > 0) pend_sgb_dist--;
+        if (pend_gsb_dist > 0) pend_gsb_dist--;
+        if (pend_sp_dist > 0) pend_sp_dist--;
+        if (pend_prio_dist > 0) pend_prio_dist--;
+        if (pend_pmax_dist > 0) pend_pmax_dist--;
+        if (pend_jt_dist > 0) pend_jt_dist--;
+
+        if (!have_busy && ins.op_class == 1 && ins.op == 0x86 && ins.mem_base == 7 &&
+            ins.has_disp && ins.disp > 0 && ins.disp < 512) {
+            busy_off = (uint32_t)ins.disp;
+            have_busy = 1;
+        }
+        if (!have_mgr && pos < 64U && ins.op_class == 1 && ins.op == 0x89 &&
+            (ins.rex & 8U) && ins.mod == 3 && ins.reg == 7 && ins.rm < 16U) {
+            mgr_reg = (int)ins.rm;
+            have_mgr = 1;
+        }
+        if (have_mgr && !have_nets) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == mgr_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_lea_nets_off = (uint32_t)ins.disp;
+                pend_lea_nets_dist = 4;
+            } else if (pend_lea_nets_dist > 0 && ins.op_class == 1 && ins.op == 0x8b &&
+                       (ins.rex & 8U) && ins.mem_base == mgr_reg && ins.has_disp &&
+                       (uint32_t)ins.disp == pend_lea_nets_off) {
+                nets_off = pend_lea_nets_off;
+                net_reg = (int)ins.reg;
+                have_nets = 1;
+            }
+        }
+        if (have_nets && !have_subs) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == net_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_lea_subs_off = (uint32_t)ins.disp;
+                pend_lea_subs_dist = 4;
+            } else if (pend_lea_subs_dist > 0 && ins.op_class == 1 && ins.op == 0x8b &&
+                       (ins.rex & 8U) && ins.mem_base == net_reg && ins.has_disp &&
+                       (uint32_t)ins.disp == pend_lea_subs_off) {
+                subs_off = pend_lea_subs_off;
+                sub_node_reg = (int)ins.reg;
+                have_subs = 1;
+            }
+        }
+        if (have_subs && !have_sub_grps && pos >= 0x200U) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == sub_node_reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                if (pend_sgb_dist > 0 && (uint32_t)ins.disp == pend_sgb_off + 8U) {
+                    sgb_off = pend_sgb_off;
+                    sge_off = (uint32_t)ins.disp;
+                    grp_vec_reg = pend_sgb_reg;
+                    have_sub_grps = 1;
+                } else {
+                    pend_sgb_off = (uint32_t)ins.disp;
+                    pend_sgb_reg = (int)ins.reg;
+                    pend_sgb_dist = 3;
+                }
+            }
+        }
+        if (have_sub_grps && !have_delta) {
+            if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+                ins.mem_base == sub_node_reg && ins.has_disp && ins.disp < 0 && ins.disp >= -128) {
+                node_delta = ins.disp;
+                have_delta = 1;
+            }
+        }
+        if (have_sub_grps && !saw_grp_rdi_load) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.reg == 7 && ins.mem_base == grp_vec_reg && (!ins.has_disp || ins.disp == 0)) {
+                saw_grp_rdi_load = 1;
+            }
+        } else if (saw_grp_rdi_load && !have_grp_subs) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == 7 && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                if (pend_gsb_dist > 0 && (uint32_t)ins.disp == pend_gsb_off + 8U) {
+                    gsb_off = pend_gsb_off;
+                    gse_off = (uint32_t)ins.disp;
+                    have_grp_subs = 1;
+                } else {
+                    pend_gsb_off = (uint32_t)ins.disp;
+                    pend_gsb_dist = 3;
+                }
+            }
+        }
+        if (have_delta && have_grp_subs && !have_parent) {
+            if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+                ins.mem_base == (int8_t)ins.reg && ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                pend_sp_off = (uint32_t)ins.disp;
+                pend_sp_reg = (int)ins.reg;
+                pend_sp_dist = 2;
+            } else if (pend_sp_dist > 0 && ins.op_class == 1 && ins.op == 0x3b &&
+                       (ins.rex & 8U) && ins.reg == (uint8_t)pend_sp_reg &&
+                       ins.mem_base == sub_node_reg && ins.has_disp &&
+                       ins.disp >= 0 && ins.disp < 256 &&
+                       (int32_t)pend_sp_off + node_delta == ins.disp) {
+                sp_off = pend_sp_off;
+                np_off = (uint32_t)ins.disp;
+                have_parent = 1;
+            }
+        }
+        if (have_parent && !have_jt) {
+            if (ins.op_class == 2 && ins.op == 0xb6 && ins.mem_base == 7 &&
+                ins.has_disp && ins.disp > 0 && ins.disp < 256) {
+                prio_off = (uint32_t)ins.disp;
+                have_prio = 1;
+                pend_prio_dist = 3;
+            } else if (have_prio && pend_prio_dist > 0 && ins.op_class == 1 && ins.op == 0x83 &&
+                       ins.mod == 3 && (ins.reg & 7U) == 7U && ins.rm == 0 &&
+                       ins.has_imm && ins.imm >= 1 && ins.imm <= 15) {
+                pmax = (uint32_t)ins.imm;
+                have_pmax = 1;
+                pend_pmax_dist = 4;
+            } else if (have_pmax && pend_pmax_dist > 0 && !have_loop_next &&
+                       ins.has_imm && ((ins.op_class == 1 && ins.op == 0x77) ||
+                                       (ins.op_class == 2 && ins.op == 0x87))) {
+                loop_next_addr = base_addr + (uintptr_t)((intptr_t)next + (intptr_t)ins.imm);
+                have_loop_next = 1;
+            } else if (have_pmax && pend_pmax_dist > 0 && ins.op_class == 1 && ins.op == 0x8d &&
+                       ins.is_rip_rel && ins.has_disp) {
+                jt_addr = base_addr + next + (uintptr_t)(intptr_t)ins.disp;
+                have_jt = 1;
+                pend_jt_dist = 5;
+            }
+        } else if (have_jt && pend_jt_dist > 0) {
+            if (ins.op_class == 1 && ins.op == 0xff && ins.mod == 3 && (ins.reg & 7U) == 4U) {
+                break;
+            }
+        }
+        pos = next;
+    }
+
+    if (!have_busy || !have_mgr || !have_nets || !have_subs || !have_sub_grps ||
+        !have_delta || !have_grp_subs || !have_parent || !have_prio || !have_pmax ||
+        !have_jt || !have_loop_next) {
+        return 0;
+    }
+    if (loop_next_addr < base_addr || loop_next_addr >= base_addr + len) return 0;
+
+    uint32_t gd_mask = 0U, nc_mask = 0U;
+    for (uint32_t p = 0U; p <= pmax; p++) {
+        int32_t rel = 0;
+        memcpy(&rel, (const uint8_t *)jt_addr + (size_t)p * 4U, 4);
+        uintptr_t tgt = (uintptr_t)((intptr_t)jt_addr + (intptr_t)rel);
+        if (tgt < base_addr || tgt >= base_addr + len) return 0;
+
+        X86Insn first;
+        size_t toff = (size_t)(tgt - base_addr);
+        if (!x86_decode_insn(code + toff, len - toff, &first)) return 0;
+        if (first.op_class == 1 && first.op == 0xe8 && first.has_imm) {
+            uintptr_t ctgt = (uintptr_t)((intptr_t)(tgt + first.len) + (intptr_t)first.imm);
+            if (ctgt == gd_addr) {
+                gd_mask |= (1U << p);
+            }
+            continue;
+        }
+        if (fa_enm_check_nocall_handler(code, len, base_addr, tgt, loop_next_addr)) {
+            nc_mask |= (1U << p);
+        }
+    }
+
+    if (gd_mask == 0U || (gd_mask & nc_mask) != 0U) return 0;
+
+    out->mgr_busy_off     = busy_off;
+    out->mgr_nets_off     = nets_off;
+    out->net_subs_off     = subs_off;
+    out->sub_node_delta   = node_delta;
+    out->sub_grps_beg_off = sgb_off;
+    out->sub_grps_end_off = sge_off;
+    out->sub_parent_off   = sp_off;
+    out->node_parent_off  = np_off;
+    out->grp_subs_beg_off = gsb_off;
+    out->grp_subs_end_off = gse_off;
+    out->grp_prio_off     = prio_off;
+    out->prio_max         = pmax;
+    out->prio_gd_mask     = gd_mask;
+    out->prio_nocall_mask = nc_mask;
+    out->win_valid        = 1;
+    return 1;
+}
+
+
+static int fa_decode_chart_being_processed(const uint8_t *code, size_t len,
+                                           uintptr_t addr, FaRadarInfo *out) {
+    if (!code || !out || len < 80U || len > 512U) return 0;
+    size_t prol_len = fa_decode_prologue_len(code, len);
+    if (prol_len < 14U || fa_prologue_has_internal_target(code, prol_len, len)) return 0;
+
+    int saw_ret = 0;
+    int got_sar_x = 0, got_sar_y = 0;
+    int got_table = 0, tbl_reg = -1;
+    int morton_loads = 0;
+    int got_shr6 = 0, got_sub_vec = 0, got_sar3 = 0;
+    int got_word_load = 0, got_bt = 0, got_setb = 0;
+    uintptr_t table_addr = 0;
+
+    size_t pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) return 0;
+        if (ins.op_class == 1 && ins.op == 0xcc && saw_ret) break;
+        if (ins.op_class == 1 && ins.op == 0xe8) return 0;
+        if (ins.op_class == 1 && ins.op == 0xff && (ins.reg == 2 || ins.reg == 4)) return 0;
+        if (ins.is_branch && !ins.is_ret) {
+            int64_t tgt = (int64_t)(pos + ins.len) + ins.imm;
+            if (tgt < 0 || (size_t)tgt >= len) return 0;
+        }
+        if (ins.is_ret) saw_ret = 1;
+
+        if (!got_sar_x && ins.op_class == 1 && ins.op == 0xc1 && ins.mod == 3 &&
+            ins.reg == 7 && ins.rm == 2 && ins.has_imm && ins.imm == 0x1f) {
+            got_sar_x = 1;
+        } else if (!got_sar_y && ins.op_class == 1 && ins.op == 0xc1 && ins.mod == 3 &&
+                   ins.reg == 7 && ins.rm == 1 && ins.has_imm && ins.imm == 0x1f) {
+            got_sar_y = 1;
+        } else if (!got_table && ins.op_class == 1 && ins.op == 0x8d &&
+                   ins.is_rip_rel && ins.has_disp) {
+            got_table = 1;
+            tbl_reg = ins.reg;
+            table_addr = addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+        } else if (got_table && ins.op_class == 1 && (ins.rex & 8U) &&
+                   (ins.op == 0x8b || ins.op == 0x0b) && ins.has_sib &&
+                   (ins.sib_base == tbl_reg || (ins.sib_scale == 1 && ins.sib_index == tbl_reg))) {
+            morton_loads++;
+        } else if (!got_shr6 && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0xc1 &&
+                   ins.mod == 3 && ins.reg == 5 && ins.has_imm && ins.imm == 6) {
+            got_shr6 = 1;
+        } else if (!got_sub_vec && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x29 &&
+                   ins.mod == 3 && ins.reg == 7 && ins.rm == 6) {
+            got_sub_vec = 1;
+        } else if (!got_sar3 && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0xc1 &&
+                   ins.mod == 3 && ins.reg == 7 && ins.rm == 6 && ins.has_imm && ins.imm == 3) {
+            got_sar3 = 1;
+        } else if (!got_word_load && ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x8b &&
+                   ins.has_sib && ins.sib_base == 7 && ins.sib_scale == 8) {
+            got_word_load = 1;
+        } else if (!got_bt && ins.op_class == 2 && (ins.rex & 8U) && ins.op == 0xa3 &&
+                   ins.mod == 3) {
+            got_bt = 1;
+        } else if (!got_setb && ins.op_class == 2 && ins.op == 0x92 &&
+                   ins.mod == 3 && ins.rm == 0) {
+            got_setb = 1;
+        }
+        pos += ins.len;
+    }
+
+    if (!saw_ret || !got_sar_x || !got_sar_y || !got_table || morton_loads != 8 ||
+        !got_shr6 || !got_sub_vec || !got_sar3 || !got_word_load || !got_bt || !got_setb) {
+        return 0;
+    }
+    out->addr       = addr;
+    out->func_len   = len;
+    out->table_addr = table_addr;
+    out->valid      = 1;
+    return 1;
+}
+
+
+static inline int32_t fa_rscan_read_i32(const uint8_t *p) {
+    int32_t v = 0;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline int8_t fa_rscan_read_i8(const uint8_t *p) {
+    return (int8_t)*p;
+}
+
+static int fa_rscan_branch_target(const uint8_t *p, size_t max_len, uintptr_t pc,
+                                  uintptr_t *out_tgt) {
+    if (max_len >= 2U && (p[0] == 0xeb || (p[0] >= 0x70 && p[0] <= 0x7f))) {
+        *out_tgt = pc + 2U + (uintptr_t)(intptr_t)(int8_t)p[1];
+        return 1;
+    }
+    if (max_len >= 5U && (p[0] == 0xe9 || p[0] == 0xe8)) {
+        int32_t rel = fa_rscan_read_i32(p + 1);
+        *out_tgt = pc + 5U + (uintptr_t)(intptr_t)rel;
+        return 1;
+    }
+    if (max_len >= 6U && p[0] == 0x0f && p[1] >= 0x80 && p[1] <= 0x8f) {
+        int32_t rel = fa_rscan_read_i32(p + 2);
+        *out_tgt = pc + 6U + (uintptr_t)(intptr_t)rel;
+        return 1;
+    }
+    return 0;
+}
+
+static int fa_rscan_interior_hit(uintptr_t tgt, uintptr_t start, size_t len) {
+    return (tgt > start && tgt < start + len);
+}
+
+static int fa_decode_radar_scan(const uint8_t *code, size_t len, uintptr_t base,
+                                uintptr_t get_chart_addr, uintptr_t bp_addr,
+                                uintptr_t req_addr, FaRadarScanInfo *out) {
+    if (!code || !out || len < 128U || !get_chart_addr || !bp_addr || !req_addr) {
+        if (out) { out->valid = 0; out->fail_step = 1; }
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    out->upd_addr = base;
+    out->upd_len  = len;
+
+    // 1. Verify prologue: push %rbp; mov %rsp, %rbp; callee-saved pushes; sub $imm, %rsp
+    size_t pos = 0;
+    if (len < 16U || code[0] != 0x55 || code[1] != 0x48 || code[2] != 0x89 || code[3] != 0xe5) {
+        out->fail_step = 2;
+        return 0;
+    }
+    pos = 4;
+    uint32_t npushes = 0;
+    while (pos < len && npushes < 8U) {
+        if (code[pos] == 0x41 && pos + 1U < len && code[pos + 1] >= 0x54 && code[pos + 1] <= 0x57) {
+            pos += 2;
+            npushes++;
+        } else if (code[pos] >= 0x53 && code[pos] <= 0x57) {
+            pos += 1;
+            npushes++;
+        } else {
+            break;
+        }
+    }
+    uint32_t sub_imm = 0;
+    if (pos + 7U <= len && code[pos] == 0x48 && code[pos + 1] == 0x81 && code[pos + 2] == 0xec) {
+        sub_imm = (uint32_t)fa_rscan_read_i32(code + pos + 3);
+        pos += 7;
+    } else if (pos + 4U <= len && code[pos] == 0x48 && code[pos + 1] == 0x83 && code[pos + 2] == 0xec) {
+        sub_imm = (uint32_t)code[pos + 3];
+        pos += 4;
+    } else {
+        out->fail_step = 3;
+        return 0;
+    }
+    if (((16U + 8U * npushes + sub_imm) & 15U) != 0U) {
+        out->fail_step = 4;
+        return 0;
+    }
+
+    // 2. Scan for unique calls to getChartSafe and Chart::beingProcessed
+    int n_get_chart = 0, n_bp = 0;
+    size_t get_chart_off = 0, bp_off = 0;
+    size_t prev_off = pos;
+    uint32_t surf_idx_off = 0;
+    int got_surf_idx = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) {
+            // Stop scanning if we hit embedded data/padding after the main body
+            break;
+        }
+        if (ins.len == 5U && code[pos] == 0xe8) {
+            int32_t rel = fa_rscan_read_i32(code + pos + 1);
+            uintptr_t tgt = base + pos + 5U + (uintptr_t)(intptr_t)rel;
+            if (tgt == get_chart_addr) {
+                n_get_chart++;
+                get_chart_off = pos;
+                // mov disp8(%rcx), %esi = 8b 71 disp8
+                if (pos - prev_off == 3U && code[prev_off] == 0x8b && code[prev_off + 1] == 0x71) {
+                    surf_idx_off = (uint32_t)code[prev_off + 2];
+                    got_surf_idx = 1;
+                }
+            } else if (tgt == bp_addr) {
+                n_bp++;
+                bp_off = pos;
+            }
+        }
+        prev_off = pos;
+        pos += ins.len;
+    }
+    if (n_get_chart != 1 || n_bp != 1 || !got_surf_idx || bp_off <= get_chart_off) {
+        out->fail_step = 5;
+        return 0;
+    }
+    out->surf_idx_off = surf_idx_off;
+
+    // 3. Locate hook_addr: js rel32 after getChartSafe, preceded by movq %xmm0, %r12 and mov %r14, radar_slot(%rbp)
+    size_t scan = get_chart_off + 5U;
+    size_t hook_off = 0;
+    int got_radar_slot = 0;
+    while (scan < bp_off) {
+        // movq %xmm0, %r12: 66 49 0f 7e c4
+        // mov %r14, disp32(%rbp): 4c 89 b5 disp32
+        // js rel32: 0f 88 rel32
+        if (scan + 18U <= bp_off &&
+            code[scan] == 0x66 && code[scan + 1] == 0x49 && code[scan + 2] == 0x0f &&
+            code[scan + 3] == 0x7e && code[scan + 4] == 0xc4 &&
+            code[scan + 5] == 0x4c && code[scan + 6] == 0x89 && code[scan + 7] == 0xb5 &&
+            code[scan + 12] == 0x0f && code[scan + 13] == 0x88) {
+            out->radar_slot = fa_rscan_read_i32(code + scan + 8);
+            got_radar_slot = 1;
+            hook_off = scan + 18U;
+            break;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(code + scan, bp_off - scan, &ins) || ins.len == 0) {
+            out->fail_step = 6;
+            return 0;
+        }
+        scan += ins.len;
+    }
+    if (!got_radar_slot || hook_off + 8U > bp_off || out->radar_slot >= 0) {
+        out->fail_step = 7;
+        return 0;
+    }
+
+    // 4. Verify the 8 bytes at hook_addr:
+    //    mov %r12, sel_slot(%rbp)   (4c 89 65 disp8)
+    //    mov ent_pos_off(%r14), %r12d (45 8b 66 disp8)
+    if (code[hook_off] != 0x4c || code[hook_off + 1] != 0x89 || code[hook_off + 2] != 0x65 ||
+        code[hook_off + 4] != 0x45 || code[hook_off + 5] != 0x8b || code[hook_off + 6] != 0x66) {
+        out->fail_step = 8;
+        return 0;
+    }
+    out->sel_slot    = (int32_t)fa_rscan_read_i8(code + hook_off + 3);
+    out->ent_pos_off = (uint32_t)code[hook_off + 7];
+    if (out->sel_slot >= 0) {
+        out->fail_step = 9;
+        return 0;
+    }
+    out->hook_addr   = base + hook_off;
+    out->hook_len    = 8;
+    out->resume_addr = out->hook_addr + 8U;
+    memcpy(out->hook_orig, code + hook_off, 8);
+
+    // 5. Decode setup between hook_addr+8 and bp_off
+    int got_sar_y = 0, got_sar_x = 0, got_surf = 0, got_mgs = 0;
+    int got_w = 0, got_h = 0, got_req_beg = 0, got_req_end = 0;
+    int got_xlo = 0, got_xhi = 0, got_chart_slot = 0, got_cols = 0;
+    int got_radius_slot = 0, got_sel_exit = 0, got_miss_slot = 0;
+    int32_t req_beg_slot = 0, req_end_slot = 0;
+
+    pos = hook_off + 8U;
+    while (pos < bp_off) {
+        const uint8_t *p = code + pos;
+        size_t rem = bp_off - pos;
+        // mov ent_pos_off+4(%r14), %r14d: 45 8b 76 disp8
+        if (rem >= 4U && p[0] == 0x45 && p[1] == 0x8b && p[2] == 0x76 &&
+            p[3] == (uint8_t)(out->ent_pos_off + 4U)) {
+            pos += 4; continue;
+        }
+        // sar $0xd, %r14d: 41 c1 fe 0d
+        if (!got_sar_y && rem >= 4U && p[0] == 0x41 && p[1] == 0xc1 && p[2] == 0xfe && p[3] == 0x0d) {
+            got_sar_y = 1; pos += 4; continue;
+        }
+        // sar $0xd, %r12d: 41 c1 fc 0d
+        if (!got_sar_x && rem >= 4U && p[0] == 0x41 && p[1] == 0xc1 && p[2] == 0xfc && p[3] == 0x0d) {
+            got_sar_x = 1; pos += 4; continue;
+        }
+        // mov disp8(%rax), %rax -> ent_surf_off (first)
+        if (!got_surf && rem >= 4U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x40) {
+            out->ent_surf_off = (uint32_t)p[3];
+            got_surf = 1; pos += 4; continue;
+        }
+        // mov disp32(%rax), %rax -> surf_mgs_off
+        if (got_surf && !got_mgs && rem >= 7U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x80) {
+            out->surf_mgs_off = (uint32_t)fa_rscan_read_i32(p + 3);
+            got_mgs = 1; pos += 7; continue;
+        }
+        // mov disp32(%rax), %r13d -> mgs_w_off: 44 8b a8 disp32
+        if (got_mgs && !got_w && rem >= 7U && p[0] == 0x44 && p[1] == 0x8b && p[2] == 0xa8) {
+            out->mgs_w_off = (uint32_t)fa_rscan_read_i32(p + 3);
+            got_w = 1; pos += 7; continue;
+        }
+        // mov disp32(%rax), %eax -> mgs_h_off: 8b 80 disp32
+        if (got_w && !got_h && rem >= 6U && p[0] == 0x8b && p[1] == 0x80) {
+            out->mgs_h_off = (uint32_t)fa_rscan_read_i32(p + 2);
+            got_h = 1; pos += 6; continue;
+        }
+        // mov disp8(%rdi), %rax; mov %rax, disp32(%rbp)
+        if (!got_req_beg && rem >= 11U &&
+            p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47 &&
+            p[4] == 0x48 && p[5] == 0x89 && p[6] == 0x85) {
+            out->chart_req_beg_off = (uint32_t)p[3];
+            req_beg_slot = fa_rscan_read_i32(p + 7);
+            got_req_beg = 1; pos += 11; continue;
+        }
+        if (got_req_beg && !got_req_end && rem >= 11U &&
+            p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47 &&
+            p[4] == 0x48 && p[5] == 0x89 && p[6] == 0x85) {
+            out->chart_req_end_off = (uint32_t)p[3];
+            req_end_slot = fa_rscan_read_i32(p + 7);
+            got_req_end = 1; pos += 11; continue;
+        }
+        // movslq disp8(%rdi), %rax -> chart_xlo_off: 48 63 47 disp8
+        if (got_req_end && !got_xlo && rem >= 4U && p[0] == 0x48 && p[1] == 0x63 && p[2] == 0x47) {
+            out->chart_xlo_off = (uint32_t)p[3];
+            got_xlo = 1; pos += 4; continue;
+        }
+        // mov disp8(%rdi), %eax -> chart_xhi_off: 8b 47 disp8
+        if (got_xlo && !got_xhi && rem >= 3U && p[0] == 0x8b && p[1] == 0x47) {
+            out->chart_xhi_off = (uint32_t)p[2];
+            got_xhi = 1; pos += 3; continue;
+        }
+        // mov %rdi, chart_slot(%rbp): 48 89 bd disp32
+        if (got_xhi && !got_chart_slot && rem >= 7U && p[0] == 0x48 && p[1] == 0x89 && p[2] == 0xbd) {
+            out->chart_slot = fa_rscan_read_i32(p + 3);
+            got_chart_slot = 1; pos += 7; continue;
+        }
+        // mov chart_cols_off(%rdi), %rax: 48 8b 47 disp8
+        if (got_chart_slot && !got_cols && rem >= 4U && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x47) {
+            out->chart_cols_off = (uint32_t)p[3];
+            got_cols = 1; pos += 4; continue;
+        }
+        // cmp radius_slot(%rbp), %r15d; jg selected_exit: 44 3b bd disp32  0f 8f rel32
+        if (got_cols && !got_sel_exit && rem >= 13U &&
+            p[0] == 0x44 && p[1] == 0x3b && p[2] == 0xbd &&
+            p[7] == 0x0f && p[8] == 0x8f) {
+            out->radius_slot = fa_rscan_read_i32(p + 3);
+            got_radius_slot = 1;
+            int32_t rel = fa_rscan_read_i32(p + 9);
+            out->selected_exit = base + pos + 13U + (uintptr_t)(intptr_t)rel;
+            got_sel_exit = 1;
+            pos += 13; continue;
+        }
+        // mov %rbx, miss_slot(%rbp): 48 89 5d disp8
+        if (got_sel_exit && !got_miss_slot && rem >= 4U &&
+            p[0] == 0x48 && p[1] == 0x89 && p[2] == 0x5d) {
+            out->miss_slot = (int32_t)fa_rscan_read_i8(p + 3);
+            got_miss_slot = 1; pos += 4; continue;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(p, rem, &ins) || ins.len == 0) {
+            out->fail_step = 10;
+            return 0;
+        }
+        pos += ins.len;
+    }
+
+    if (!got_sar_y || !got_sar_x || !got_surf || !got_mgs || !got_w || !got_h ||
+        !got_req_beg || !got_req_end || !got_xlo || !got_xhi || !got_chart_slot ||
+        !got_cols || !got_radius_slot || !got_sel_exit || !got_miss_slot ||
+        out->chart_slot >= 0 || out->miss_slot >= 0) {
+        out->fail_step = 11;
+        return 0;
+    }
+
+    // Verify bp_call argument setup immediately before call bp_addr:
+    // mov req_beg_slot(%rbp), %rdi (7B)
+    // mov req_end_slot(%rbp), %rsi (7B)
+    // mov %r12d, %edx (3B)
+    // mov %r14d, %ecx (3B)
+    if (bp_off < 20U ||
+        code[bp_off - 20] != 0x48 || code[bp_off - 19] != 0x8b || code[bp_off - 18] != 0xbd ||
+        fa_rscan_read_i32(code + bp_off - 17) != req_beg_slot ||
+        code[bp_off - 13] != 0x48 || code[bp_off - 12] != 0x8b || code[bp_off - 11] != 0xb5 ||
+        fa_rscan_read_i32(code + bp_off - 10) != req_end_slot ||
+        code[bp_off - 6] != 0x44 || code[bp_off - 5] != 0x89 || code[bp_off - 4] != 0xe2 ||
+        code[bp_off - 3] != 0x44 || code[bp_off - 2] != 0x89 || code[bp_off - 1] != 0xf1) {
+        out->fail_step = 12;
+        return 0;
+    }
+
+    // 6. Verify loop body after bp_call: col stride (shl $4), missing_exit, directions table
+    int got_shl4 = 0, got_dirs = 0, got_cmovb = 0;
+    uintptr_t miss_exit = 0;
+    size_t body_end = (bp_off + 256U < len) ? (bp_off + 256U) : len;
+    pos = bp_off + 5U;
+    if (pos + 2U > body_end || code[pos] != 0x84 || code[pos + 1] != 0xc0) {
+        out->fail_step = 13;
+        return 0;
+    }
+    pos += 2;
+    while (pos < body_end) {
+        const uint8_t *p = code + pos;
+        size_t rem = body_end - pos;
+        if (rem >= 4U && p[0] == 0x48 && p[1] == 0xc1 && p[2] == 0xe1 && p[3] == 0x04) {
+            got_shl4 = 1; pos += 4; continue;
+        }
+        // cmovb %rbx, %rsi: 48 0f 42 f3
+        if (rem >= 4U && p[0] == 0x48 && p[1] == 0x0f && p[2] == 0x42 && p[3] == 0xf3) {
+            got_cmovb = 1; pos += 4; continue;
+        }
+        // Missing-chunk branches: jl/jge/je rel32 or je rel8 -> must all agree
+        if (rem >= 6U && p[0] == 0x0f && (p[1] == 0x8c || p[1] == 0x8d || p[1] == 0x84)) {
+            uintptr_t tgt = base + pos + 6U + (uintptr_t)(intptr_t)fa_rscan_read_i32(p + 2);
+            if (!miss_exit) miss_exit = tgt;
+            else if (tgt != miss_exit) { out->fail_step = 14; return 0; }
+            pos += 6; continue;
+        }
+        // lea rel32(%rip), %rdx: 48 8d 15 rel32
+        if (!got_dirs && rem >= 7U && p[0] == 0x48 && p[1] == 0x8d && p[2] == 0x15) {
+            uintptr_t daddr = base + pos + 7U + (uintptr_t)(intptr_t)fa_rscan_read_i32(p + 3);
+            static const int32_t expected_dirs[8] = {1, 0, 0, 1, -1, 0, 0, -1};
+            if (memcmp((const void *)daddr, expected_dirs, sizeof(expected_dirs)) != 0) {
+                out->fail_step = 15;
+                return 0;
+            }
+            got_dirs = 1;
+            break;
+        }
+        X86Insn ins;
+        if (!x86_decode_insn(p, rem, &ins) || ins.len == 0) {
+            out->fail_step = 16;
+            return 0;
+        }
+        pos += ins.len;
+    }
+    if (!got_shl4 || !got_cmovb || !got_dirs || !miss_exit ||
+        miss_exit <= base || miss_exit + 19U > base + len) {
+        out->fail_step = 17;
+        return 0;
+    }
+    out->missing_exit = miss_exit;
+
+    // 7. Verify missing_exit bytes:
+    //    lea miss_slot(%rbp), %rsi (48 8d 75 disp8) [4B]
+    //    mov %rdi, %rbx            (48 89 fb)       [3B]
+    //    mov chart_slot(%rbp), %rdi (48 8b bd disp32) [7B]
+    //    call req_addr             (e8 rel32)       [5B]
+    size_t miss_off = (size_t)(out->missing_exit - base);
+    const uint8_t *mp = code + miss_off;
+    if (mp[0] != 0x48 || mp[1] != 0x8d || mp[2] != 0x75 ||
+        (int32_t)fa_rscan_read_i8(mp + 3) != out->miss_slot ||
+        mp[4] != 0x48 || mp[5] != 0x89 || mp[6] != 0xfb ||
+        mp[7] != 0x48 || mp[8] != 0x8b || mp[9] != 0xbd ||
+        fa_rscan_read_i32(mp + 10) != out->chart_slot ||
+        mp[14] != 0xe8 ||
+        (out->missing_exit + 19U + (uintptr_t)(intptr_t)fa_rscan_read_i32(mp + 15)) != req_addr) {
+        out->fail_step = 18;
+        return 0;
+    }
+    out->miss_len    = 7;
+    out->miss_resume = out->missing_exit + 7U;
+    memcpy(out->miss_orig, mp, 7);
+
+    // 8. Verify selected_exit bytes:
+    //    mov sel_slot(%rbp), %r12   (4c 8b 65 disp8) [4B]
+    //    mov %r12, disp32(%rbp)     (4c 89 a5 disp32) [7B]
+    if (out->selected_exit <= base || out->selected_exit + 44U > base + len) {
+        out->fail_step = 19;
+        return 0;
+    }
+    size_t sel_off = (size_t)(out->selected_exit - base);
+    const uint8_t *sp = code + sel_off;
+    if (sp[0] != 0x4c || sp[1] != 0x8b || sp[2] != 0x65 ||
+        (int32_t)fa_rscan_read_i8(sp + 3) != out->sel_slot ||
+        sp[4] != 0x4c || sp[5] != 0x89 || sp[6] != 0xa5) {
+        out->fail_step = 20;
+        return 0;
+    }
+    int got_sel_req = 0;
+    for (size_t k = 11U; k + 12U <= 44U; k++) {
+        if (sp[k] == 0x48 && sp[k + 1] == 0x8b && sp[k + 2] == 0xbd &&
+            fa_rscan_read_i32(sp + k + 3) == out->chart_slot) {
+            // Expect call req_addr within next 16B
+            for (size_t j = k + 7U; j + 5U <= 44U; j++) {
+                if (sp[j] == 0xe8 &&
+                    (out->selected_exit + j + 5U + (uintptr_t)(intptr_t)fa_rscan_read_i32(sp + j + 1)) == req_addr) {
+                    got_sel_req = 1;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (!got_sel_req) {
+        out->fail_step = 21;
+        return 0;
+    }
+    out->sel_len    = 11;
+    out->sel_resume = out->selected_exit + 11U;
+    memcpy(out->sel_orig, sp, 11);
+
+    // 9. Verify no relative branch targets the interior of any patched site
+    pos = 0;
+    while (pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) break;
+        uintptr_t tgt = 0;
+        if (fa_rscan_branch_target(code + pos, ins.len, base + pos, &tgt)) {
+            if (fa_rscan_interior_hit(tgt, out->hook_addr, out->hook_len) ||
+                fa_rscan_interior_hit(tgt, out->missing_exit, out->miss_len) ||
+                fa_rscan_interior_hit(tgt, out->selected_exit, out->sel_len)) {
+                out->fail_step = 22;
+                return 0;
+            }
+        }
+        pos += ins.len;
+    }
+
+    out->valid = 1;
+    out->fail_step = 0;
+    return 1;
+}
+
+
+// ============================================================================
+// Startup Factorio Symbol Discovery
 // ============================================================================
 
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
+    memset(&fa_en, 0, sizeof(fa_en));
+    memset(&fa_eol, 0, sizeof(fa_eol));
+    memset(&fa_eol_syms, 0, sizeof(fa_eol_syms));
+    memset(&fa_radar, 0, sizeof(fa_radar));
+    memset(&fa_radar_scan, 0, sizeof(fa_radar_scan));
     if (!sym_table || sym_count == 0 || !sym_strtab) return;
 
     const SymEntry *s_cbm = NULL;
     const SymEntry *s_fin = NULL;
     const SymEntry *s_goocb_cmp = NULL;
     const SymEntry *s_goocb_thn = NULL;
+    const SymEntry *s_gd = NULL;
+    const SymEntry *s_ud = NULL;
+    const SymEntry *s_up = NULL;
+    const SymEntry *s_fm = NULL;
+    const SymEntry *s_enm_upd = NULL;
+    const SymEntry *s_eol = NULL;
+    const SymEntry *s_radar_bp = NULL;
+    const SymEntry *s_radar_upd = NULL;
+    const SymEntry *s_get_chart = NULL;
+    const SymEntry *s_chart_req = NULL;
+
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -992,6 +2006,41 @@ static void fa_factorio_discover(void) {
                    strstr(name, "_N23InserterControlBehavior") != NULL &&
                    strstr(name, "MultithreadingOutput") != NULL) {
             s_goocb_thn = &sym_table[i];
+        } else if (!s_gd && strcmp(name, "_ZN19ElectricSourceGroup9getDemandEv") == 0) {
+            s_gd = &sym_table[i];
+        } else if (!s_ud && strcmp(name, "_ZN19ElectricSourceGroup9useDemandEdR31ElectricNetworkStatisticsBuffer") == 0) {
+            s_ud = &sym_table[i];
+        } else if (!s_up && strcmp(name, "_ZN19ElectricSourceGroup13useProductionEdR31ElectricNetworkStatisticsBuffer") == 0) {
+            s_up = &sym_table[i];
+        } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
+            s_fm = &sym_table[i];
+        } else if (!s_enm_upd && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
+            s_enm_upd = &sym_table[i];
+        } else if (!s_eol && strcmp(name, "_ZN15EntityOrderList6updateEv") == 0) {
+            s_eol = &sym_table[i];
+        } else if (!s_radar_bp && strcmp(name, "_ZNK5Chart14beingProcessedERK13ChunkPosition") == 0) {
+            s_radar_bp = &sym_table[i];
+        } else if (!s_get_chart && strcmp(name, "_ZN9ForceData12getChartSafeE12SurfaceIndex") == 0) {
+            s_get_chart = &sym_table[i];
+        } else if (!s_chart_req && strcmp(name, "_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE") == 0) {
+            s_chart_req = &sym_table[i];
+        } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
+            fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
+            fa_eol_syms.crafting_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.lab_perf && strcmp(name, "_ZN3Lab15performResearchEv") == 0) {
+            fa_eol_syms.lab_perf = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.ent_deact && strcmp(name, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
+            fa_eol_syms.ent_deact = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.asteroid_upd && strcmp(name, "_ZN8Asteroid6updateEv") == 0) {
+            fa_eol_syms.asteroid_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.projectile_upd && strcmp(name, "_ZN10Projectile6updateEv") == 0) {
+            fa_eol_syms.projectile_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.acoll_upd && strcmp(name, "_ZN17AsteroidCollector6updateEv") == 0) {
+            fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
+            fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+            s_radar_upd = &sym_table[i];
         }
     }
 
@@ -1018,22 +2067,105 @@ static void fa_factorio_discover(void) {
         }
     }
 
+    if (s_gd && s_ud && s_fm) {
+        uintptr_t gd_addr = exe_load_bias + (uintptr_t)s_gd->start;
+        size_t    gd_len  = (size_t)(s_gd->end - s_gd->start);
+        uintptr_t ud_addr = exe_load_bias + (uintptr_t)s_ud->start;
+        size_t    ud_len  = (size_t)(s_ud->end - s_ud->start);
+        uintptr_t fm_addr = exe_load_bias + (uintptr_t)s_fm->start;
+        if (fa_decode_esg_getdemand((const uint8_t *)gd_addr, gd_len, gd_addr, &fa_en)) {
+            fa_en.gd_addr = gd_addr;
+            fa_en.gd_len  = gd_len;
+            if (fa_decode_esg_usedemand((const uint8_t *)ud_addr, ud_len, ud_addr, fm_addr, &fa_en)) {
+                fa_en.ud_addr = ud_addr;
+                fa_en.ud_len  = ud_len;
+            }
+        }
+        if (s_enm_upd && fa_en.gd_valid) {
+            uintptr_t eaddr = exe_load_bias + (uintptr_t)s_enm_upd->start;
+            size_t    elen  = (size_t)(s_enm_upd->end - s_enm_upd->start);
+            if (elen >= 64U) {
+                fa_en.enm_upd_addr  = eaddr;
+                fa_en.enm_upd_len   = elen;
+                fa_en.enm_upd_valid = 1;
+                (void)fa_decode_enm_window((const uint8_t *)eaddr, elen, eaddr, fa_en.gd_addr, &fa_en);
+            }
+        }
+    }
+
+    if (s_eol) {
+        uintptr_t eaddr = exe_load_bias + (uintptr_t)s_eol->start;
+        size_t    elen  = (size_t)(s_eol->end - s_eol->start);
+        if (elen >= 64U) {
+            fa_eol.addr     = eaddr;
+            fa_eol.func_len = elen;
+            fa_eol.valid    = 1;
+        }
+    }
+
+    if (s_radar_bp) {
+        uintptr_t raddr = exe_load_bias + (uintptr_t)s_radar_bp->start;
+        size_t    rlen  = (size_t)(s_radar_bp->end - s_radar_bp->start);
+        (void)fa_decode_chart_being_processed((const uint8_t *)raddr, rlen, raddr, &fa_radar);
+    }
+
+    if (cfg_radar_scan > 0 && s_radar_upd && s_get_chart && s_radar_bp && s_chart_req) {
+        uintptr_t uaddr  = exe_load_bias + (uintptr_t)s_radar_upd->start;
+        size_t    ulen   = (size_t)(s_radar_upd->end - s_radar_upd->start);
+        uintptr_t gaddr  = exe_load_bias + (uintptr_t)s_get_chart->start;
+        uintptr_t bpaddr = exe_load_bias + (uintptr_t)s_radar_bp->start;
+        uintptr_t rqaddr = exe_load_bias + (uintptr_t)s_chart_req->start;
+        (void)fa_decode_radar_scan((const uint8_t *)uaddr, ulen, uaddr,
+                                   gaddr, bpaddr, rqaddr, &fa_radar_scan);
+    }
 }
 
 static void fa_discover_format_stats(char *buf, size_t cap) {
     if (cap == 0) return;
-    if (!cfg_target_proc || cfg_cb_opt == 0) {
+    if (!cfg_target_proc || (cfg_cb_opt == 0 && cfg_en_opt == 0 && cfg_en_sparse == 0 &&
+                             cfg_en_window == 0 && cfg_eol_opt == 0 &&
+                             cfg_radar_opt == 0 && cfg_radar_scan == 0)) {
         buf[0] = '\0';
         return;
     }
-    if (!fa_cbm.valid) {
-        snprintf(buf, cap, "[FA DISCOVER] cbm:off\n");
-        return;
+    int n = 0;
+    if (cfg_cb_opt > 0) {
+        if (!fa_cbm.valid) {
+            n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] cbm:off\n");
+        } else {
+            n += snprintf(buf + n, cap - (size_t)n,
+                          "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
+                          fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
+                          fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
+                          fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
+                          fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+        }
     }
-    snprintf(buf, cap,
-             "[FA DISCOVER] cbm:beg=0x%x,end=0x%x,tk=0x%x,mt=0x%x/0x%x,atm=0x%x,vt=%u,goocb=%d(0x%x/0x%x)\n",
-             fa_cbm.begin_off, fa_cbm.end_off, fa_cbm.tick_off,
-             fa_cbm.mt_out_off, fa_cbm.mt_stride, fa_cbm.atomic_off,
-             fa_cbm.vt_idx, fa_cbm.goocb_valid ? fa_cbm.goocb_delta : 0,
-             fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
+    if ((cfg_en_opt > 0 || cfg_en_sparse > 0) && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] en:gd=%d,ud=%d,enm=%d\n",
+                      fa_en.gd_valid, fa_en.ud_valid, fa_en.enm_upd_valid);
+    }
+    if (cfg_en_window > 0 && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] enw:win=%d,up=%d,gd_m=0x%x,nc_m=0x%x\n",
+                      fa_en.win_valid, fa_en.up_valid,
+                      fa_en.prio_gd_mask, fa_en.prio_nocall_mask);
+    }
+    if (cfg_eol_opt > 0 && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] eol:valid=%d,len=%zu,bridges=%d\n",
+                      fa_eol.valid, fa_eol.func_len, eol_opt_count);
+    }
+    if (cfg_radar_opt > 0 && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] radar:valid=%d,len=%zu,tbl=0x%lx\n",
+                      fa_radar.valid, fa_radar.func_len, (unsigned long)fa_radar.table_addr);
+    }
+    if (cfg_radar_scan > 0 && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "[FA DISCOVER] rscan:valid=%d,fail=%u,len=%zu\n",
+                      fa_radar_scan.valid, (unsigned)fa_radar_scan.fail_step, fa_radar_scan.upd_len);
+    }
+    if ((size_t)n >= cap) buf[cap - 1U] = '\0';
 }

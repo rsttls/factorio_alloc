@@ -43,6 +43,7 @@
 
 | Variable | Default | Description |
 | :--- | :---: | :--- |
+| `FA_ALL_OPT` | `0` | Meta-flag enabling the recommended optimization stack (`FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1`, `FA_RADAR_SCAN=4`). Any explicit individual variable overrides its default. |
 | `FA_HUGE_TEXT` | `0` | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -50,6 +51,15 @@
 | `FA_CB_D1` | `16` | Stage 0 lookahead distance in behaviors. |
 | `FA_CB_D2` | `10` | Stage 1 lookahead distance in behaviors. |
 | `FA_CB_D3` | `4` | Stage 2 lookahead distance in behaviors. |
+| `FA_EN_OPT` | `0` | Bit-identical AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore). |
+| `FA_EN_SPARSE` | `0` | Sparse full-power energy replay scoped to `ElectricNetworkManager::update` (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
+| `FA_EN_SPARSE_THRESH` | `25` | Max percentage of changed 4-wide blocks for sparse replay (clamped to `1`–`100`). |
+| `FA_EN_WINDOW` | `0` | Parallel LPT `getDemand` window (`0` off, `1` 2-way LPT, `2` diag, `3` 2-way + verify, `4` 3-way, `5` 4-way). |
+| `FA_EN_WINDOW_MIN` | `4096` | Minimum source count to dispatch a network to the parallel window (clamped to `256`–`65536`). |
+| `FA_EOL_OPT` | `0` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep). |
+| `FA_EOL_MASK` | `0` | Optional bitmask override (bits `0`–`7`) selecting which `FA_EOL_OPT` entity lists are active. |
+| `FA_RADAR_OPT` | `0` | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
+| `FA_RADAR_SCAN` | `0` | `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 
 The lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 

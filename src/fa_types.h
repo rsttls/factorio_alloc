@@ -220,6 +220,25 @@ static int            cfg_cb_d1        = 16;
 static int            cfg_cb_d2        = 10;
 static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
+static int            cfg_all_opt          = 0;  // 0=off, 1=enable recommended opt stack
+static int            cfg_en_opt           = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
+static int            en_detour_active     = 0;
+static int            cfg_en_sparse        = 0;  // 0=off, 1=sparse replay+pf, 2=diag verify (dense), 3=sparse replay no-pf
+static int            cfg_en_sparse_thresh = 25; // max % changed 4-wide blocks for sparse replay (1..100)
+static int            en_sparse_active     = 0;
+static int            cfg_en_window         = 0; // 0=off, 1=2-way LPT, 2=diag, 3=2-way+verify, 4=3-way, 5=4-way
+static int            cfg_en_window_min     = 4096;
+static int            en_window_active      = 0;
+static int            en_window_diag_active = 0;
+static int            en_window_par_active  = 0;
+static int            en_prod_active        = 0;
+static int            cfg_eol_opt      = 0;  // 0=off, 1=6-list AMAC, 2=8-list AMAC, 3=8-list deep AMAC
+static int            cfg_eol_mask     = 0;  // optional bitmask override (bits 0..7)
+static int            eol_opt_count    = 0;
+static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag verify, 3=detour C BMI2
+static int            radar_opt_active = 0;
+static int            cfg_radar_scan   = 0;  // 0=off, 1=ordered axes, 2=shadow diag, 3=ordered+pf, 4=columns, 5=columns+pf
+static int            radar_scan_active = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;
 static int            init_state       = 0;
@@ -366,6 +385,121 @@ typedef struct {
 
 static FaCbmInfo fa_cbm;
 
+// ElectricSourceGroup discovery metadata (used only when FA_EN_OPT/SPARSE/WINDOW > 0).
+typedef struct {
+    uintptr_t gd_addr;
+    size_t    gd_len;
+    uintptr_t ud_addr;
+    size_t    ud_len;
+    uintptr_t flatmap_sub_fn;
+    uint32_t  entity_id_off;
+    uint32_t  sources_beg_off;
+    uint32_t  sources_end_off;
+    uint32_t  limit_off;
+    uint32_t  drain_off;
+    uint32_t  var_buf_off;
+    uint32_t  demand_total_off;
+    uint32_t  drain_applied_off;
+    uint32_t  src_stride;
+    uint32_t  src_buf_off;
+    uint32_t  src_bsz_off;
+    int       gd_valid;
+    int       ud_valid;
+    uintptr_t up_addr;
+    size_t    up_len;
+    uint32_t  out_limit_off;
+    uint32_t  prod_total_off;
+    uint32_t  stats_prod_off;
+    int       up_valid;
+    uintptr_t enm_upd_addr;
+    size_t    enm_upd_len;
+    int       enm_upd_valid;
+    uint32_t  mgr_busy_off;
+    uint32_t  mgr_nets_off;
+    uint32_t  net_subs_off;
+    int32_t   sub_node_delta;
+    uint32_t  sub_grps_beg_off;
+    uint32_t  sub_grps_end_off;
+    uint32_t  sub_parent_off;
+    uint32_t  node_parent_off;
+    uint32_t  grp_subs_beg_off;
+    uint32_t  grp_subs_end_off;
+    uint32_t  grp_prio_off;
+    uint32_t  prio_max;
+    uint32_t  prio_gd_mask;
+    uint32_t  prio_nocall_mask;
+    int       win_valid;
+} FaEnInfo;
+
+static FaEnInfo fa_en;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    int       valid;
+} FaEolInfo;
+
+static FaEolInfo fa_eol;
+
+typedef struct {
+    uintptr_t inserter_upd;
+    uintptr_t crafting_upd;
+    uintptr_t lab_perf;
+    uintptr_t ent_deact;
+    uintptr_t asteroid_upd;
+    uintptr_t projectile_upd;
+    uintptr_t acoll_upd;
+    uintptr_t radar_upd;
+} FaEolSyms;
+
+static FaEolSyms fa_eol_syms;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    func_len;
+    uintptr_t table_addr;
+    int       valid;
+} FaRadarInfo;
+
+static FaRadarInfo fa_radar;
+
+typedef struct {
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uintptr_t hook_addr;
+    uintptr_t resume_addr;
+    uint8_t   hook_orig[16];
+    uint8_t   hook_len;
+    uintptr_t missing_exit;
+    uintptr_t miss_resume;
+    uint8_t   miss_orig[16];
+    uint8_t   miss_len;
+    uintptr_t selected_exit;
+    uintptr_t sel_resume;
+    uint8_t   sel_orig[16];
+    uint8_t   sel_len;
+    int32_t   chart_slot;
+    int32_t   sel_slot;
+    int32_t   miss_slot;
+    int32_t   radar_slot;
+    int32_t   radius_slot;
+    uint32_t  ent_pos_off;
+    uint32_t  ent_surf_off;
+    uint32_t  surf_idx_off;
+    uint32_t  surf_mgs_off;
+    uint32_t  mgs_w_off;
+    uint32_t  mgs_h_off;
+    uint32_t  chart_cols_off;
+    uint32_t  chart_xlo_off;
+    uint32_t  chart_xhi_off;
+    uint32_t  chart_req_beg_off;
+    uint32_t  chart_req_end_off;
+    uint8_t   valid;
+    uint8_t   fail_step;
+} FaRadarScanInfo;
+
+static FaRadarScanInfo fa_radar_scan;
+
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -403,6 +537,27 @@ static int fa_has_prefetchw(void) {
     return __get_cpuid(0x80000001U, &a, &b, &c, &d) && (c & bit_PRFCHW);
 }
 
+static int fa_has_avx2(void) {
+    unsigned a, b, c, d;
+    if (__get_cpuid_max(0, NULL) < 7U) return 0;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & bit_AVX2) != 0;
+}
+
+static int fa_has_bmi2(void) {
+    unsigned a, b, c, d;
+    if (__get_cpuid_max(0, NULL) < 7U) return 0;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & bit_BMI2) != 0;
+}
+
+static int fa_is_amd_cpu(void) {
+    unsigned a, b, c, d;
+    if (!__get_cpuid(0, &a, &b, &c, &d)) return 0;
+    // "AuthenticAMD": ebx="Auth" (0x68747541), edx="enti" (0x69746e65), ecx="cAMD" (0x444d4163)
+    return b == 0x68747541U && d == 0x69746e65U && c == 0x444d4163U;
+}
+
 static inline void fa_prefetch_write(const void *p) {
     // The portable build can lower __builtin_prefetch(p, 1, 3) to a read.
     // Only the CPUID-gated paths may issue this instruction.
@@ -429,5 +584,10 @@ static void *mmap_2m_aligned(size_t size, int use_thp) {
 }
 
 static void arena_free_direct(uintptr_t off, uint32_t pidx, uint32_t head, PageMeta *pm);
+static void fa_en_window_format_stats(char *buf, size_t cap);
+static void fa_en_window_shutdown(void);
+static void fa_en_window_atfork_child(void);
+static void install_radar_scan_detour(void);
+static void fa_radar_scan_format_stats(char *buf, size_t cap);
 
 #endif
