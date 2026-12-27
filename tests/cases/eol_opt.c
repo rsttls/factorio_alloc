@@ -72,7 +72,9 @@ static void test_real_loops(void) {
     int (*find)(const uint8_t *,size_t,const uintptr_t *,uintptr_t *) =
         dlsym(RTLD_DEFAULT,"fa_test_find_eol_hints");
     REQUIRE(code && find, "missing entity list or decoder");
-    if (len < 4096 || fa_test_find_eol_bridges(code,len,(uintptr_t)code,syms,ent,ext) < 2) {
+    int bridges = fa_test_find_eol_bridges(code,len,(uintptr_t)code,syms,ent,ext);
+    // Projectile alone (mask bit 5) also matches on the earlier inlined layout.
+    if (!bridges || (bridges == 1 && ent[5])) {
         int total = 0;
         for (size_t j = 0; j < im.count; ++j) {
             const Elf64_Sym *s = im.symbols + j;

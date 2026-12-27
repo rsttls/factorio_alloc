@@ -959,16 +959,23 @@ static int eol_register_lists(FaLoopText t, int mask, FaCodePatch *patches) {
     if (!seen && t.len < 4096) {
         FaImage image = fa_main_image();
         for (uint32_t i = 0; i < sym_count; ++i) {
-            const SymEntry *sym = sym_table+i;
+            const SymEntry *sym = sym_table + i;
             const char *name = sym_name_at(sym->name_off);
-            if (!name || strncmp(name,"_ZN18EntityOrderHelpers15EntityOrderListIJ",42) ||
-                !strstr(name,"EE6updateIS") || sym->end <= sym->start || sym->end-sym->start > 4096) continue;
+            if (!name || strncmp(name, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) ||
+                !strstr(name, "EE6updateIS") || sym->end <= sym->start || sym->end - sym->start > 4096)
+                continue;
             uintptr_t pc = exe_load_bias + sym->start;
             size_t len = sym->end - sym->start;
-            if (!fa_image_contains(image,pc,len,PF_R|PF_X)) continue;
-            for (size_t j = 0; j+5 <= t.len; ++j) {
-                if (t.code[j] != 0xe8 || !eol_rel32_to(t.code+j+1,(uintptr_t)t.code+j+5,pc)) continue;
-                int bits = eol_collect_hints((FaLoopText){(const uint8_t *)pc,len}, &fa_eol_syms,mask,patches);
+            if (!fa_image_contains(image, pc, len, PF_R | PF_X)) continue;
+            for (size_t j = 0; j + 5 <= t.len;) {
+                X86Insn ins;
+                if (!x86_decode_insn(t.code + j, t.len - j, &ins)) return 0;
+                j += ins.len;
+                if (ins.len != 5 || t.code[j - 5] != 0xe8 ||
+                    !eol_rel32_to(t.code + j - 4, (uintptr_t)t.code + j, pc))
+                    continue;
+                int bits =
+                    eol_collect_hints((FaLoopText){(const uint8_t *)pc, len}, &fa_eol_syms, mask, patches);
                 if (bits < 0 || (seen & bits)) return 0;
                 seen |= bits;
                 break;
@@ -988,9 +995,9 @@ static void install_eol_opt_detours(void) {
     int mask = (cfg_eol_mask > 0) ? cfg_eol_mask : ((cfg_eol_opt == 1) ? 0x3f : 0xff);
     int bridges = fa_eol_find_bridges((const uint8_t *)fa_eol.addr, fa_eol.func_len,
                                       fa_eol.addr, &fa_eol_syms, br);
-    // An inlined Lab can match both layouts. Prefer the normal bridge family
-    // when it also recognizes other entity updates.
-    if (bridges < 2) {
+    // Projectile uses the same node offset and nine hints on both layouts.
+    // Its match alone cannot identify the full bridge family.
+    if (bridges == br[EOL_IDX_PROJECTILE].valid) {
         FaCodePatch patches[EOL_NUM_BRIDGES];
         int n =
             eol_register_lists((FaLoopText){(const uint8_t *)fa_eol.addr, fa_eol.func_len}, mask, patches);
