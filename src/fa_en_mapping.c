@@ -9,6 +9,8 @@ typedef struct {
 } __attribute__((may_alias)) EnMappingSource;
 _Static_assert(sizeof(EnMappingSource) == 64, "mapping source stride");
 
+enum { MAP_DEMAND, MAP_DISTRIBUTE, MAP_FILL };
+
 typedef struct {
     EnMappingSource *p;
     size_t count;
@@ -31,6 +33,12 @@ static EnMappingResult en_mapping_one(const EnMapping *m, const EnMappingSource 
         if (m->limited && !(d < m->limit)) d = m->limit;
         return (EnMappingResult){v, d};
     }
+    // At full power newer mappings copy capacity, or add the limit directly.
+    // Reconstructing capacity by subtracting and adding loses low bits.
+    if (m->use == MAP_FILL) {
+        double v = m->limited ? b + m->limit : cap;
+        return (EnMappingResult){cap < v ? cap : v, 0};
+    }
     double d = cap - b;
     if (m->limited && m->limit < d) d = m->limit;
     double v = d * m->param + b;
@@ -50,7 +58,10 @@ __attribute__((target("avx2"))) static double en_mapping_run(const EnMapping *m,
         __m256d b = _mm256_unpacklo_pd(even, odd);
         __m256d cap = _mm256_unpackhi_pd(even, odd);
         __m256d v, d;
-        if (m->use) {
+        if (m->use == MAP_FILL) {
+            v = m->limited ? _mm256_min_pd(cap, _mm256_add_pd(b, lim)) : cap;
+            d = _mm256_setzero_pd();
+        } else if (m->use) {
             d = _mm256_sub_pd(cap, b);
             if (m->limited) d = _mm256_min_pd(lim, d);
             v = _mm256_min_pd(cap, _mm256_add_pd(_mm256_mul_pd(d, param), b));
@@ -226,14 +237,20 @@ static double en_mapping_demand(const EnMapping *m, double sum) {
     return sum;
 }
 
-enum { MAP_CLANG, MAP_GCC, MAP_QUALITY, MAP_COUNT };
+enum { MAP_CLANG, MAP_GCC, MAP_QUALITY, MAP_SPAN, MAP_PAIR, MAP_COUNT };
 
 static void en_mapping_call(FaLoopFrame *f, int layout, int use, int limited) {
     // At the loop head the game has already checked for empty ranges, zero
     // limits and the unlimited sentinel. All four exits reload the shared list.
     uintptr_t begin, end;
     int acc, limit, param;
-    if (layout == MAP_QUALITY) {
+    if (layout >= MAP_SPAN) {
+        begin = f->r8;
+        end = f->r9;
+        acc = 3;
+        param = 4;
+        limit = 5;
+    } else if (layout == MAP_QUALITY) {
         begin = use && limited ? f->rcx : f->rax;
         end = use && limited ? f->rsi : f->rdx;
         acc = 1;
@@ -262,9 +279,7 @@ static void en_mapping_call(FaLoopFrame *f, int layout, int use, int limited) {
 }
 
 #define EN_MAPPING_CALL(name, old, use, limited)                                                             \
-    static void name(FaLoopFrame *f) {                                                                       \
-        en_mapping_call(f, old, use, limited);                                                               \
-    }
+    static void name(FaLoopFrame *f) { en_mapping_call(f, old, use, limited); }
 EN_MAPPING_CALL(en_gd_gcc, 1, 0, 0)
 EN_MAPPING_CALL(en_gdl_gcc, 1, 0, 1)
 EN_MAPPING_CALL(en_ud_gcc, 1, 1, 0)
@@ -277,10 +292,43 @@ EN_MAPPING_CALL(en_gd_quality, MAP_QUALITY, 0, 0)
 EN_MAPPING_CALL(en_gdl_quality, MAP_QUALITY, 0, 1)
 EN_MAPPING_CALL(en_ud_quality, MAP_QUALITY, 1, 0)
 EN_MAPPING_CALL(en_udl_quality, MAP_QUALITY, 1, 1)
+EN_MAPPING_CALL(en_gd_span, MAP_SPAN, 0, 0)
+EN_MAPPING_CALL(en_gdl_span, MAP_SPAN, 0, 1)
 #undef EN_MAPPING_CALL
 
+// The 88-byte mappings record total demand before distribution. The game
+// handles statistics and sources with individual quality in other blocks.
+// Unlimited distribution has separate shared-list exits for the two power
+// cases. Return to the copy exit only when the original UCOMISD was equal.
+static void en_span_use(FaLoopFrame *f, int layout, int limited, int fill) {
+    uintptr_t begin, end;
+    if (!limited) {
+        memcpy(&begin, (void *)(f->r15 + 0x28), 8);
+        memcpy(&end, (void *)(f->r15 + 0x30), 8);
+        fill = f->xmm[0][0] == f->xmm[9][0];
+        if (fill) f->pc += (layout == MAP_SPAN ? 0x103 : 0x113) - 6;
+    } else {
+        begin = layout == MAP_SPAN ? f->rcx : f->rax;
+        end = layout == MAP_SPAN ? f->rax : f->rcx;
+    }
+    EnMapping m = {(EnMappingSource *)begin,
+                   (end - begin) / sizeof(EnMappingSource),
+                   f->xmm[0][0],
+                   f->xmm[6][0],
+                   fill ? MAP_FILL : MAP_DISTRIBUTE,
+                   limited};
+    (void)en_mapping_sparse(&m);
+}
+
+static void en_ud_span(FaLoopFrame *f) { en_span_use(f, MAP_SPAN, 0, 0); }
+static void en_udl_span(FaLoopFrame *f) { en_span_use(f, MAP_SPAN, 1, 0); }
+static void en_fill_span(FaLoopFrame *f) { en_span_use(f, MAP_SPAN, 1, 1); }
+static void en_ud_pair(FaLoopFrame *f) { en_span_use(f, MAP_PAIR, 0, 0); }
+static void en_udl_pair(FaLoopFrame *f) { en_span_use(f, MAP_PAIR, 1, 0); }
+static void en_fill_pair(FaLoopFrame *f) { en_span_use(f, MAP_PAIR, 1, 1); }
+
 // Match a complete arithmetic loop, including stride, operand order, branch
-// targets and register allocation. The four loops must agree on one ABI.
+// targets and register allocation. All loops must agree on one ABI.
 // The next two loads must be the shared-list bounds, never another operation.
 typedef struct {
     uint32_t first;
@@ -288,7 +336,7 @@ typedef struct {
     uint64_t signature;
     FaLoopFn handler;
 } EnMappingLoop;
-static const EnMappingLoop en_mapping_loops[][4] = {
+static const EnMappingLoop en_mapping_loops[][5] = {
     {
         {0x100f41f2, 47, 0x6b0e14adafd25df4ULL, en_gd_clang},
         {0x100f41f2, 51, 0x05b0bccae41689bfULL, en_gdl_clang},
@@ -307,6 +355,20 @@ static const EnMappingLoop en_mapping_loops[][4] = {
         {0x70100ff2, 65, 0xba9cbfce0d534484ULL, en_ud_quality},
         {0xc0568d48, 436, 0x9de41cd0619e5fd8ULL, en_udl_quality},
     },
+    {
+        {0x100f41f2, 47, 0xce062b28f6cd3c66ULL, en_gd_span},
+        {0x100f41f2, 54, 0x9ab4e88f23b7c264ULL, en_gdl_span},
+        {0x2e0f4166, 204, 0x2daef2e9dd07cbe7ULL, en_ud_span},
+        {0x48c28948, 219, 0xf41422ed83286d08ULL, en_udl_span},
+        {0x49100ff2, 32, 0x7d0cb69ed03a2abaULL, en_fill_span},
+    },
+    {
+        {0x100f41f2, 47, 0xce062b28f6cd3c66ULL, en_gd_span},
+        {0x100f41f2, 54, 0x9ab4e88f23b7c264ULL, en_gdl_span},
+        {0x2e0f4166, 220, 0x433a00fd94b27ddeULL, en_ud_pair},
+        {0x48ca8948, 203, 0x217b4b521a4632c5ULL, en_udl_pair},
+        {0x48100ff2, 32, 0x19a8102f006beddfULL, en_fill_pair},
+    },
 };
 
 static int en_mapping_find(FaLoopText t, int layout, int k, FaCodePatch *patch) {
@@ -314,7 +376,10 @@ static int en_mapping_find(FaLoopText t, int layout, int k, FaCodePatch *patch) 
         {"\x4c\x8b\x46\x30\x4c\x8b\x4e\x38", "\x49\x8b\x47\x30\x49\x8b\x4f\x38"},
         {"\x4d\x8b\x50\x28\x49\x8b\x58\x30", "\x4d\x8b\x60\x28\x4d\x8b\x70\x30"},
         {"\x4c\x8b\x5f\x30\x4c\x8b\x67\x38", "\x49\x8b\x7d\x30\x4d\x8b\x4d\x38"},
+        {"\x4c\x8b\x40\x40\x4c\x8b\x48\x48", "\x49\x8b\x47\x40\x49\x8b\x4f\x48"},
+        {"\x4c\x8b\x46\x40\x4c\x8b\x4e\x48", "\x49\x8b\x47\x40\x49\x8b\x4f\x48"},
     };
+    if ((unsigned)layout >= MAP_COUNT || (unsigned)k >= (layout >= MAP_SPAN ? 5U : 4U)) return 0;
     const EnMappingLoop *loop = &en_mapping_loops[layout][k];
     const char *exit = exits[layout][k >= 2];
     int found = 0;
@@ -325,14 +390,25 @@ static int en_mapping_find(FaLoopText t, int layout, int k, FaCodePatch *patch) 
             continue;
         if (found || !fa_loop_boundaries(t, i, i + loop->len, 29)) return 0;
         // GCC outlines the saturated store and the short scalar tail.
-        if (layout == MAP_GCC && k == 2 && (t.len - i < 281 || fa_loop_signature(p + 256, 25) != 0xa1302654fa2acbaaULL))
+        if (layout == MAP_GCC && k == 2 &&
+            (t.len - i < 281 || fa_loop_signature(p + 256, 25) != 0xa1302654fa2acbaaULL))
             return 0;
-        if (layout == MAP_GCC && k == 3 && (t.len - i < 667 || fa_loop_signature(p + 657, 10) != 0xdca6faa2d755a8beULL))
+        if (layout == MAP_GCC && k == 3 &&
+            (t.len - i < 667 || fa_loop_signature(p + 657, 10) != 0xdca6faa2d755a8beULL))
             return 0;
         if (layout == MAP_QUALITY && k == 2 &&
-            (t.len - i < 308 || fa_loop_signature(p + 280, 28) != 0x45d40393670812adULL)) return 0;
+            (t.len - i < 308 || fa_loop_signature(p + 280, 28) != 0x45d40393670812adULL))
+            return 0;
         if (layout == MAP_QUALITY && k == 3 &&
-            (t.len - i < 726 || fa_loop_signature(p + 716, 10) != 0xa9b6fd9e98df7aa2ULL)) return 0;
+            (t.len - i < 726 || fa_loop_signature(p + 716, 10) != 0xa9b6fd9e98df7aa2ULL))
+            return 0;
+        if (layout >= MAP_SPAN && k == 2) {
+            size_t resume = loop->len + 55;
+            uint64_t sig = layout == MAP_SPAN ? 0xb930062a1bb4a61aULL : 0x5334dc009a4db5a4ULL;
+            if (t.len - i < resume + 8 || memcmp(p + resume, exit, 8) ||
+                fa_loop_signature(p + resume - 19, 19) != sig || !fa_loop_boundaries(t, i, i + resume, 29))
+                return 0;
+        }
         *patch = fa_loop_call(p, loop->handler, p + loop->len);
         found = 1;
     }
@@ -343,16 +419,20 @@ static void en_mapping_install(void) {
     if ((!cfg_en_opt && !cfg_en_sparse && !cfg_en_window) || !sym_table || !sym_strtab) return;
     FaLoopText gd = fa_loop_symbol("_ZN18ElectricSubNetwork9getDemandERNS_19EnergySourceMappingE");
     if (!gd.code) return;
-    FaCodePatch patches[4];
+    FaCodePatch patches[5];
     for (int layout = 0; layout < MAP_COUNT; ++layout) {
-        if (!en_mapping_find(gd, layout, 0, patches) || !en_mapping_find(gd, layout, 1, patches + 1)) continue;
+        if (!en_mapping_find(gd, layout, 0, patches) || !en_mapping_find(gd, layout, 1, patches + 1))
+            continue;
         FaLoopText ud = fa_loop_symbol(
-            layout == MAP_GCC ? "_ZN15ElectricNetwork9useDemandEdM18ElectricSubNetworkNS0_"
+            layout == MAP_GCC
+                ? "_ZN15ElectricNetwork9useDemandEdM18ElectricSubNetworkNS0_"
                   "19EnergySourceMappingERSt6vectorIfSaIfEE.part.0"
                 : "_ZN18ElectricSubNetwork9useDemandEdRNS_"
                   "19EnergySourceMappingER7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE");
-        if (!en_mapping_find(ud, layout, 2, patches + 2) || !en_mapping_find(ud, layout, 3, patches + 3)) continue;
-        if (fa_apply_patches(patches, 4)) {
+        if (!en_mapping_find(ud, layout, 2, patches + 2) || !en_mapping_find(ud, layout, 3, patches + 3))
+            continue;
+        if (layout >= MAP_SPAN && !en_mapping_find(ud, layout, 4, patches + 4)) continue;
+        if (fa_apply_patches(patches, layout >= MAP_SPAN ? 5 : 4)) {
             en_detour_active = 1;
             en_sparse_active = cfg_en_sparse != 0;
             en_window_active = cfg_en_window != 0;

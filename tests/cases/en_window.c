@@ -69,7 +69,9 @@ static void test_mapping_elf(TestImage *im, uint8_t *gd, size_t gd_len) {
         break;
     }
     if (!ud) die("missing distribution loop");
-    for (int k = 0; k < 4; ++k) {
+    size_t fill_off;
+    int loops = find(ud, ud_len, old, 4, &fill_off) ? 5 : 4;
+    for (int k = 0; k < loops; ++k) {
         uint8_t *p = k < 2 ? gd : ud;
         size_t len = k < 2 ? gd_len : ud_len;
         size_t off, ignored;

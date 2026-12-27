@@ -20,10 +20,10 @@ int main(int argc, char **argv) {
         dlsym(RTLD_DEFAULT, "fa_test_mapping");
     if (!run) return 2;
     Source a[1024] = {0}, b[1024];
-    for (int pass = 0; pass < 4096; ++pass) {
+    for (int pass = 0; pass < 6144; ++pass) {
         size_t n = pass < 64 ? (size_t)pass : (size_t)(sample() * 1024);
-        int use = (pass >> 1) & 1, limited = pass & 1;
-        double param = pass & 4 ? sample() : 1, limit = sample() * 256;
+        int use = pass >= 4096 ? 2 : (pass >> 1) & 1, limited = pass & 1;
+        double param = use != 2 && (pass & 4) ? sample() : 1, limit = sample() * 256;
         double sum = use ? 0 : sample() * 1e10;
         double expected = sum;
         for (size_t i = 0; i < n; ++i) {
@@ -35,7 +35,10 @@ int main(int argc, char **argv) {
         memcpy(b, a, sizeof(a));
         for (size_t i = 0; i < n; ++i) {
             double old = b[i].energy, cap = b[i].cap;
-            if (use) {
+            if (use == 2) {
+                double v = limited ? old + limit : cap;
+                b[i].energy = cap < v ? cap : v;
+            } else if (use) {
                 double d = cap - old;
                 if (limited && limit < d) d = limit;
                 volatile double product = d * param;
@@ -55,6 +58,6 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    puts("PASS mapping demand and distribution, 4096 randomized arrays");
+    puts("PASS mapping demand and distribution, 6144 randomized arrays");
     return 0;
 }
