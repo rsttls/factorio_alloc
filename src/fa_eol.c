@@ -718,13 +718,13 @@ static void build_eol_bridge(uint8_t *br, const FaEolBridge *b, void *c_loop_fn)
 // Only replace an uninterrupted run of next-entity prefetch hints. The caller
 // has loaded next into RAX and tested it against the list sentinel.
 static int eol_hint_patch(FaCodePatch *p, const uint8_t *hints, size_t avail,
-                          int sentinel, int deep) {
+                          int sentinel, int reg, int deep) {
     size_t n = 0;
     while (n < 16 && n < avail) {
         X86Insn ins;
-        if (!x86_decode_insn(hints + n, avail - n, &ins) ||
-            ins.op_class != 2 || ins.op != 0x18 || ins.reg != 1 ||
-            ins.mem_base != 0 || ins.has_sib) return 0;
+        if (!x86_decode_insn(hints + n, avail - n, &ins) || ins.op_class != 2 || ins.op != 0x18 ||
+            ins.reg != 1 || ins.mem_base != reg || ins.has_sib)
+            return 0;
         n += ins.len;
     }
     if (n < 16) return 0;
@@ -732,28 +732,163 @@ static int eol_hint_patch(FaCodePatch *p, const uint8_t *hints, size_t avail,
     *p = (FaCodePatch){(uintptr_t)hints, n, {0}};
     memset(p->bytes, 0x90, n);
     if (deep) {
-        memcpy(p->bytes, "\x50\x48\x8b\x00\x49\x39\xc5\x74\x06"
-                         "\x48\x8b\x00\x0f\x18\x08\x58", 16);
-        p->bytes[6] = 0xc0 + sentinel - 8;
+        memcpy(p->bytes,
+               "\x50\x48\x8b\x00\x49\x39\xc5\x74\x06"
+               "\x48\x8b\x00\x0f\x18\x08\x58",
+               16);
+        p->bytes[3] += reg;
+        if (sentinel < 8) p->bytes[4] = 0x48;
+        p->bytes[6] = 0xc0 + (sentinel & 7);
     } else {
         // Hint the next node, then the node two links ahead and its body.
-        memcpy(p->bytes, "\x50\x0f\x18\x08\x48\x8b\x00\x0f\x18\x08"
-                         "\x0f\x18\x48\xc0\x58", 15);
+        memcpy(p->bytes,
+               "\x50\x0f\x18\x08\x48\x8b\x00\x0f\x18\x08"
+               "\x0f\x18\x48\xc0\x58",
+               15);
+        p->bytes[3] += reg;
+        p->bytes[6] += reg;
     }
     return 1;
 }
 
+// Some builds use a register iterator but a different entity layout. Keep
+// their update calls (including Lab deactivation) entirely native. Identify
+// each list by its node adjustment, dispatch and sentinel-guarded hint run.
+static int eol_register_hint(FaLoopText t, size_t pf, const FaEolSyms *s, FaCodePatch *patch) {
+    if (pf < 26 || t.len - pf < 20) return -1;
+    const uint8_t *p = t.code + pf;
+    int sentinel = 15, reg = 0, node = 0xb8, lab = 0;
+    int early = !memcmp(p - 16, "\x48\x8b\x07\x41\x83\xc5\x01\x49\x89\x04\x24\x4c\x39\xf8\x74", 15);
+    int virt = !memcmp(p - 16, "\x48\x8b\x02\x41\x83\xc5\x01\x49\x89\x04\x24\x4c\x39\xf8\x74", 15);
+    int via_rdx = !memcmp(p - 15, "\x48\x8b\x02\x41\x83\xc5\x01\x48\x89\x03\x4c\x39\xf8\x74", 14);
+    if (!memcmp(p - 15, "\x48\x8b\x10\x41\x83\xc5\x01\x48\x89\x13\x4c\x39\xfa\x74", 14)) reg = 2;
+    int forward = early || virt || via_rdx || reg;
+    if (!forward) {
+        if (!memcmp(p - 26,
+                    "\x4d\x8b\x3e\x41\xff\xc5\x49\x39\xdf\x0f\x84\x95\0\0\0\x49\x8b\x07\x49\x89\x06\x48\x39"
+                    "\xd8\x74\x3a",
+                    26)) {
+            sentinel = 3;
+            lab = 1;
+        } else if (!memcmp(p - 26,
+                           "\x4c\x8b\x33\x41\xff\xc4\x4d\x39\xfe\x0f\x84\x95\0\0\0\x49\x8b\x06\x48\x89\x03"
+                           "\x4c\x39\xf8\x74\x3a",
+                           26)) {
+            lab = 1;
+        } else {
+            if (pf < 42) return -1;
+            if (!memcmp(p - 22, "\x49\x8b\x3e\x41\xff\xc4\x48\x39\xdf\x74", 10) &&
+                !memcmp(p - 11, "\x48\x8b\x07\x49\x89\x06\x48\x39\xd8\x74", 10))
+                sentinel = 3;
+            else if (!memcmp(p - 22, "\x48\x8b\x3b\x41\xff\xc7\x4c\x39\xf7\x74", 10) &&
+                     !memcmp(p - 11, "\x48\x8b\x07\x48\x89\x03\x4c\x39\xf0\x74", 10))
+                sentinel = 14;
+            else if (memcmp(p - 22, "\x48\x8b\x3b\x41\xff\xc6\x4c\x39\xff\x74", 10) ||
+                     memcmp(p - 11, "\x48\x8b\x07\x48\x89\x03\x4c\x39\xf8\x74", 10))
+                return -1;
+        }
+        if (lab || sentinel != 15) node = 0xb0;
+    }
+
+    size_t body = pf + (int8_t)p[-1];
+    if (body > t.len - 20 || ((forward || lab) ? body <= pf : body >= pf)) return -1;
+    const uint8_t *b = t.code + body;
+    int idx = -1;
+    if (lab) {
+        const char *args = sentinel == 3 ? "\x4d\x8d\xa7\x50\xff\xff\xff\x4c\x89\xe7\xe8"
+                                         : "\x4d\x8d\xae\x50\xff\xff\xff\x4c\x89\xef\xe8";
+        if (memcmp(b, args, 11) || !eol_rel32_to(b + 11, (uintptr_t)b + 15, s->lab_perf)) return -1;
+        idx = EOL_IDX_LAB;
+    } else if (virt || (via_rdx && !memcmp(b, "\x48\x8b\x82", 3))) {
+        if (memcmp(b, "\x48\x8b\x82\x48\xff\xff\xff\x48\x8d\xba\x48\xff\xff\xff\xff\x90", 16) ||
+            fa_rscan_read_i32(b + 16) != (virt ? 0x11f0 : 0x1220))
+            return -1;
+        idx = EOL_IDX_ASSEMBLER;
+    } else if (!forward && pf - body == 42) {
+        if (memcmp(b, "\x48\x8b\x87", 3) || fa_rscan_read_i32(b + 3) != -node ||
+            memcmp(b + 7, "\x48\x81\xc7", 3) || fa_rscan_read_i32(b + 10) != -node ||
+            memcmp(b + 14, "\xff\x90", 2) || fa_rscan_read_i32(b + 16) != (node == 0xb8 ? 0x1278 : 0x12d0))
+            return -1;
+        idx = EOL_IDX_ASSEMBLER;
+    } else {
+        const char *adj = early     ? "\x48\x81\xef"
+                          : via_rdx ? "\x48\x8d\xba"
+                          : reg     ? "\x48\x8d\xb8"
+                                    : "\x48\x81\xc7";
+        if ((!forward && pf - body != 34) || memcmp(b, adj, 3) || b[7] != 0xe8) return -1;
+        uintptr_t targets[] = {
+            s->inserter_upd, 0,           s->crafting_upd, s->lab_update, s->asteroid_upd, s->projectile_upd,
+            s->acoll_upd,    s->radar_upd};
+        for (int k = 0; k < EOL_NUM_BRIDGES; ++k)
+            if (eol_rel32_to(b + 8, (uintptr_t)b + 12, targets[k])) idx = k;
+        if (idx < 0) return -1;
+        if (idx == EOL_IDX_PROJECTILE) node -= 0x28;
+        if (fa_rscan_read_i32(b + 3) != (early ? node : -node)) return -1;
+    }
+
+    // Validate the entire run and its back edge. Towers share the Furnace
+    // update symbol but have more prefetch instructions.
+    size_t j = pf;
+    int count = 0;
+    while (j < t.len) {
+        X86Insn ins;
+        if (!x86_decode_insn(t.code + j, t.len - j, &ins) || ins.op_class != 2 || ins.op != 0x18 ||
+            ins.reg != 1 || ins.mem_base != reg || ins.has_sib)
+            break;
+        if (++count > 16) return -1;
+        j += ins.len;
+    }
+    if (idx == EOL_IDX_FURNACE && count != (forward ? 10 : node == 0xb8 ? 11 : 12)) return -1;
+    if (forward) {
+        size_t after = body + (idx == EOL_IDX_ASSEMBLER ? 20 : 12);
+        size_t len = early || virt ? 9 : 8;
+        const char *reload = early  ? "\x49\x8b\x3c\x24\x4c\x39\xff\x75"
+                             : virt ? "\x49\x8b\x14\x24\x4c\x39\xfa\x75"
+                             : reg  ? "\x48\x8b\x03\x4c\x39\xf8\x75"
+                                    : "\x48\x8b\x13\x4c\x39\xfa\x75";
+        if (j != body || after + len > t.len || memcmp(t.code + after, reload, len - 1) ||
+            after + len + (int8_t)t.code[after + len - 1] != pf - (len + 7))
+            return -1;
+    } else if (lab) {
+        if (j != body) return -1;
+    } else if (j + 2 > t.len || t.code[j] != 0xeb || j + 2 + (int8_t)t.code[j + 1] != body ||
+               pf - 11 + p[-12] != j + 2)
+        return -1;
+    if (!eol_hint_patch(patch, p, j - pf, sentinel, reg, cfg_eol_opt >= 3) ||
+        !fa_loop_boundaries(t, pf, pf + patch->len, patch->len))
+        return -1;
+    return idx;
+}
+
+static int eol_collect_hints(FaLoopText t, const FaEolSyms *s, int mask, FaCodePatch *patches) {
+    int seen = 0;
+    for (size_t i = 26; i + 20 <= t.len; ++i) {
+        if (t.code[i] != 0x0f || t.code[i + 1] != 0x18 || t.code[i - 2] != 0x74) continue;
+        FaCodePatch patch;
+        int idx = eol_register_hint(t, i, s, &patch);
+        if (idx < 0 || !(mask & (1 << idx))) continue;
+        if (seen & (1 << idx)) return -1;
+        seen |= 1 << idx;
+        patches[idx] = patch;
+    }
+    return seen;
+}
+
 static int eol_hint_target(const uint8_t *b, const FaEolSyms *syms, int split, int *node) {
     *node = split ? 0xb0 : 0xb8;
-    if (split ? !memcmp(b, "\x48\x8b\x82\x50\xff\xff\xff\x48\x8d\xba\x50\xff\xff\xff\xff\x90\x20\x0b\0\0", 20)
-              : !memcmp(b, "\x48\x8b\x87\x48\xff\xff\xff\x48\x81\xc7\x48\xff\xff\xff\xff\x90\xa0\x12\0\0", 20))
+    if (split
+            ? !memcmp(b, "\x48\x8b\x82\x50\xff\xff\xff\x48\x8d\xba\x50\xff\xff\xff\xff\x90\x20\x0b\0\0", 20)
+            : !memcmp(b, "\x48\x8b\x87\x48\xff\xff\xff\x48\x81\xc7\x48\xff\xff\xff\xff\x90\xa0\x12\0\0", 20))
         return EOL_IDX_ASSEMBLER;
     if (memcmp(b, split ? "\x48\x81\xef" : "\x48\x81\xc7", 3) || b[7] != 0xe8) return -1;
-    const uintptr_t targets[] = {
-        syms->inserter_upd, 0, split ? syms->crafting_clone : syms->crafting_upd,
-        syms->lab_update, syms->asteroid_upd, syms->projectile_upd,
-        syms->acoll_upd, syms->radar_upd
-    };
+    const uintptr_t targets[] = {syms->inserter_upd,
+                                 0,
+                                 split ? syms->crafting_clone : syms->crafting_upd,
+                                 syms->lab_update,
+                                 syms->asteroid_upd,
+                                 syms->projectile_upd,
+                                 syms->acoll_upd,
+                                 syms->radar_upd};
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
         if (!eol_rel32_to(b + 8, (uintptr_t)b + 12, targets[i])) continue;
         if (i == EOL_IDX_PROJECTILE) *node = 0x90;
@@ -804,7 +939,7 @@ static int eol_find_hints(const uint8_t *code, size_t len, int mask,
             }
             if (j + 2 > len || code[j] != 0xeb || j + 2 + (int8_t)code[j+1] != body) continue;
         }
-        if (!eol_hint_patch(&patches[count], code + pf, len - pf, sentinel, cfg_eol_opt >= 3)) continue;
+        if (!eol_hint_patch(&patches[count], code + pf, len - pf, sentinel, 0, cfg_eol_opt >= 3)) continue;
         size_t width = patches[count].len;
         if (!fa_loop_boundaries((FaLoopText){code,len}, pf, pf+width, width)) continue;
         // The fallthrough and split paths must describe the same entity.
@@ -817,40 +952,69 @@ static int eol_find_hints(const uint8_t *code, size_t len, int mask,
     return count;
 }
 
+// Clang sometimes outlines every list as a separate template instance.
+// Consider only direct calls from this EntityOrderList::update.
+static int eol_register_lists(FaLoopText t, int mask, FaCodePatch *patches) {
+    int seen = eol_collect_hints(t, &fa_eol_syms, mask, patches);
+    if (!seen && t.len < 4096) {
+        FaImage image = fa_main_image();
+        for (uint32_t i = 0; i < sym_count; ++i) {
+            const SymEntry *sym = sym_table+i;
+            const char *name = sym_name_at(sym->name_off);
+            if (!name || strncmp(name,"_ZN18EntityOrderHelpers15EntityOrderListIJ",42) ||
+                !strstr(name,"EE6updateIS") || sym->end <= sym->start || sym->end-sym->start > 4096) continue;
+            uintptr_t pc = exe_load_bias + sym->start;
+            size_t len = sym->end - sym->start;
+            if (!fa_image_contains(image,pc,len,PF_R|PF_X)) continue;
+            for (size_t j = 0; j+5 <= t.len; ++j) {
+                if (t.code[j] != 0xe8 || !eol_rel32_to(t.code+j+1,(uintptr_t)t.code+j+5,pc)) continue;
+                int bits = eol_collect_hints((FaLoopText){(const uint8_t *)pc,len}, &fa_eol_syms,mask,patches);
+                if (bits < 0 || (seen & bits)) return 0;
+                seen |= bits;
+                break;
+            }
+        }
+    }
+    if (seen <= 0) return 0;
+    int n = 0;
+    for (int i=0;i<EOL_NUM_BRIDGES;++i)
+        if (seen & (1 << i)) patches[n++] = patches[i];
+    return n;
+}
+
 static void install_eol_opt_detours(void) {
     if (!cfg_target_proc || cfg_eol_opt <= 0 || !fa_eol.valid || !fa_eol.addr) return;
     FaEolBridge br[EOL_NUM_BRIDGES];
     int mask = (cfg_eol_mask > 0) ? cfg_eol_mask : ((cfg_eol_opt == 1) ? 0x3f : 0xff);
-    if (fa_eol_find_bridges((const uint8_t *)fa_eol.addr, fa_eol.func_len,
-                            fa_eol.addr, &fa_eol_syms, br) <= 0) {
+    int bridges = fa_eol_find_bridges((const uint8_t *)fa_eol.addr, fa_eol.func_len,
+                                      fa_eol.addr, &fa_eol_syms, br);
+    // An inlined Lab can match both layouts. Prefer the normal bridge family
+    // when it also recognizes other entity updates.
+    if (bridges < 2) {
+        FaCodePatch patches[EOL_NUM_BRIDGES];
+        int n =
+            eol_register_lists((FaLoopText){(const uint8_t *)fa_eol.addr, fa_eol.func_len}, mask, patches);
+        if (n) {
+            if (fa_apply_patches(patches, n)) eol_opt_count = n;
+            return;
+        }
+    }
+    if (!bridges) {
         FaCodePatch hints[EOL_NUM_BRIDGES];
         int n = eol_find_hints((const uint8_t *)fa_eol.addr, fa_eol.func_len, mask, &fa_eol_syms, hints);
         if (n && fa_apply_patches(hints, n)) eol_opt_count = n;
         return;
     }
     int deep = (cfg_eol_opt >= 3);
-    void *fns_d2[EOL_NUM_BRIDGES] = {
-        (void *)&fa_eol_inserter_d2,
-        (void *)&fa_eol_assembler_d2,
-        (void *)&fa_eol_furnace_d2,
-        (void *)&fa_eol_lab_d2,
-        (void *)&fa_eol_asteroid_d2,
-        (void *)&fa_eol_projectile_d2,
-        (void *)&fa_eol_acoll_d2,
-        (void *)&fa_eol_radar_d2
-    };
-    void *fns_d3[EOL_NUM_BRIDGES] = {
-        (void *)&fa_eol_inserter_d3,
-        (void *)&fa_eol_assembler_d3,
-        (void *)&fa_eol_furnace_d3,
-        (void *)&fa_eol_lab_d3,
-        (void *)&fa_eol_asteroid_d3,
-        (void *)&fa_eol_projectile_d3,
-        (void *)&fa_eol_acoll_d3,
-        (void *)&fa_eol_radar_d3
-    };
-    uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *fns_d2[EOL_NUM_BRIDGES] = {(void *)&fa_eol_inserter_d2, (void *)&fa_eol_assembler_d2,
+                                     (void *)&fa_eol_furnace_d2,  (void *)&fa_eol_lab_d2,
+                                     (void *)&fa_eol_asteroid_d2, (void *)&fa_eol_projectile_d2,
+                                     (void *)&fa_eol_acoll_d2,    (void *)&fa_eol_radar_d2};
+    void *fns_d3[EOL_NUM_BRIDGES] = {(void *)&fa_eol_inserter_d3, (void *)&fa_eol_assembler_d3,
+                                     (void *)&fa_eol_furnace_d3,  (void *)&fa_eol_lab_d3,
+                                     (void *)&fa_eol_asteroid_d3, (void *)&fa_eol_projectile_d3,
+                                     (void *)&fa_eol_acoll_d3,    (void *)&fa_eol_radar_d3};
+    uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) return;
     FaCodePatch patches[EOL_NUM_BRIDGES];
     int n = 0;

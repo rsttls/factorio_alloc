@@ -68,6 +68,13 @@ int fa_test_find_eol_hints(const uint8_t *code, size_t len, const uintptr_t *s, 
     FaEolSyms syms = {s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],s[8],s[9]};
     FaCodePatch hints[8];
     int n = eol_find_hints(code,len,0xff,&syms,hints);
+    if (!n) {
+        int bits = eol_collect_hints((FaLoopText){code,len}, &syms, 0xff, hints);
+        if (bits < 0) return -1;
+        for (int i = 0; i < 8; ++i)
+            if (bits & (1 << i)) entries[n++] = hints[i].addr;
+        return n;
+    }
     for (int i = 0; i < n; ++i) entries[i] = hints[i].addr;
     return n;
 }

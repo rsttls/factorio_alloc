@@ -69,18 +69,32 @@ static void test_real_loops(void) {
             if (!strcmp(name, names[j])) syms[j] = (uintptr_t)im.image + s->st_value;
         }
     }
-    if (!syms[2] && syms[8] && code) {
-        int (*find)(const uint8_t *,size_t,const uintptr_t *,uintptr_t *) =
-            dlsym(RTLD_DEFAULT,"fa_test_find_eol_hints");
-        int expected = syms[4] ? 8 : 6;
-        REQUIRE(find && find(code,len,syms,ent) == expected, "missing legacy prefetch site");
-        for (int i = 0; i < expected; ++i) {
-            uint8_t *hint = (uint8_t *)ent[i];
-            uintptr_t tmp[8];
-            hint[2] ^= 8;
-            REQUIRE(find(code,len,syms,tmp) == expected-1, "accepted changed hint %d",i);
-            hint[2] ^= 8;
+    int (*find)(const uint8_t *,size_t,const uintptr_t *,uintptr_t *) =
+        dlsym(RTLD_DEFAULT,"fa_test_find_eol_hints");
+    REQUIRE(code && find, "missing entity list or decoder");
+    if (len < 4096 || fa_test_find_eol_bridges(code,len,(uintptr_t)code,syms,ent,ext) < 2) {
+        int total = 0;
+        for (size_t j = 0; j < im.count; ++j) {
+            const Elf64_Sym *s = im.symbols + j;
+            if (ELF64_ST_TYPE(s->st_info) != STT_FUNC || s->st_size < 14) continue;
+            const char *name = im.names + s->st_name;
+            uint8_t *part = im.image + s->st_value;
+            if (len < 4096) {
+                if (strncmp(name, "_ZN18EntityOrderHelpers15EntityOrderListIJ", 42) ||
+                    !strstr(name, "EE6updateIS") || strstr(name, ".cold")) continue;
+            } else if (part != code) continue;
+            int n = find(part,s->st_size,syms,ent);
+            REQUIRE(n >= 0, "ambiguous entity hints");
+            total += n;
+            for (int i = 0; i < n; ++i) {
+                uint8_t *hint = (uint8_t *)ent[i];
+                uintptr_t tmp[8];
+                hint[2] ^= 8;
+                REQUIRE(find(part,s->st_size,syms,tmp) == n-1, "accepted changed hint %d",i);
+                hint[2] ^= 8;
+            }
         }
+        REQUIRE(total == (syms[4] ? 8 : 6), "wrong number of entity hints: %d",total);
         unload_factorio_image(&im);
         return;
     }
