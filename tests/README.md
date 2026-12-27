@@ -169,4 +169,6 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 
 ## GitHub Actions
 
-[`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix and huge as separate jobs on each push and pull request. Quick and full include the optimization tests. The local Factorio checks require a game installation and run separately. The huge job skips its tests if the runner cannot reserve a 1 GiB page.
+[`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix, huge and headless as separate jobs on each push and pull request. Quick and full include the offline optimization tests. The huge job skips its tests if the runner cannot reserve a 1 GiB page.
+
+The headless job explicitly runs `make test-factorio`. It downloads the games directly from Factorio into the runner's temporary directory. This job has no cache or artifact upload steps, even on failure. The other jobs run on separate machines and never receive the game files.
