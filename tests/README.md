@@ -27,7 +27,27 @@ of the allocator.
 
 ## Factorio correctness checks
 
-The standard suites work without a game installation.
+The standard suites work without a game installation or downloads. To test all
+eight [Linux headless releases](../README.md#compatibility) from the repository root, run
+
+```bash
+make test-factorio
+```
+
+This opt-in target needs GCC, Clang, the GCC UBSan runtime, Bash, curl, GNU
+tar, xz, coreutils, AVX2, BMI2 and permission to bind a local UDP port.
+It downloads one archive at a time from Factorio's official site, checks its
+[pinned SHA-256 digest](headless.sha256) before extraction and runs both
+the offline optimization checks and the appropriate in-game scenario below.
+It reports a failure if any release fails to download, verify or pass.
+
+Downloads and extracted games stay in private temporary directories under
+`TMPDIR` (default `/tmp`), which must allow execution. Each release is removed
+after testing, including on failure. Only the test outputs under `tests/build/`
+remain. The target uses the native library and runs correctness checks only.
+
+### Single installed release
+
 To check the control behavior, entity and electric network decoders against a local
 [verified Linux headless executable](../README.md#compatibility) with symbols, run the following from the repository root.
 

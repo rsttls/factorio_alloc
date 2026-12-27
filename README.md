@@ -68,6 +68,8 @@ Build once with GCC, GNU Make and glibc. Use the same library for each game on a
 
 The 1.1 build lacks the two asteroid lists. Its control behavior update also stays native on `main`. Energy requires AVX2 and radar requires BMI2. The table lists individual releases tested with Linux headless binaries. Other builds, including intermediate patches, may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
 
+Run [`make test-factorio`](tests/README.md#factorio-correctness-checks) to download and check all eight headless releases. This is opt-in. The regular `make test` suite runs offline.
+
 ## Stability
 
 falloc is split into a core memory allocator and optional optimizations, which have different risk profiles:

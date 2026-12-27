@@ -9,7 +9,7 @@ PORTABLE_ARCH   ?= x86-64-v3
 PORTABLE_TARGET ?= libfactorio_alloc_portable.so
 PORTABLE_CFLAGS := -O3 -march=$(PORTABLE_ARCH) -Wall -Wextra -Werror
 
-.PHONY: all portable test clean
+.PHONY: all portable test test-factorio clean
 all: $(TARGET)
 
 $(TARGET): $(SRCS)
@@ -22,6 +22,10 @@ $(PORTABLE_TARGET): $(SRCS)
 
 test:
 	$(MAKE) -C tests test
+
+test-factorio: $(TARGET)
+	$(MAKE) -C tests opts-build
+	./tests/headless.sh
 
 clean:
 	rm -f $(TARGET) $(PORTABLE_TARGET)
