@@ -55,12 +55,15 @@ suite_opts() {
     if grep -qw avx2 /proc/cpuinfo; then
         run "$lib en_sparse" 60 "$lib" "$T" -- $B/en_sparse
         run "$lib en_mapping" 60 "$lib" "$T" -- $B/en_mapping
+        for mode in 3 4 5; do
+            run "$lib en_mapping mode $mode" 60 "$lib" "$T" -- $B/en_mapping "$mode"
+        done
         for mode in 1 4 5; do
             run "$lib en_window mode $mode" 60 "$lib" "$T" -- $B/en_window "$mode"
         done
     else
         echo "  SKIP  energy SIMD tests require AVX2"
-        skip=$((skip + 5))
+        skip=$((skip + 8))
     fi
     if grep -qw bmi2 /proc/cpuinfo; then
         run "$lib radar_opt" 60 "$lib" "$T" -- $B/radar_opt

@@ -10,8 +10,9 @@ static double sample(void) {
     return (double)(state >> 8) / 16777216.0;
 }
 
-int main(void) {
-    double (*run)(void *,size_t,double,double,double,int,int,int) =
+int main(int argc, char **argv) {
+    int window = argc == 2 ? argv[1][0] - '0' : 0;
+    double (*run)(void *,size_t,double,double,double,int,int,int,int) =
         dlsym(RTLD_DEFAULT,"fa_test_mapping");
     if (!run) return 2;
     Source a[1024] = {0}, b[1024];
@@ -44,7 +45,7 @@ int main(void) {
                 expected += limited && !(d < limit) ? limit : d;
             }
         }
-        double actual = run(a, n, sum, param, limit, use, limited, 1 + pass % 3);
+        double actual = run(a, n, sum, param, limit, use, limited, 1 + pass % 3, window);
         if (memcmp(&actual, &expected, sizeof(double)) || memcmp(a, b, sizeof(a))) {
             fprintf(stderr, "mapping pass %d count %zu: %a expected %a\n", pass, n, actual, expected);
             return 1;

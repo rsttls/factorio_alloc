@@ -51,10 +51,13 @@ int fa_test_en_window_run(void *mgr, int mode, int sparse) {
 }
 
 double fa_test_mapping(void *src, size_t count, double sum, double param,
-                       double limit, int use, int limited, int mode) {
+                       double limit, int use, int limited, int mode, int window) {
     EnMapping m = {src, count, param, limit, use, limited};
     cfg_en_opt = mode;
     cfg_en_sparse = mode;
     en_sparse_active = 1;
-    return use ? en_mapping_sparse(&m) : en_mapping_run(&m, sum, NULL);
+    cfg_en_window_min = 256;
+    cfg_en_window = window;
+    en_window_par_active = window != 0;
+    return use ? en_mapping_sparse(&m) : en_mapping_demand(&m, sum);
 }

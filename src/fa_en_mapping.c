@@ -149,6 +149,78 @@ static double en_mapping_sparse(const EnMapping *m) {
     return sum;
 }
 
+// Mapping.getDemand has one running scalar sum across groups. Split a single
+// contiguous range instead of speculating across shared-source visits. Each
+// worker returns lane values, never partial sums. Only the owner writes back.
+typedef struct {
+    EnMapping part;
+    EnMappingResult *out;
+} EnMappingTask;
+
+static void en_mapping_worker(void *tasks, unsigned idx) {
+    EnMappingTask *t = (EnMappingTask *)tasks + idx;
+    en_mapping_run(&t->part, 0, t->out);
+}
+
+static double en_mapping_demand(const EnMapping *m, double sum) {
+    if (en_window_diag_active) {
+        __atomic_fetch_add(&mapping_observed, 1, __ATOMIC_RELAXED);
+        if (m->count >= (size_t)cfg_en_window_min)
+            __atomic_fetch_add(&mapping_eligible, 1, __ATOMIC_RELAXED);
+    }
+    const size_t max_count = EN_WIN_LOG_CAP * sizeof(uint32_t) / sizeof(EnMappingResult);
+    if (!en_window_par_active || m->count < (size_t)cfg_en_window_min ||
+        m->count > max_count || __atomic_test_and_set(&en_win_owned, __ATOMIC_ACQUIRE))
+        return en_mapping_run(m, sum, NULL);
+
+    EnWinPool *p = en_win_ensure_pool(en_win_mode_helpers(cfg_en_window));
+    if (!p) {
+        __atomic_clear(&en_win_owned, __ATOMIC_RELEASE);
+        return en_mapping_run(m, sum, NULL);
+    }
+    EnMappingTask tasks[EN_WIN_MAX_HELPERS + 1];
+    EnMappingResult *out = (EnMappingResult *)p->owner_log_buf;
+    unsigned nw = (unsigned)p->n_helpers + 1;
+    for (unsigned w = 0; w < nw; ++w) {
+        size_t first = m->count * w / nw;
+        size_t last = m->count * (w+1) / nw;
+        tasks[w] = (EnMappingTask){*m, out + first};
+        tasks[w].part.p += first;
+        tasks[w].part.count = last - first;
+        if (w) p->helpers[w-1].n_assign = 1;
+    }
+    p->mapping_tasks = tasks;
+    p->job_mxcsr = _mm_getcsr();
+    __atomic_store_n(&p->phase_active, 1, __ATOMIC_RELEASE);
+    en_win_dispatch(p);
+    en_mapping_worker(tasks, 0);
+    en_win_join(p);
+    p->mapping_tasks = NULL;
+    __atomic_store_n(&p->phase_active, 0, __ATOMIC_RELEASE);
+    par_stat_dispatches++;
+    par_stat_grps++;
+    par_stat_srcs += m->count;
+
+    if (cfg_en_window == 3) {
+        par_stat_shadow_checked++;
+        for (size_t i = 0; i < m->count; ++i) {
+            EnMappingResult expected = en_mapping_one(m, m->p+i);
+            if (memcmp(&expected, out+i, sizeof(expected))) {
+                par_stat_shadow_mismatch++;
+                p->disabled = 1;
+                __atomic_clear(&en_win_owned, __ATOMIC_RELEASE);
+                return en_mapping_run(m, sum, NULL);
+            }
+        }
+    }
+    for (size_t i = 0; i < m->count; ++i) {
+        m->p[i].energy = out[i].energy;
+        sum += out[i].delta;
+    }
+    __atomic_clear(&en_win_owned, __ATOMIC_RELEASE);
+    return sum;
+}
+
 static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
     // At the loop head the game has already checked for empty ranges, zero
     // limits and the unlimited sentinel. All four exits reload the shared list.
@@ -169,7 +241,7 @@ static void en_mapping_call(FaLoopFrame *f, int old, int use, int limited) {
     }
     EnMapping m = {(EnMappingSource *)begin, (end - begin) / sizeof(EnMappingSource),
                    f->xmm[param][0], limited ? f->xmm[limit][0] : 0, use, limited};
-    f->xmm[acc][0] = use ? en_mapping_sparse(&m) : en_mapping_run(&m, f->xmm[acc][0], NULL);
+    f->xmm[acc][0] = use ? en_mapping_sparse(&m) : en_mapping_demand(&m, f->xmm[acc][0]);
 }
 
 #define EN_MAPPING_CALL(name,old,use,limited) \
@@ -228,7 +300,7 @@ static int en_mapping_find(FaLoopText t, int old, int k, FaCodePatch *patch) {
 }
 
 static void en_mapping_install(void) {
-    if ((!cfg_en_opt && !cfg_en_sparse) || !sym_table || !sym_strtab) return;
+    if ((!cfg_en_opt && !cfg_en_sparse && !cfg_en_window) || !sym_table || !sym_strtab) return;
     FaLoopText gd = fa_loop_symbol("_ZN18ElectricSubNetwork9getDemandERNS_19EnergySourceMappingE");
     if (!gd.code) return;
     FaCodePatch patches[4];
@@ -241,6 +313,10 @@ static void en_mapping_install(void) {
         if (fa_apply_patches(patches,4)) {
             en_detour_active = 1;
             en_sparse_active = cfg_en_sparse != 0;
+            en_window_active = cfg_en_window != 0;
+            en_window_diag_active = cfg_en_window == 2;
+            en_window_par_active = en_window_active && !en_window_diag_active;
+            fa_en.win_valid = 1;
             fa_en.gd_valid = fa_en.ud_valid = 1;
         }
         return;

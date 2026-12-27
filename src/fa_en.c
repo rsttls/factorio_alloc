@@ -1105,6 +1105,7 @@ typedef struct __attribute__((aligned(64))) {
 } EnWinHelper;
 
 typedef struct {
+    void       *mapping_tasks;
     EnWinDesc   descs[EN_WIN_MAX_ITEMS];
     EnWinRes    results[EN_WIN_MAX_ITEMS];
     uint32_t    owner_assign[EN_WIN_MAX_ITEMS];
@@ -1130,6 +1131,8 @@ typedef struct {
 static EnWinPool     *en_win_pool;
 static EnWinHelperArg en_win_helper_args[EN_WIN_MAX_HELPERS];
 
+static void en_mapping_worker(void *tasks, unsigned idx);
+static uint64_t mapping_observed, mapping_eligible;
 static uint64_t par_stat_dispatches;
 static uint64_t par_stat_grps;
 static uint64_t par_stat_srcs;
@@ -1283,7 +1286,9 @@ static void *en_win_helper_main(void *arg) {
         uint32_t jmx = p->job_mxcsr;
         if (jmx != my_mxcsr) { _mm_setcsr(jmx); my_mxcsr = jmx; }
         uint32_t log_used = 0U;
-        for (uint32_t a = 0U; a < h->n_assign; a++) {
+        if (p->mapping_tasks) {
+            en_mapping_worker(p->mapping_tasks, hid + 1);
+        } else for (uint32_t a = 0U; a < h->n_assign; a++) {
             uint32_t idx = h->assign_idx[a];
             const EnWinDesc *desc = &p->descs[idx];
             int can_l = p->job_want_log && (desc->nblocks + 1U <= h->log_cap - log_used);
@@ -1297,6 +1302,28 @@ static void *en_win_helper_main(void *arg) {
         }
         last_seq = seq;
         __atomic_store_n(&h->done_seq, last_seq, __ATOMIC_RELEASE);
+    }
+}
+
+static void en_win_dispatch(EnWinPool *p) {
+    for (int w = 0; w < p->n_helpers; w++) {
+        EnWinHelper *h = &p->helpers[w];
+        if (h->n_assign == 0U) continue;
+        uint32_t next = ++h->owner_seq;
+        __atomic_store_n(&h->cmd_seq, next, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&h->sleeping, __ATOMIC_SEQ_CST) != 0U) {
+            syscall(SYS_futex, &h->cmd_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+        }
+    }
+}
+
+static void en_win_join(EnWinPool *p) {
+    for (int w = 0; w < p->n_helpers; w++) {
+        EnWinHelper *h = &p->helpers[w];
+        if (h->n_assign == 0U) continue;
+        while (__atomic_load_n(&h->done_seq, __ATOMIC_ACQUIRE) != h->owner_seq) {
+            __builtin_ia32_pause();
+        }
     }
 }
 
@@ -1676,15 +1703,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
     p->job_zero_skip = zero_skip;
     p->job_want_log  = en_sparse_active;
 
-    for (int w = 0; w < p->n_helpers; w++) {
-        EnWinHelper *h = &p->helpers[w];
-        if (h->n_assign == 0U) continue;
-        uint32_t next = ++h->owner_seq;
-        __atomic_store_n(&h->cmd_seq, next, __ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&h->sleeping, __ATOMIC_SEQ_CST) != 0U) {
-            syscall(SYS_futex, &h->cmd_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
-        }
-    }
+    en_win_dispatch(p);
 
     // Owner executes its own slice
     uint32_t o_log_used = 0U;
@@ -1702,13 +1721,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
     }
 
     // Join all dispatched helpers BEFORE any write to game state
-    for (int w = 0; w < p->n_helpers; w++) {
-        EnWinHelper *h = &p->helpers[w];
-        if (h->n_assign == 0U) continue;
-        while (__atomic_load_n(&h->done_seq, __ATOMIC_ACQUIRE) != h->owner_seq) {
-            __builtin_ia32_pause();
-        }
-    }
+    en_win_join(p);
 
     par_stat_dispatches++;
     par_stat_grps += k;
@@ -1765,6 +1778,11 @@ static int fa_esg_gd_window_try_cur(void *g_ptr, int zero_skip, double *out_sum)
 static void fa_en_window_format_stats(char *buf, size_t cap) {
     if (!buf || cap == 0) return;
     buf[0] = '\0';
+    if (cfg_en_window == 2 && mapping_observed) {
+        snprintf(buf, cap, "[FA EN WIN] mappings=%lu eligible=%lu min=%d\n",
+                 (unsigned long)mapping_observed, (unsigned long)mapping_eligible, cfg_en_window_min);
+        return;
+    }
     if (cfg_en_window == 1 || cfg_en_window == 3 || cfg_en_window == 4 || cfg_en_window == 5) {
         EnWinPool *p = en_win_pool;
         snprintf(buf, cap,

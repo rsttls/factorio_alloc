@@ -71,11 +71,13 @@ scenario native
 opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2 FA_EN_WINDOW_MIN=256)
 scenario all "${opts[@]}"
 grep -Fq "en=1(on=1)" "$work/all/run.log"
+grep -Eq "dispatches=[1-9].*desync=0 miss=0" "$work/all/run.log"
 grep -Eq "replay_g=[1-9]" "$work/all/run.log"
 grep -Eq "gd_zero=[0-9]+/[1-9][0-9]* ud_skip=[0-9]+/[1-9]" "$work/all/run.log"
 grep -Fq "eol=2(n=$lists)" "$work/all/run.log"
 scenario verify "${opts[@]}" FA_EN_OPT=3 FA_EN_SPARSE=2 FA_EN_WINDOW=3 FA_EOL_OPT=3
 grep -Fq "en=3(on=1)" "$work/verify/run.log"
+grep -Eq "dispatches=[1-9].*shadow=\\[chk=[1-9][0-9]*,mm=0\\]" "$work/verify/run.log"
 grep -Eq "diag_g=[1-9].*mismatch=0 " "$work/verify/run.log"
 grep -Fq "eol=3(n=$lists)" "$work/verify/run.log"
 echo "PASS legacy Factorio scenario, 220 state samples and sector events match"
