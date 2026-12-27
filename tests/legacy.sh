@@ -12,7 +12,13 @@ cd "$script_dir"
 case $("$binary" --version) in
     *"Version: 1.1."*) poles=true; lists=6; series=1.1 ;;
     *"Version: 2.0."*) poles=false; lists=8; series=2.0 ;;
-    *) echo "Use factorio.sh on releases with --test-scenario" >&2; exit 1 ;;
+    *"Version: 2.1."*)
+        if "$binary" --help | grep -q -- --test-scenario; then
+            echo "Use factorio.sh on releases with --test-scenario" >&2
+            exit 1
+        fi
+        poles=false; lists=8; series=2.1 ;;
+    *) echo "Unrecognized Factorio release" >&2; exit 1 ;;
 esac
 mkdir -p build
 work=$(mktemp -d "$PWD/build/legacy.XXXXXXXX")
@@ -104,6 +110,8 @@ for mode in 1 3 5; do
     scenario "scan-$mode" LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_SYM=0 FA_RADAR_SCAN="$mode"
     grep -Fq "radar=0(on=0) rscan=$mode(on=1)" "$work/scan-$mode/run.log"
 done
+scenario bmi2 LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2 FA_RADAR_OPT=1
+grep -Fq "radar=1(on=1) rscan=0(on=0)" "$work/bmi2/run.log"
 scenario key "${opts[@]}" FA_RADAR_OPT=3 FA_RADAR_SCAN=0 FA_EN_OPT=0 FA_EN_WINDOW=5 FA_EN_SPARSE=0
 grep -Fq "radar=3(on=1) rscan=0(on=0)" "$work/key/run.log"
 grep -Eq "helpers=3 .*dispatches=[1-9]" "$work/key/run.log"

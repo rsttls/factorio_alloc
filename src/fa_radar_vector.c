@@ -1,11 +1,20 @@
 // InfiniteVector charts have a signed origin and size instead of a begin/end
 // pointer pair. The pending-bit lookup is inline in Radar::update. Restrict
 // the change to that method, even when Morton indexing has a shared symbol.
+enum { VR_DEFAULT, VR_R13, VR_R15, VR_INLINE, VR_SECTOR, VR_UPDATE };
+typedef struct {
+    int kind;
+    size_t sites[3], widths[3]; // entry, selected chunk, missing chunk
+    size_t key, key_width;
+    int selected_slot, hole_slot;
+} VectorVariant;
+
 typedef struct {
     FaLoopText text;
     size_t anchor; // instruction after ForceData::getChartSafe
     int separate;
     uintptr_t morton, table;
+    VectorVariant variant;
 } FaVectorRadar;
 static FaVectorRadar vector_radar;
 
@@ -13,7 +22,7 @@ static FaVectorRadar vector_radar;
 // operands before comparing instruction streams. Check the targets separately.
 static int vector_match(const uint8_t *p, size_t a, size_t b, uint64_t expected, const uint16_t *ends,
                         size_t n) {
-    uint8_t buf[768];
+    uint8_t buf[832];
     if (b <= a || b - a > sizeof(buf)) return 0;
     memcpy(buf, p + a, b - a);
     for (size_t i = 0; i < n; ++i) {
@@ -40,23 +49,28 @@ static int vector_table_valid(uintptr_t addr) {
     return 0;
 }
 
+static int vector_leaf_match(FaVectorRadar *r) {
+    FaLoopText m = fa_loop_symbol("_ZN4Util11mortonIndexEii");
+    const uint16_t offsets[] = {0x20, 0x2b, 0x38, 0x4d, 0x58, 0x73, 0x88, 0x93};
+    if (m.len != 0xa2 || !vector_match(m.code, 0, m.len, 0x019ff4b7939674a9ULL, offsets, 8)) return 0;
+    r->morton = (uintptr_t)m.code;
+    r->table = (uint32_t)fa_rscan_read_i32(m.code + offsets[0] - 4);
+    for (size_t j = 1; j < 8; ++j)
+        if ((uint32_t)fa_rscan_read_i32(m.code + offsets[j] - 4) != r->table) return 0;
+    return 1;
+}
+
 static int vector_morton_match(FaVectorRadar *r) {
     const uint8_t *base = r->text.code;
     size_t i = r->anchor;
     if (r->separate) {
         if (i < 0x163 || r->text.len - i < 0x4d4 - 0x163) return 0;
         const uint8_t *p = base + (i - 0x163);
-        FaLoopText m = fa_loop_symbol("_ZN4Util11mortonIndexEii");
-        const uint16_t offsets[] = {0x20, 0x2b, 0x38, 0x4d, 0x58, 0x73, 0x88, 0x93};
-        if (m.len != 0xa2 || !vector_match(m.code, 0, m.len, 0x019ff4b7939674a9ULL, offsets, 8) ||
+        if (!vector_leaf_match(r) ||
             !vector_match(p, 0x2e6, 0x346, 0x8ab54d8ba9b56667ULL, (uint16_t[]){0x2f1}, 1) ||
             !vector_match(p, 0x47c, 0x4d4, 0xe2a30e959ed69481ULL, (uint16_t[]){0x494}, 1) ||
-            vector_rel(p + 0x2f1) != (uintptr_t)m.code || vector_rel(p + 0x494) != (uintptr_t)m.code)
+            vector_rel(p + 0x2f1) != r->morton || vector_rel(p + 0x494) != r->morton)
             return 0;
-        r->morton = (uintptr_t)m.code;
-        r->table = (uint32_t)fa_rscan_read_i32(m.code + offsets[0] - 4);
-        for (size_t j = 1; j < 8; ++j)
-            if ((uint32_t)fa_rscan_read_i32(m.code + offsets[j] - 4) != r->table) return 0;
     } else {
         if (i < 0x1f5 || r->text.len - i < 0x3e7 - 0x1f5) return 0;
         const uint8_t *p = base + (i - 0x1f5);
@@ -66,26 +80,110 @@ static int vector_morton_match(FaVectorRadar *r) {
     return vector_table_valid(r->table);
 }
 
+// Some builds outline scanSector, others inline it with different register
+// assignments. Match the entire search from the return of getChartSafe,
+// including its exits, before selecting any of these frame layouts.
+static int vector_constant(uintptr_t addr, const int32_t *expected, size_t n);
+static int vector_variant(FaVectorRadar *r, int outlined) {
+    const uint8_t *p = r->text.code;
+    const int32_t dirs[] = {1, 0, 0, 1, -1, 0, 0, -1};
+    size_t a = r->anchor, n = r->text.len;
+    const char *request;
+    size_t selected, hole;
+    if (outlined && a == 0x48 && n >= 0x2c0) {
+        int first = vector_match(p, a, 0x290, 0x9a4029bb04c85086ULL,
+                                 (uint16_t[]){0x60, 0x68, 0xb0, 0x151, 0x1a1, 0x290}, 6);
+        if (!first && (n < 0x2dc || !vector_match(p, a, 0x2ab, 0x385f53cc44b62408ULL,
+                                                  (uint16_t[]){0x60, 0x68, 0xa5, 0x16e, 0x1b9, 0x2ab}, 6)))
+            return 0;
+        size_t key = first ? 0x14c : 0x169;
+        selected = first ? 0x290 : 0x2ab;
+        hole = first ? 0x2c0 : 0x2dc;
+        if (!vector_match(p, hole - 12, hole, 0xe5c52daa33cd1583ULL, (uint16_t[]){hole}, 1) ||
+            !vector_constant(vector_rel(p + 0x68), (int32_t[]){0, 0, 3, 1}, 4) ||
+            !vector_constant(vector_rel(p + (first ? 0xb0 : 0xa5)), (int32_t[]){-1, -1}, 2) ||
+            !vector_constant((uint32_t)fa_rscan_read_i32(p + (first ? 0x19d : 0x1b5)), dirs, 8) ||
+            !vector_leaf_match(r) || vector_rel(p + key + 5) != r->morton)
+            return 0;
+        r->separate = 1;
+        r->variant = (VectorVariant){first ? VR_R13 : VR_R15,
+                                     {0x96, selected - 12, hole - 12},
+                                     {first ? 8 : 7, 7, 7},
+                                     key,
+                                     5,
+                                     0x58,
+                                     0x50};
+        request = "_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE.constprop.0";
+    } else if (!outlined && a == 0x1ed && n >= 0x569) {
+        if (!vector_match(p, a, 0x4c4, 0x4b97be3f96671928ULL, (uint16_t[]){0x208, 0x2ac, 0x363, 0x3f1, 0x40b},
+                          5) ||
+            !vector_match(p, 0x4e3, 0x4f0, 0x011afe9e3e9f0d39ULL, (uint16_t[]){0x4f0}, 1) ||
+            !vector_match(p, 0x547, 0x569, 0x7b1379807ee23155ULL, (uint16_t[]){0x569}, 1) ||
+            !vector_constant(vector_rel(p + 0x2ac), dirs, 8) ||
+            vector_rel(p + 0x2ac) != vector_rel(p + 0x3f1) || vector_rel(p + 0x2ac) != vector_rel(p + 0x40b))
+            return 0;
+        r->table = vector_rel(p + 0x363);
+        r->variant = (VectorVariant){VR_INLINE, {0x225, 0x547, 0x4e3}, {8, 11, 8}, 0x356, 0x5c, 0x40, 0x80};
+        selected = 0x569;
+        hole = 0x4f0;
+        request = "_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE";
+    } else {
+        request = "_ZN5Chart27requestToChartChunkInternalERK13ChunkPositionNS_8PriorityE";
+        if (outlined && a == 0x58 && n >= 0x3cd) {
+            if (!vector_match(p, a, 0x2e4, 0xb7562861b9aa2827ULL, (uint16_t[]){0x71, 0x175, 0x2aa, 0x2e4},
+                              4) ||
+                !vector_match(p, 0x3bc, 0x3cd, 0xa6717d60d61927e0ULL, (uint16_t[]){0x3cd}, 1) ||
+                !vector_constant(vector_rel(p + 0x2aa), dirs, 8))
+                return 0;
+            r->table = vector_rel(p + 0x175);
+            r->variant = (VectorVariant){VR_SECTOR, {0x87, 0x2d3, 0x3bc}, {7, 7, 7}, 0x167, 0x5d, 0x30, 0x38};
+            selected = 0x2e4;
+            hole = 0x3cd;
+        } else if (!outlined && a == 0x1f3 && n >= 0x619) {
+            if (!vector_match(p, a, 0x51d, 0xb91225d531248517ULL, (uint16_t[]){0x213, 0x375, 0x4ca, 0x51d},
+                              4) ||
+                !vector_match(p, 0x5f6, 0x619, 0xc45a71e9216fcd42ULL, (uint16_t[]){0x619}, 1) ||
+                !vector_constant(vector_rel(p + 0x4ca), dirs, 8))
+                return 0;
+            r->table = vector_rel(p + 0x375);
+            r->variant =
+                (VectorVariant){VR_UPDATE, {0x237, 0x5f6, 0x501}, {8, 11, 11}, 0x368, 0x5b, 0x48, 0x60};
+            selected = 0x619;
+            hole = 0x51d;
+        } else
+            return 0;
+    }
+    FaLoopText fn = fa_loop_symbol(request);
+    return fn.code && vector_rel(p + selected) == (uintptr_t)fn.code &&
+           vector_rel(p + hole) == (uintptr_t)fn.code && vector_table_valid(r->table);
+}
+
 static int vector_discover(FaVectorRadar *out) {
-    FaLoopText t = fa_loop_symbol("_ZN5Radar6updateEv");
     FaLoopText chart = fa_loop_symbol("_ZN9ForceData12getChartSafeE12SurfaceIndex");
-    if (!chart.code || !t.code) return 0;
+    if (!chart.code) return 0;
     int found = 0;
-    for (size_t i = 5; i + 4 < t.len; ++i) {
-        if (t.code[i - 5] != 0xe8 || vector_rel(t.code + i) != (uintptr_t)chart.code) continue;
-        FaVectorRadar r = {t, i, t.code[i] == 0xf3, 0, 0};
-        if (!vector_morton_match(&r)) continue;
-        if (found) return 0;
-        *out = r;
-        found = 1;
+    for (int outlined = 0; outlined <= 1; ++outlined) {
+        FaLoopText t = fa_loop_symbol(outlined ? "_ZN5Radar10scanSectorEv" : "_ZN5Radar6updateEv");
+        for (size_t i = 5; i + 4 < t.len; ++i) {
+            if (t.code[i - 5] != 0xe8 || vector_rel(t.code + i) != (uintptr_t)chart.code) continue;
+            FaVectorRadar r = {.text = t, .anchor = i, .separate = t.code[i] == 0xf3};
+            if (!vector_variant(&r, outlined) && (outlined || r.variant.kind || !vector_morton_match(&r)))
+                continue;
+            if (found) return 0;
+            *out = r;
+            found = 1;
+        }
     }
     return found;
 }
 
 extern const uint8_t fa_vector_leaf[], fa_vector_end[], fa_vector_inline[];
+extern const uint8_t fa_vector_update[], fa_vector_sector[];
 __asm__(".pushsection .text.fa_vector,\"ax\",@progbits\n"
         ".hidden fa_vector_leaf,fa_vector_inline,fa_vector_end\n"
         ".globl fa_vector_leaf,fa_vector_inline,fa_vector_end\n"
+        ".hidden fa_vector_update,fa_vector_sector\n"
+        ".globl fa_vector_update,fa_vector_sector\n"
         "fa_vector_leaf:\n"
         " movl %edi,%edx\n sarl $31,%edx\n addl %edi,%edi\n xorl %edi,%edx\n"
         " movl %esi,%ecx\n sarl $31,%ecx\n addl %esi,%esi\n xorl %esi,%ecx\n"
@@ -96,14 +194,25 @@ __asm__(".pushsection .text.fa_vector,\"ax\",@progbits\n"
         // per axis. The continuation shifts RCX by six and tests bit RAX & 63.
         " movabsq $0x555555555555,%r11\n pdepq %r11,%rbx,%rax\n"
         " addq %r11,%r11\n pdepq %r11,%rcx,%rcx\n orq %rax,%rcx\n movq %rcx,%rax\n"
+        "fa_vector_update:\n"
+        // EBX/EAX feed RCX (bit) and RAX (word).
+        " movabsq $0x555555555555,%r11\n pdepq %r11,%rbx,%rcx\n"
+        " addq %r11,%r11\n pdepq %r11,%rax,%rax\n orq %rcx,%rax\n movq %rax,%rcx\n"
+        "fa_vector_sector:\n"
+        // ECX/EDX feed RSI (bit) and RDX (word).
+        " movabsq $0x555555555555,%r10\n pdepq %r10,%rcx,%rsi\n"
+        " addq %r10,%r10\n pdepq %r10,%rdx,%rdx\n orq %rsi,%rdx\n movq %rdx,%rsi\n"
         "fa_vector_end:\n .popsection\n");
 
 __attribute__((target("bmi2"))) static void vector_key(FaLoopFrame *f) {
+    int kind = vector_radar.variant.kind;
+    uint64_t xkey = kind == VR_SECTOR ? f->rcx : f->rbx;
+    uint64_t ykey = kind == VR_SECTOR ? f->rdx : kind == VR_UPDATE ? f->rax : f->rcx;
     uint64_t z;
     if (vector_radar.separate) {
         z = fa_radar_morton_key_bmi2((int32_t)f->rdi, (int32_t)f->rsi);
     } else {
-        z = _pdep_u64(f->rbx, 0x555555555555ULL) | _pdep_u64(f->rcx, 0xaaaaaaaaaaaaULL);
+        z = _pdep_u64(xkey, 0x555555555555ULL) | _pdep_u64(ykey, 0xaaaaaaaaaaaaULL);
     }
     if (cfg_radar_opt == 2) {
         uint64_t ref = 0;
@@ -112,8 +221,8 @@ __attribute__((target("bmi2"))) static void vector_key(FaLoopFrame *f) {
         } else {
             const uint64_t *table = (const uint64_t *)vector_radar.table;
             for (int i = 0; i < 3; ++i) {
-                uint64_t x = table[(f->rbx >> (8 * i)) & 255];
-                uint64_t y = table[(f->rcx >> (8 * i)) & 255];
+                uint64_t x = table[(xkey >> (8 * i)) & 255];
+                uint64_t y = table[(ykey >> (8 * i)) & 255];
                 ref |= (x | (y << 1)) << (16 * i);
             }
         }
@@ -121,23 +230,29 @@ __attribute__((target("bmi2"))) static void vector_key(FaLoopFrame *f) {
         if (ref != z) __atomic_fetch_add(&radar_stat_mismatch, 1, __ATOMIC_RELAXED);
         z = ref;
     }
-    f->rax = z;
-    if (!vector_radar.separate) f->rcx = z;
+    if (kind == VR_SECTOR)
+        f->rdx = f->rsi = z;
+    else {
+        f->rax = z;
+        if (!vector_radar.separate) f->rcx = z;
+    }
 }
 
 static int vector_install_key(FaVectorRadar *r) {
     FaLoopText t = r->text;
     if (!r->separate) {
-        size_t off = r->anchor + (0x35e - 0x1f5);
-        size_t end = off + (0x3ba - 0x35e);
+        size_t off = r->variant.kind ? r->variant.key : r->anchor + (0x35e - 0x1f5);
+        size_t end = off + (r->variant.kind ? r->variant.key_width : 0x3ba - 0x35e);
         if (!fa_loop_boundaries(t, off, end, end - off)) return 0;
         FaCodePatch patch = fa_loop_call(t.code + off, vector_key, t.code + end);
         if (cfg_radar_opt == 1) {
-            size_t n = (uintptr_t)fa_vector_end - (uintptr_t)fa_vector_inline;
+            const uint8_t *blocks[] = {fa_vector_inline, fa_vector_update, fa_vector_sector, fa_vector_end};
+            int idx = r->variant.kind == VR_UPDATE ? 1 : r->variant.kind == VR_SECTOR ? 2 : 0;
+            size_t n = (uintptr_t)blocks[idx + 1] - (uintptr_t)blocks[idx];
             if (n > end - off || end - off > sizeof(patch.bytes)) return 0;
             patch.len = end - off;
             memset(patch.bytes, 0x90, patch.len);
-            memcpy(patch.bytes, fa_vector_inline, n);
+            memcpy(patch.bytes, blocks[idx], n);
         }
         return fa_apply_patches(&patch, 1);
     }
@@ -151,14 +266,15 @@ static int vector_install_key(FaVectorRadar *r) {
         page[call.len] = 0xc3;
     }
     FaCodePatch patches[2];
-    for (int i = 0; i < 2; ++i) {
-        size_t off = r->anchor + ((i ? 0x48f : 0x2ec) - 0x163);
+    int count = r->variant.kind ? 1 : 2;
+    for (int i = 0; i < count; ++i) {
+        size_t off = r->variant.kind ? r->variant.key : r->anchor + ((i ? 0x48f : 0x2ec) - 0x163);
         if (!fa_loop_boundaries(t, off, off + 5, 5) ||
             !fa_rscan_patch_site(&patches[i], (uintptr_t)t.code + off, 5, (uintptr_t)page))
             goto fail;
         patches[i].bytes[0] = 0xe8;
     }
-    if (mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0 && fa_apply_patches(patches, 2)) return 1;
+    if (mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0 && fa_apply_patches(patches, count)) return 1;
 fail:
     munmap(page, 4096);
     return 0;
@@ -255,15 +371,28 @@ vector_select(const uint8_t *chart, const uint8_t *settings, uint64_t center, in
 
 static uintptr_t vector_resume, vector_selected, vector_hole;
 static void vector_scan(FaLoopFrame *f) {
-    int old = vector_radar.separate;
+    VectorVariant *v = &vector_radar.variant;
+    int old = !v->kind && vector_radar.separate;
     const uint8_t *chart = (const uint8_t *)(old ? f->r12 : f->rdi);
     const uint8_t *radar = (const uint8_t *)(old ? f->rbx : f->r13);
-    const uint8_t *surf = fa_rscan_read_ptr_at(radar, 0x78);
+    int sector = v->kind == VR_SECTOR, update = v->kind == VR_UPDATE;
+    int gcc = v->kind == VR_R13 || v->kind == VR_R15;
+    if (gcc) {
+        radar = (const uint8_t *)(v->kind == VR_R13 ? f->r13 : f->r15);
+        chart = (const uint8_t *)f->r9;
+    } else if (sector || update) {
+        radar = (const uint8_t *)(sector ? f->rbx : f->r12);
+        chart = (const uint8_t *)f->r14;
+    }
+    const uint8_t *surf = fa_rscan_read_ptr_at(radar, sector || update ? 0x70 : 0x78);
     const uint8_t *settings = fa_rscan_read_ptr_at(surf, old ? 0x48 : 0xd8);
     int radius = (int32_t)(old ? f->rcx : f->r10);
     uint8_t *bp = (uint8_t *)f->rbp;
     uint64_t center;
-    if (old)
+    if (gcc || sector || update) {
+        radius = (int32_t)(sector ? f->rdi : v->kind == VR_R15 ? f->r12 : f->r15);
+        memcpy(&center, bp - v->selected_slot, 8);
+    } else if (old)
         memcpy(&center, bp - 0x130, 8);
     else
         center = f->rbx;
@@ -280,7 +409,13 @@ static void vector_scan(FaLoopFrame *f) {
     }
     f->r11 = vector_resume;
     if (res.kind == 2) return;
-    if (old) {
+    if (gcc || sector || update) {
+        memcpy(bp - (res.kind ? v->hole_slot : v->selected_slot), &res.pos, 8);
+        if (update && res.kind) {
+            f->r13 = (uint32_t)res.pos;
+            f->r12 = res.pos >> 32;
+        }
+    } else if (old) {
         memcpy(bp - (res.kind ? 0x130 : 0x138), &res.pos, 8);
     } else {
         memcpy(bp - 0x60, &f->rdi, 8);
@@ -300,6 +435,8 @@ static void vector_verify(FaLoopFrame *f, int hole) {
     __atomic_fetch_add(&rscan_stats.vector_checked, 1, __ATOMIC_RELAXED);
     if (hole) __atomic_fetch_add(&rscan_stats.holes, 1, __ATOMIC_RELAXED);
     int slot = vector_radar.separate ? (hole ? 0x130 : 0x138) : (hole ? 0x80 : 0x40);
+    if (vector_radar.variant.kind)
+        slot = hole ? vector_radar.variant.hole_slot : vector_radar.variant.selected_slot;
     uint64_t pos;
     memcpy(&pos, (uint8_t *)f->rbp - slot, 8);
     FaRadarScanResult ord = tls_rscan_shadow.ord_res, col = tls_rscan_shadow.col_res;
@@ -308,12 +445,8 @@ static void vector_verify(FaLoopFrame *f, int hole) {
     if (col.pos != pos || col.kind != (unsigned)hole)
         __atomic_fetch_add(&rscan_stats.col_mismatch, 1, __ATOMIC_RELAXED);
 }
-static void vector_verify_selected(FaLoopFrame *f) {
-    vector_verify(f, 0);
-}
-static void vector_verify_hole(FaLoopFrame *f) {
-    vector_verify(f, 1);
-}
+static void vector_verify_selected(FaLoopFrame *f) { vector_verify(f, 0); }
+static void vector_verify_hole(FaLoopFrame *f) { vector_verify(f, 1); }
 
 static int vector_constant(uintptr_t addr, const int32_t *expected, size_t n) {
     return fa_image_contains(fa_main_image(), addr, n * 4, PF_R) && !memcmp((void *)addr, expected, n * 4);
@@ -370,8 +503,12 @@ static int vector_scan_match(const FaVectorRadar *r, size_t sites[3]) {
 
 static int vector_install_scan(const FaVectorRadar *r) {
     size_t sites[3];
-    if (!vector_scan_match(r, sites)) return 0;
-    const size_t widths[] = {8, r->separate ? 7 : 11, r->separate ? 7 : 8};
+    size_t widths[] = {8, r->separate ? 7 : 11, r->separate ? 7 : 8};
+    if (r->variant.kind) {
+        memcpy(sites, r->variant.sites, sizeof(sites));
+        memcpy(widths, r->variant.widths, sizeof(widths));
+    } else if (!vector_scan_match(r, sites))
+        return 0;
     for (int i = 0; i < 3; ++i)
         if (!fa_loop_boundaries(r->text, sites[i], sites[i] + widths[i], widths[i])) return 0;
     fa_rscan_init_tables();
@@ -391,7 +528,7 @@ static int vector_install_scan(const FaVectorRadar *r) {
         FaCodePatch call = fa_loop_header((const uint8_t *)pc, fns[i]);
         rs_bytes(&e, call.bytes, call.len);
         if (n == 1) {
-            // R11 is dead at this point on both verified layouts.
+            // All supported entries overwrite R11 before its next use.
             rs_bytes(&e, "\x41\xff\xe3", 3);
             vector_resume = rs_pc(&e);
         }
