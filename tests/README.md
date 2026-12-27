@@ -37,6 +37,23 @@ These tests load a private copy of the ELF segments without executing the game.
 They check the expected offsets and reject truncated or modified layouts.
 The runner skips the SIMD and radar cases when AVX2 or BMI2 is unavailable.
 
+For an in-game check on a machine with both AVX2 and BMI2, use the same binary
+and its accompanying game data. The optional second argument selects another
+library build.
+
+```bash
+make
+tests/factorio.sh /absolute/path/to/bin/x64/factorio
+```
+
+The script runs a 2,200-tick `--test-scenario` with isolated configuration,
+mods and output under `tests/build/`. It compares native Factorio with
+`FA_ALL_OPT=1`, a verification configuration and a Lab-only override.
+The all-features and verification runs use an effective `FA_EN_WINDOW_MIN`
+of 256 so the small test network dispatches real workers. The test compares 220 samples
+of consumer energy, research progress and radar progress, plus sector scan ticks
+and coordinates. It does not check the entire simulation checksum or use saves.
+
 ## Builds
 
 | Library | Purpose |
