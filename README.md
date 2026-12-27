@@ -1,5 +1,9 @@
 # factorio_alloc (falloc)
 
+> **Use this branch only with Factorio 2.1.28 on x86-64 Linux.** For other versions, use [main](https://github.com/rsttls/factorio_alloc/tree/main).
+>
+> **Set `FA_ALL_OPT=1` when launching Factorio.** The core allocator is the same as on `main`. The only difference for players is the extra electric network, entity update and radar optimizations. They are off by default.
+
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
 The project focuses on improving CPU cache locality, reducing memory translation overhead, and optimizing memory access patterns during simulation. It is particularly aimed at large factories, megabases, and complex modpacks such as Space Exploration and Space Age.
@@ -23,21 +27,37 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-In the initial Linux benchmarks (Factorio 2.1.28 headless, one unmodded save, Intel Core i7-12700KF and AMD Ryzen 5 5500), falloc delivered the following UPS improvements:
+Across four saves, the full set of optimizations improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
 
-| Configuration | vs glibc | vs best tested mimalloc |
-| :--- | ---: | ---: |
-| Core falloc (THP) | +20.60% | +4.96% |
-| Core falloc (1 GiB huge pages) | +21.22% | +5.50% |
-| falloc (huge pages + optional optimizations) | **+25.78%** | **+9.48%** |
+These results come from [Experiment 23](https://github.com/rsttls/factorio_alloc/blob/4512ed20252239ec5fc6e8b5156cb14baecc18a7/EXPERIMENTS.md?plain=1#L612) on experimental snapshot `b29e9e677787`. Each configuration ran twice for 2,000 ticks per save. Simulation checksums matched across all 40 runs for their respective saves.
 
-These are geometric means across the two CPUs. The optional settings in this table cover only `FA_HUGE_TEXT` and `FA_CB_OPT`. The mimalloc baseline is mimalloc 3.7 with huge pages and purging disabled, the fastest tested mimalloc configuration on both machines. All 160 benchmark runs produced matching simulation checksums.
+Both configurations used `FA_HUGE_TEXT=2` and `FA_CB_OPT=1` on Intel or `FA_CB_OPT=2` on AMD. The full configuration added the electric network, entity update and radar settings now selected by `FA_ALL_OPT=1`.
 
-See [benchmarks](docs/BENCHMARKS.md) for detailed per-CPU results, the save download and methodology. Extended benchmarks on internal saves can be found in the experimental branches.
+### Intel Core i7-12700KF
+
+| Save | Stock (glibc) UPS | `main` UPS | Full UPS | Full vs `main` | Full vs stock |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `clux-5M-prom-106` | 75.19 | 96.82 | 99.39 | +2.65% | +32.19% |
+| `dmb_abucnasty_2026_08_28` | 111.99 | 136.42 | 146.30 | +7.24% | +30.64% |
+| `mrx8024-8M-ammo` | 126.26 | 160.41 | 184.63 | +15.09% | +46.23% |
+| `mrx8024-8M-prom` | 47.23 | 61.80 | 65.69 | +6.29% | +39.06% |
+| **Geometric mean gain** | — | — | — | **+7.73%** | **+36.89%** |
+
+### AMD Ryzen 5 5500
+
+| Save | `main` UPS | Full UPS | Full vs `main` |
+| :--- | ---: | ---: | ---: |
+| `clux-5M-prom-106` | 62.27 | 64.16 | +3.04% |
+| `dmb_abucnasty_2026_08_28` | 90.14 | 98.43 | +9.20% |
+| `mrx8024-8M-ammo` | 102.55 | 125.04 | +21.93% |
+| `mrx8024-8M-prom` | 40.42 | 43.11 | +6.64% |
+| **Geometric mean gain** | — | — | **+9.98%** |
+
+Experiment 23 included stock Factorio only on Intel. The [earlier allocator benchmarks](docs/BENCHMARKS.md) compare falloc with glibc and mimalloc on both CPUs.
 
 ## Compatibility
 
-The core allocator is designed for x86-64 Linux and Factorio 1.1, 2.0 and 2.1, including stripped executables. Building requires GCC, GNU Make and glibc. Optional optimizations depend on executable layout and kernel capabilities; control behavior optimization targets Factorio 2.x.
+This branch targets Factorio 2.1.28 on x86-64 Linux only. Building requires GCC, GNU Make and glibc. Individual optimizations depend on CPU features, kernel support and the layout of the Factorio executable.
 
 ## Stability
 
@@ -58,7 +78,7 @@ falloc is loaded using `LD_PRELOAD`. It does not require modifying the Factorio 
 Clone the repository and build the library:
 
 ```bash
-git clone https://github.com/rsttls/factorio_alloc.git
+git clone --branch 2.1.28 https://github.com/rsttls/factorio_alloc.git
 cd factorio_alloc
 make
 ```
@@ -76,16 +96,10 @@ realpath libfactorio_alloc.so
 Open Factorio's properties in your Steam library and enter the following under **Launch Options**:
 
 ```bash
-LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
+FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 ```
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
-
-To enable all optional features, including the experimental ones, use the following launch options.
-
-```bash
-FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
-```
 
 Individual flags override the `FA_ALL_OPT=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
@@ -94,20 +108,10 @@ Individual flags override the `FA_ALL_OPT=1` defaults. See [configuration](docs/
 From your Factorio installation directory:
 
 ```bash
-LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
+FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
 ```
 
-To enable optional optimizations and allocator statistics (AMD example; use `FA_CB_OPT=1` on Intel):
-
-```bash
-FA_HUGE_TEXT=2 FA_CB_OPT=2 FA_STATS=1 \
-  LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
-  ./bin/x64/factorio
-```
-
-For headless servers, append your usual server arguments.
-
-The flags above are examples, not necessarily the optimal configuration for your system. See the configuration and benchmark sections for more information.
+For headless servers, append your usual server arguments. Add `FA_STATS=1` before the command to see which optimizations activated.
 
 ### Removing falloc
 
@@ -135,23 +139,14 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 - `FA_EOL_OPT` prefetches entities on the main thread while walking selected update lists.
 - `FA_RADAR_OPT` and `FA_RADAR_SCAN` use BMI2 for chart lookups and sector selection.
 
-The initial benchmarks used these optional settings.
-
-| CPU | Optional settings |
-| :--- | :--- |
-| AMD | `FA_CB_OPT=2 FA_HUGE_TEXT=2` |
-| Intel | `FA_CB_OPT=1 FA_HUGE_TEXT=2` |
-
-The initial benchmark batch did not compare CB1 and CB2 head-to-head on either CPU. Actual performance depends on your processor and save.
-
-See the [configuration reference](docs/CONFIGURATION.md) for all settings.
+Use `FA_ALL_OPT=1` to enable the full preset. Individual flags override the preset. See the [configuration reference](docs/CONFIGURATION.md) for exact values and hardware requirements.
 
 ## Documentation
 
 - [Huge-page configuration](docs/HUGE_PAGES.md) — configuring 1 GiB huge pages, memory requirements and important saving precautions.
 - [Configuration reference](docs/CONFIGURATION.md) — complete environment variable reference and tuning options.
 - [Technical internals](docs/INTERNALS.md) — allocator architecture, executable remapping and control behavior optimization.
-- [Benchmarks](docs/BENCHMARKS.md) — detailed performance results and benchmarking methodology.
+- [Benchmarks](docs/BENCHMARKS.md) — earlier allocator comparisons and methodology.
 - [Building and testing](docs/BUILDING.md) — advanced build options, portable builds and test suites.
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — common issues, compatibility and diagnostics.
 
