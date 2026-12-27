@@ -1,6 +1,6 @@
 # factorio_alloc (falloc)
 
-> **Use this branch only with Factorio 2.1.28 on x86-64 Linux.** For other versions, use [main](https://github.com/rsttls/factorio_alloc/tree/main).
+> **One x86-64 Linux library for Factorio 1.1.110, 2.0.77 and 2.1.28.** The `universal` branch detects supported code layouts at startup.
 >
 > **Set `FA_ALL_OPT=1` when launching Factorio.** The core allocator is the same as on `main`. The only difference for players is the extra electric network, entity update and radar optimizations. They are off by default.
 
@@ -27,9 +27,9 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-Across four saves, the full set of optimizations improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
+On Factorio **2.1.28**, across four saves, the full set of optimizations improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
 
-These results come from [Experiment 23](https://github.com/rsttls/factorio_alloc/blob/4512ed20252239ec5fc6e8b5156cb14baecc18a7/EXPERIMENTS.md?plain=1#L612) on experimental snapshot `b29e9e677787`. Each configuration ran twice for 2,000 ticks per save. Simulation checksums matched across all 40 runs for their respective saves.
+These historical results apply to the tested 2.1.28 snapshot only. They come from [Experiment 23](https://github.com/rsttls/factorio_alloc/blob/4512ed20252239ec5fc6e8b5156cb14baecc18a7/EXPERIMENTS.md?plain=1#L612) on experimental snapshot `b29e9e677787`. Each configuration ran twice for 2,000 ticks per save. Simulation checksums matched across all 40 runs for their respective saves.
 
 Both configurations used `FA_HUGE_TEXT=2` and `FA_CB_OPT=1` on Intel or `FA_CB_OPT=2` on AMD. The full configuration added the electric network, entity update and radar settings now selected by `FA_ALL_OPT=1`.
 
@@ -57,14 +57,22 @@ Experiment 23 included stock Factorio only on Intel. The [earlier allocator benc
 
 ## Compatibility
 
-This branch targets Factorio 2.1.28 on x86-64 Linux only. Building requires GCC, GNU Make and glibc. Individual optimizations depend on CPU features, kernel support and the layout of the Factorio executable.
+Build once with GCC, GNU Make and glibc. Use the same library for each game on a compatible CPU. The table shows which optimizations activated with `FA_ALL_OPT=1` on the tested Linux headless executables.
+
+| Factorio | Electric demand, sparse updates and workers | Entity lists | Radar lookup and search | Control behavior |
+|---|---|---:|---|---|
+| 1.1.110 | Yes | 6 | Yes | Native |
+| 2.0.77 | Yes | 8 | Yes | Optimized |
+| 2.1.28 | Yes | 8 | Yes | Optimized |
+
+The 1.1 build lacks the two asteroid lists. Its control behavior update also stays native on `main`. Energy requires AVX2 and radar requires BMI2. Other builds may use different layouts. Unrecognized hooks stay off independently. Use [`FA_STATS=1`](docs/TROUBLESHOOTING.md#compatibility-and-diagnostics) to check which ones installed.
 
 ## Stability
 
 falloc is split into a core memory allocator and optional optimizations, which have different risk profiles:
 
 - **Core allocator (default):** Pure `LD_PRELOAD` allocator with no binary patching or modification of Factorio's code. In addition to its own test suite (`make test`), it has been stress-tested on large non-Factorio workloads (including compiling the Linux kernel and Z3 proof suites) and verified for bit-identical Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The experimental energy, entity and radar paths have correctness tests for Factorio 2.1.28 on x86-64 Linux. See the [test instructions](tests/README.md#factorio-2128-correctness-checks) for coverage and limitations.
+- **Optional features** are disabled by default. `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory and require matching symbols and machine code. The energy, entity and radar paths have scenario tests on the three builds above. See the [test instructions](tests/README.md#factorio-correctness-checks) for coverage and limitations.
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
 This is still experimental software. Test on a copy of your save and compare simulation checksums and UPS before adopting it for long-term play.
@@ -75,11 +83,10 @@ falloc is loaded using `LD_PRELOAD`. It does not require modifying the Factorio 
 
 ### Building
 
-Clone the repository and build the library:
+Build the library from a checkout of the `universal` branch.
 
 ```bash
-git clone --branch 2.1.28 https://github.com/rsttls/factorio_alloc.git
-cd factorio_alloc
+git switch universal
 make
 ```
 
@@ -135,7 +142,7 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 
 - `FA_HUGE_TEXT`: remaps eligible executable segments using transparent huge pages (`1` for executable segments, `2` also for read-only segments).
 - `FA_CB_OPT`: batches control behavior updates (`1` temporal prefetching, `2` non-temporal body prefetching, `3` batching only). Primarily benefits circuit- and combinator-heavy Factorio 2.x factories.
-- `FA_EN_OPT`, `FA_EN_SPARSE` and `FA_EN_WINDOW` use AVX2 for energy demand, skip unchanged energy buffers under full power and distribute eligible groups across workers.
+- `FA_EN_OPT`, `FA_EN_SPARSE` and `FA_EN_WINDOW` use AVX2 for energy demand, skip unchanged energy buffers under full power and distribute eligible demand calculations across workers.
 - `FA_EOL_OPT` prefetches entities on the main thread while walking selected update lists.
 - `FA_RADAR_OPT` and `FA_RADAR_SCAN` use BMI2 for chart lookups and sector selection.
 

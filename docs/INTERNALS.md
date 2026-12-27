@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. The [`FA_ALL_OPT=1` preset](CONFIGURATION.md#optional-features) also enables the electric network, entity update and radar optimizations described below.
+The `universal` branch supports multiple x86-64 Linux layouts. It shares the core allocator, executable remapping and control behavior prefetching with `main`. The [`FA_ALL_OPT=1` preset](CONFIGURATION.md#optional-features) also enables the electric network, entity update and radar optimizations described below.
 
 ## Core allocator
 
@@ -54,7 +54,11 @@ Prefetch effectiveness depends on the CPU and the distribution of behaviors in t
 
 ## Electric networks
 
-The energy hooks require AVX2 and matching `ElectricSourceGroup::getDemand` and `useDemand` implementations. The preset requests three related optimizations.
+All three energy settings require AVX2. Startup checks the ELF symbols and the instructions at the demand and distribution loops. It leaves unsupported loops native.
+
+### Source groups on 2.1.28
+
+The preset requests three related optimizations for `ElectricSourceGroup::getDemand` and `useDemand`.
 
 - `FA_EN_OPT=1` processes four values at a time, skips zero-demand blocks and avoids redundant stores. Partial-power calculations keep multiplication and addition separate to preserve Factorio's rounding.
 - `FA_EN_SPARSE=1` records changed blocks during demand calculation. At full power, eligible groups can update just those blocks. If more than 25% of the blocks change, the default threshold sends the group through the dense path.
@@ -62,12 +66,22 @@ The energy hooks require AVX2 and matching `ElectricSourceGroup::getDemand` and 
 
 Sparse replay and parallel windows also need the network manager hook. Parallel windows require a recognized network layout. See [diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) to distinguish installation from actual use.
 
+### Source mappings on 1.1.110 and 2.0.77
+
+`ElectricSubNetwork::getDemand` accumulates a running sum across source mappings. Distribution is inside `ElectricNetwork::useDemand` on 1.1 and `ElectricSubNetwork::useDemand` on 2.0. The installer matches all four limited and unlimited arithmetic loops before changing any of them. Each match checks the compiled instructions, source stride, shared-list loads and branch destinations. The game retains control of shared sources, quality scaling, priority and statistics.
+
+- The AVX2 loops process four 64-byte sources together and preserve the order of every nonzero contribution. Multiplication and addition round separately.
+- At full power, sparse distribution checks buffers again just before use. Another network can have visited them since demand calculation. A bounded mask records which four-source blocks still need work.
+- A parallel window splits one contiguous range between workers. Workers return one result per source in scratch storage. The owner waits for all results, then writes buffers and adds demand to the incoming sum in native order. Small ranges, ranges above 131,072 sources and concurrent callers use the serial path.
+
 ## Entity updates
 
-With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The Lab loop also checks energy and handles deactivation. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
+With `FA_EOL_OPT=2`, the installer checks up to eight entity update loops. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The 2.1.28 Lab bridge also checks energy and handles deactivation. On 1.1 and 2.0 the installer changes only prefetch hints after a sentinel check. The original loop updates the iterator and calls the entity. The 1.1 build has no asteroids or asteroid collectors. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
 
 ## Radar
 
-Both radar hooks require BMI2. `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.
+Both radar hooks require BMI2. On 2.1.28, `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.
 
-The [Factorio correctness scenario](../tests/README.md#factorio-2128-correctness-checks) compares selected energy values, research progress and radar events against native Factorio.
+On 1.1 and 2.0 the pending-bit check is part of `Radar::update`. The library recognizes a separate Morton key function or an inline lookup. The sector search accounts for signed column and row origins and 32-bit or 64-bit scan ticks. A column pass tracks the earliest missing sector by native ring rank. Both native exits handle chart requests, chunk creation and events. Unsupported radii and searches crossing the map boundary continue in the original loop.
+
+The [Factorio correctness scenario](../tests/README.md#factorio-correctness-checks) compares selected energy values, research progress and radar events against native Factorio.

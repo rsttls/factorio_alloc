@@ -2,7 +2,7 @@
 
 [Back to README](../README.md) · [Configuration reference](CONFIGURATION.md) · [Huge-page guide](HUGE_PAGES.md)
 
-For the **Factorio 2.1.28** branch, see the [four-save comparison in the README](../README.md#performance). It compares the full settings now selected by `FA_ALL_OPT=1` against `main` with control behavior prefetching and executable remapping enabled.
+For historical **Factorio 2.1.28** results, see the [four-save comparison in the README](../README.md#performance). It compares the full settings now selected by `FA_ALL_OPT=1` against `main` with control behavior prefetching and executable remapping enabled.
 
 This page preserves an earlier, single-save comparison of the RC allocator with glibc and mimalloc. Its only optional features were `FA_CB_OPT` and `FA_HUGE_TEXT`. The results below exclude the energy, entity and radar optimizations.
 

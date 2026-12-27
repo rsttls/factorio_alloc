@@ -1,6 +1,6 @@
 # factorio_alloc tests
 
-This branch targets Factorio 2.1.28 on x86-64 Linux. The [game launch preset](../README.md#quick-start) is `FA_ALL_OPT=1`. Start the tests without inherited `LD_PRELOAD` or `FA_*` settings so the runner can select each configuration. Set `FA_TEST_FACTORIO` only for the optional executable checks below.
+The `universal` branch supports multiple x86-64 Linux layouts. The [game launch preset](../README.md#quick-start) is `FA_ALL_OPT=1`. Start the tests without inherited `LD_PRELOAD` or `FA_*` settings so the runner can select each configuration. Set `FA_TEST_FACTORIO` only for the optional executable checks below.
 The runner never lets a test claim 1 GiB huge pages unless the test is about
 huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
@@ -25,11 +25,11 @@ is still the old default of 65530 raise it with
 `cases/` holds the test programs, `lib/` the shared headers and the test build
 of the allocator.
 
-## Factorio 2.1.28 correctness checks
+## Factorio correctness checks
 
-The standard suites work without a game installation. Older Factorio code snippets in decoder tests are regression fixtures only.
+The standard suites work without a game installation.
 To also check the entity loops and electric network decoder against a **local
-Linux 2.1.28 executable with symbols**, run the following from the repository root.
+Linux 1.1.110, 2.0.77 or 2.1.28 executable with symbols**, run the following from the repository root.
 
 ```bash
 FA_TEST_FACTORIO=/absolute/path/to/bin/x64/factorio make -C tests opts
@@ -41,7 +41,26 @@ The runner skips the SIMD and radar cases when AVX2 or BMI2 is unavailable.
 
 For an in-game check on a machine with both AVX2 and BMI2, use the same binary
 and its accompanying game data. The optional second argument selects another
-library build.
+library build. Both runners use isolated settings, mods and output under
+`tests/build/`. They compare samples with an unmodified run of the same version.
+They do not load user saves or check the entire simulation checksum.
+
+### Factorio 1.1.110 and 2.0.77
+
+```bash
+make
+tests/legacy.sh /absolute/path/to/bin/x64/factorio
+```
+
+These releases lack `--test-scenario`. The runner starts a private server on
+IPv4 loopback with public and LAN visibility disabled. It sends `/quit` once
+the scenario completes. A temporary test mod supplies two additional radar
+radii to exercise both search exits and native fallback. The runner compares
+220 samples from 640 consumers, research and radar progress, and eight sector
+events. It checks the preset with a lower worker threshold, diagnostic modes,
+standalone radar search modes, four-thread energy work and each entity mask bit.
+
+### Factorio 2.1.28
 
 ```bash
 make
@@ -51,7 +70,7 @@ tests/factorio.sh /absolute/path/to/bin/x64/factorio
 The script runs a 2,200-tick `--test-scenario` with isolated configuration,
 mods and output under `tests/build/`. It compares native Factorio with
 `FA_ALL_OPT=1`, a verification configuration and a Lab-only override.
-All three preloaded runs use `FA_POOL_GB=-1` and `FA_STATS=2`. The preset and verification runs lower the effective `FA_EN_WINDOW_MIN` from 4,096 to 256 so the small test network dispatches real workers. The test compares 220 samples of consumer energy, research progress and radar progress, plus sector scan ticks and coordinates. It does not check the entire simulation checksum or use saves.
+All three preloaded runs use `FA_POOL_GB=-1` and `FA_STATS=2`. The preset and verification runs lower the effective `FA_EN_WINDOW_MIN` from 4,096 to 256 so the small test network dispatches real workers. The test compares 220 samples of consumer energy, research progress and radar progress, plus sector scan ticks and coordinates.
 
 ## Builds
 
@@ -111,7 +130,8 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks. Working update functions are accepted in three layouts and refused when they make another call, pass other arguments, skip a behavior or touch other memory |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
-| `eol_opt` | entity loop signatures, changed instructions, truncation, Lab deactivation and energy updates, optional checks of all eight 2.1.28 loops |
+| `eol_opt` | entity loop signatures, changed instructions, truncation, Lab deactivation and energy updates, optional checks of older prefetch hints and all eight 2.1.28 loops |
+| `en_mapping` | randomized contiguous source arrays, partial power, full buffers, scalar tails, sparse distribution and ordered two- to four-thread demand |
 | `en_sparse` | dense and sparse energy results, partial-power rounding, vector tails, changed parameters and replay verification |
 | `en_window` | network traversal, subnetwork boundaries, worker dispatch and replay in modes 1, 3, 4 and 5, fork and thread cleanup |
 | `radar_opt`, `radar_scan` | chart lookup stub, Morton keys, ordered and column scans, map boundaries and native fallback |
