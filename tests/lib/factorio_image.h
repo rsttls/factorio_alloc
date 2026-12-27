@@ -79,7 +79,7 @@ static int load_factorio_image(TestImage *out) {
     return 1;
 
 invalid:
-    fprintf(stderr, "Invalid Factorio 2.1.28 ELF or missing symbols in %s\n", path);
+    fprintf(stderr, "Invalid Factorio ELF or missing symbols in %s\n", path);
     exit(1);
 }
 

@@ -49,6 +49,46 @@ static void test_thread_exit(void) {
     }
 }
 
+static void test_mapping_elf(TestImage *im, uint8_t *gd, size_t gd_len) {
+    int (*find)(const uint8_t *,size_t,int,int,size_t *) =
+        dlsym(RTLD_DEFAULT,"fa_test_mapping_match");
+    if (!find) die("missing mapping decoder");
+    uint8_t *ud = NULL;
+    size_t ud_len = 0;
+    int old = 0;
+    for (size_t i = 0; i < im->count; ++i) {
+        const Elf64_Sym *s = im->symbols + i;
+        if (ELF64_ST_TYPE(s->st_info) != STT_FUNC) continue;
+        const char *name = im->names + s->st_name;
+        if (!strcmp(name, "_ZN15ElectricNetwork9useDemandEdM18ElectricSubNetworkNS0_19EnergySourceMappingERSt6vectorIfSaIfEE.part.0"))
+            old = 1;
+        else if (strcmp(name, "_ZN18ElectricSubNetwork9useDemandEdRNS_19EnergySourceMappingER7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE"))
+            continue;
+        ud = im->image + s->st_value;
+        ud_len = s->st_size;
+        break;
+    }
+    if (!ud) die("missing distribution loop");
+    for (int k = 0; k < 4; ++k) {
+        uint8_t *p = k < 2 ? gd : ud;
+        size_t len = k < 2 ? gd_len : ud_len;
+        size_t off, ignored;
+        if (!find(p,len,old,k,&off) || off < 5 || off+29 >= len) die("mapping match failed");
+        if (find(p,off+28,old,k,&ignored)) die("accepted truncated mapping loop");
+        p[off+8] ^= 1;
+        if (find(p,len,old,k,&ignored)) die("accepted changed arithmetic");
+        p[off+8] ^= 1;
+        // A branch from outside the loop into the call header must veto it.
+        uint8_t saved[5];
+        memcpy(saved,p,5);
+        p[0] = 0xe9;
+        int32_t rel = (int32_t)off+1-5;
+        memcpy(p+1,&rel,4);
+        if (find(p,len,old,k,&ignored)) die("accepted interior branch");
+        memcpy(p,saved,5);
+    }
+}
+
 static void test_real_elf_decoder(void) {
     TestImage im;
     if (!load_factorio_image(&im)) return;
@@ -58,6 +98,11 @@ static void test_real_elf_decoder(void) {
         const Elf64_Sym *sym = &im.symbols[i];
         if (ELF64_ST_TYPE(sym->st_info) != STT_FUNC) continue;
         const char *name = im.names + sym->st_name;
+        if (!strcmp(name, "_ZN18ElectricSubNetwork9getDemandERNS_19EnergySourceMappingE")) {
+            test_mapping_elf(&im,im.image + sym->st_value,sym->st_size);
+            unload_factorio_image(&im);
+            return;
+        }
         if (!strcmp(name, "_ZN22ElectricNetworkManager6updateEj")) {
             enm_addr = (uintptr_t)im.image + sym->st_value;
             enm_len = sym->st_size;

@@ -61,3 +61,10 @@ double fa_test_mapping(void *src, size_t count, double sum, double param,
     en_window_par_active = window != 0;
     return use ? en_mapping_sparse(&m) : en_mapping_demand(&m, sum);
 }
+
+int fa_test_mapping_match(const uint8_t *code, size_t len, int old, int k, size_t *off) {
+    FaCodePatch p;
+    if (!en_mapping_find((FaLoopText){code,len},old,k,&p)) return 0;
+    *off = p.addr - (uintptr_t)code;
+    return 1;
+}
