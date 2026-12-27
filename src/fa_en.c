@@ -396,127 +396,6 @@ __attribute__((target("avx2"))) static double fa_esg_gd_branchless(void *g) {
 __attribute__((target("avx2"))) static void   fa_esg_ud_nopf(void *g, double f, void *s) { fa_esg_usedemand_impl(g, f, s, 0); }
 __attribute__((target("avx2"))) static void   fa_esg_ud_pf(void *g, double f, void *s)   { fa_esg_usedemand_impl(g, f, s, 1); }
 
-__attribute__((target("avx2")))
-static void fa_esg_useprod_avx2(void *g_ptr, double factor, void *stats_ptr) {
-    if (!(factor > 0.0)) return;
-    uint8_t *g = (uint8_t *)g_ptr;
-    const uint32_t sb_off  = fa_en.sources_beg_off;
-    const uint32_t se_off  = fa_en.sources_end_off;
-    const uint32_t buf_off = fa_en.src_buf_off;
-    const uint32_t ol_off  = fa_en.out_limit_off;
-    const uint32_t pt_off  = fa_en.prod_total_off;
-    const uint32_t sp_off  = fa_en.stats_prod_off;
-
-    double limit = *(const double *)(g + ol_off);
-    if (limit == 0.0) goto prod_epilogue;
-
-    uint8_t *p   = *(uint8_t **)(g + sb_off);
-    uint8_t *end = *(uint8_t **)(g + se_off);
-    const __m256d vzero   = _mm256_setzero_pd();
-    const __m256d vfactor = _mm256_set1_pd(factor);
-    const __m256d vlimit  = _mm256_set1_pd(limit);
-
-    if (limit == DBL_MAX) {
-        if (factor == 1.0) {
-            while (p + 192 <= end) {
-                __m256d vbuf = _mm256_setr_pd(
-                    *(const double *)(p + buf_off),
-                    *(const double *)(p + 48 + buf_off),
-                    *(const double *)(p + 96 + buf_off),
-                    *(const double *)(p + 144 + buf_off));
-                fa_esg_ud_condstore_4(p, buf_off, vbuf, vzero);
-                p += 192;
-            }
-            while (p < end) {
-                double b = *(const double *)(p + buf_off);
-                fa_esg_ud_store_if_changed(p, buf_off, b, 0.0);
-                p += 48;
-            }
-        } else {
-            while (p + 192 <= end) {
-                __m256d vbuf = _mm256_setr_pd(
-                    *(const double *)(p + buf_off),
-                    *(const double *)(p + 48 + buf_off),
-                    *(const double *)(p + 96 + buf_off),
-                    *(const double *)(p + 144 + buf_off));
-                __m256d vnew = _mm256_sub_pd(vbuf, _mm256_mul_pd(vbuf, vfactor));
-                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
-                p += 192;
-            }
-            while (p < end) {
-                double b = *(const double *)(p + buf_off);
-                double nb = b - (b * factor);
-                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
-                p += 48;
-            }
-        }
-    } else {
-        if (factor == 1.0) {
-            while (p + 192 <= end) {
-                __m256d vbuf = _mm256_setr_pd(
-                    *(const double *)(p + buf_off),
-                    *(const double *)(p + 48 + buf_off),
-                    *(const double *)(p + 96 + buf_off),
-                    *(const double *)(p + 144 + buf_off));
-                __m256d vnew = _mm256_max_pd(_mm256_sub_pd(vbuf, vlimit), vzero);
-                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
-                p += 192;
-            }
-            while (p < end) {
-                double b = *(const double *)(p + buf_off);
-                double nb = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(b - limit), _mm_setzero_pd()));
-                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
-                p += 48;
-            }
-        } else {
-            while (p + 192 <= end) {
-                __m256d vbuf = _mm256_setr_pd(
-                    *(const double *)(p + buf_off),
-                    *(const double *)(p + 48 + buf_off),
-                    *(const double *)(p + 96 + buf_off),
-                    *(const double *)(p + 144 + buf_off));
-                __m256d vnew = _mm256_sub_pd(vbuf, _mm256_mul_pd(_mm256_min_pd(vbuf, vlimit), vfactor));
-                fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
-                p += 192;
-            }
-            while (p < end) {
-                double b = *(const double *)(p + buf_off);
-                double t = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(b), _mm_set_sd(limit)));
-                double nb = b - (t * factor);
-                fa_esg_ud_store_if_changed(p, buf_off, b, nb);
-                p += 48;
-            }
-        }
-    }
-
-prod_epilogue:
-    {
-        float total_f = (float)(*(const double *)(g + pt_off) * factor);
-        float *slot = ((en_flatmap_sub_fn)fa_en.flatmap_sub_fn)((uint8_t *)stats_ptr + sp_off,
-                                                                 g + fa_en.entity_id_off);
-        *slot += total_f;
-        *(double *)(g + pt_off) = -1.0;
-    }
-}
-
-static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
-    uintptr_t page = addr & ~4095ULL;
-    size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    uint8_t *dst = (uint8_t *)addr;
-    dst[0] = 0xff;
-    dst[1] = 0x25;
-    dst[2] = 0;
-    dst[3] = 0;
-    dst[4] = 0;
-    dst[5] = 0;
-    uint64_t taddr = (uint64_t)(uintptr_t)target;
-    memcpy(dst + 6, &taddr, 8);
-    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
-    __builtin___clear_cache((char *)addr, (char *)(addr + 14U));
-    return 1;
-}
-
 // ============================================================================
 // Sparse Full-Power Energy Updates (FA_EN_SPARSE)
 // ============================================================================
@@ -2350,54 +2229,59 @@ __attribute__((target("avx2"))) static double fa_esg_gd_sparse(void *g) {
             return wsum;
         }
     }
-    if (__builtin_expect(en_window_diag_active, 0)) {
-        EnSparseCtx *ctx = tls_en_sp_ctx;
-        if (ctx && ctx->depth == 1 && ctx->win_cur_mgr != NULL) {
-            EnWinDiagCtx *wd = en_win_diag;
-            if (!ctx->win_walked) {
-                ctx->win_walked = 1;
-                wd = en_win_get_diag();
-                if (wd) {
-                    uint64_t tw0 = en_rdtsc();
-                    en_win_diag_walk(wd, ctx->win_cur_mgr);
-                    wd->last_walk_cyc = en_rdtsc() - tw0;
-                }
-            }
-            if (wd) {
-                if (wd->pred_idx < wd->pred_count && wd->pred_groups[wd->pred_idx] == g) wd->seq_match++;
-                else wd->seq_mismatch++;
-                wd->pred_idx++;
-                const uint8_t *gb = (const uint8_t *)g;
-                if (*(gb + fa_en.drain_applied_off) != 0) wd->da_nonzero_at_gd++;
-                const uint8_t *sb = *(const uint8_t *const *)(gb + fa_en.sources_beg_off);
-                const uint8_t *se = *(const uint8_t *const *)(gb + fa_en.sources_end_off);
-                uint64_t ns = (se >= sb) ? (uint64_t)((size_t)(se - sb) / 48U) : 0ULL;
-                int b = en_win_gd_bkt(ns);
-                uint64_t t0 = en_rdtsc();
-                double r = fa_esg_gd_sparse_impl(g, cfg_en_opt != 3, 0, 0);
-                uint64_t dt = en_rdtsc() - t0;
-                wd->gd_cyc += dt;
-                wd->gd_calls_bkt[b]++;
-                wd->gd_cyc_bkt[b] += dt;
-                return r;
-            }
-        }
-    }
-    return fa_esg_gd_sparse_impl(g, cfg_en_opt != 3, 0, 0);
+    return fa_esg_gd_sparse_impl(g, cfg_en_opt != 3, 0, cfg_en_sparse == 2);
 }
-__attribute__((target("avx2"))) static double fa_esg_gd_sparse_diag(void *g) { return fa_esg_gd_sparse_impl(g, 1, 0, 1); }
-__attribute__((target("avx2"))) static void   fa_esg_ud_sparse_pf(void *g, double f, void *s) {
-    if (__builtin_expect(en_window_diag_active, 0)) {
-        EnWinDiagCtx *wd = en_win_diag;
-        if (wd) {
-            uint64_t t0 = en_rdtsc();
-            fa_esg_ud_sparse_impl(g, f, s, 1, 0);
-            wd->ud_cyc += (en_rdtsc() - t0);
-            return;
-        }
-    }
+
+__attribute__((target("avx2"))) static void fa_esg_ud_sparse_pf(void *g, double f, void *s) {
     fa_esg_ud_sparse_impl(g, f, s, 1, 0);
 }
+
+// Wrap whichever demand functions were selected. Window diagnostics also
+// work without sparse replay and with the sparse verifier enabled.
+static en_getdemand_fn en_diag_getdemand;
+static en_usedemand_fn en_diag_usedemand;
+
+static double fa_esg_gd_window_diag(void *g) {
+    EnSparseCtx *ctx = tls_en_sp_ctx;
+    if (!ctx || ctx->depth != 1 || !ctx->win_cur_mgr) return en_diag_getdemand(g);
+
+    EnWinDiagCtx *wd = en_win_get_diag();
+    if (!wd) return en_diag_getdemand(g);
+    if (!ctx->win_walked) {
+        ctx->win_walked = 1;
+        uint64_t tw0 = en_rdtsc();
+        en_win_diag_walk(wd, ctx->win_cur_mgr);
+        wd->last_walk_cyc = en_rdtsc() - tw0;
+    }
+    if (wd->pred_idx < wd->pred_count && wd->pred_groups[wd->pred_idx] == g) wd->seq_match++;
+    else wd->seq_mismatch++;
+    wd->pred_idx++;
+    const uint8_t *gb = (const uint8_t *)g;
+    if (*(gb + fa_en.drain_applied_off) != 0) wd->da_nonzero_at_gd++;
+    const uint8_t *sb = *(const uint8_t *const *)(gb + fa_en.sources_beg_off);
+    const uint8_t *se = *(const uint8_t *const *)(gb + fa_en.sources_end_off);
+    uint64_t ns = se > sb ? (uint64_t)(se - sb) / 48U : 0ULL;
+    int b = en_win_gd_bkt(ns);
+    uint64_t t0 = en_rdtsc();
+    double r = en_diag_getdemand(g);
+    uint64_t dt = en_rdtsc() - t0;
+    wd->gd_cyc += dt;
+    wd->gd_calls_bkt[b]++;
+    wd->gd_cyc_bkt[b] += dt;
+    return r;
+}
+
+static void fa_esg_ud_window_diag(void *g, double f, void *s) {
+    EnSparseCtx *ctx = tls_en_sp_ctx;
+    if (!ctx || ctx->depth != 1 || !ctx->win_cur_mgr || !ctx->win_walked) {
+        en_diag_usedemand(g, f, s);
+        return;
+    }
+    uint64_t t0 = en_rdtsc();
+    en_diag_usedemand(g, f, s);
+    en_win_diag->ud_cyc += en_rdtsc() - t0;
+}
+
 __attribute__((target("avx2"))) static void   fa_esg_ud_sparse_nopf(void *g, double f, void *s) { fa_esg_ud_sparse_impl(g, f, s, 0, 0); }
 __attribute__((target("avx2"))) static void   fa_esg_ud_sparse_diag(void *g, double f, void *s) { fa_esg_ud_sparse_impl(g, f, s, 0, 1); }
 
@@ -2453,95 +2337,59 @@ static void fa_en_sparse_format_stats(char *buf, size_t cap) {
 }
 
 static void install_en_detours(void) {
-    if (!cfg_target_proc || (cfg_en_opt <= 0 && cfg_en_sparse <= 0 && cfg_en_window <= 0)) return;
-    if (!fa_en.gd_valid || !fa_en.ud_valid || !fa_has_avx2()) return;
+    if (!cfg_target_proc || !fa_en.gd_valid || !fa_en.ud_valid || !fa_has_avx2()) return;
+
+    int sparse = cfg_en_sparse && fa_en.enm_upd_valid;
+    int window = cfg_en_window && fa_en.enm_upd_valid && fa_en.win_valid;
+    if (sparse || window) {
+        en_orig_enm_upd = (en_enm_upd_fn)fa_build_trampoline(fa_en.enm_upd_addr, fa_en.enm_upd_len);
+        if (!en_orig_enm_upd) sparse = window = 0;
+    }
+    if (!cfg_en_opt && !sparse && !window) return;
+
     en_orig_getdemand = (en_getdemand_fn)fa_build_trampoline(fa_en.gd_addr, fa_en.gd_len);
     en_orig_usedemand = (en_usedemand_fn)fa_build_trampoline(fa_en.ud_addr, fa_en.ud_len);
-    if (!en_orig_getdemand || !en_orig_usedemand) return;
+    if (!en_orig_getdemand || !en_orig_usedemand) goto fail;
 
-    if (cfg_en_sparse > 0 && fa_en.enm_upd_valid) {
-        en_orig_enm_upd = (en_enm_upd_fn)fa_build_trampoline(fa_en.enm_upd_addr, fa_en.enm_upd_len);
-        if (en_orig_enm_upd) {
-            en_getdemand_fn gd_fn = (cfg_en_sparse == 2) ? fa_esg_gd_sparse_diag : fa_esg_gd_sparse;
-            en_usedemand_fn ud_fn = (cfg_en_sparse == 2) ? fa_esg_ud_sparse_diag
-                                  : ((cfg_en_sparse == 3) ? fa_esg_ud_sparse_nopf : fa_esg_ud_sparse_pf);
-            if (fa_patch_entry_jmp(fa_en.gd_addr, (void *)gd_fn) &&
-                fa_patch_entry_jmp(fa_en.ud_addr, (void *)ud_fn) &&
-                fa_patch_entry_jmp(fa_en.enm_upd_addr, (void *)fa_enm_update_wrap)) {
-                en_detour_active = 1;
-                en_sparse_active = 1;
-                if (cfg_en_window == 2 && fa_en.win_valid) {
-                    en_window_active = 1;
-                    en_window_diag_active = 1;
-                } else if ((cfg_en_window == 1 || cfg_en_window == 3 || cfg_en_window == 4 || cfg_en_window == 5) &&
-                           fa_en.win_valid) {
-                    en_window_active = 1;
-                    en_window_par_active = 1;
-                }
-                if (cfg_en_opt == 4 && fa_en.up_valid) {
-                    if (fa_patch_entry_jmp(fa_en.up_addr, (void *)&fa_esg_useprod_avx2)) {
-                        en_prod_active = 1;
-                    }
-                }
-                return;
-            }
-        }
-        if (cfg_en_opt <= 0) {
-            if (cfg_stats) {
-                static const char msg[] = "[FA] warn: en_sparse detour failed, skipped\n";
-                fa_write_stderr(msg, sizeof(msg) - 1);
-            }
-            return;
-        }
+    en_getdemand_fn gd = cfg_en_opt == 3 ? fa_esg_gd_branchless :
+                         cfg_en_opt == 2 ? fa_esg_gd_zskip_pf : fa_esg_gd_zskip;
+    en_usedemand_fn ud = cfg_en_opt == 2 ? fa_esg_ud_pf : fa_esg_ud_nopf;
+    if (sparse) {
+        gd = fa_esg_gd_sparse;
+        ud = cfg_en_sparse == 2 ? fa_esg_ud_sparse_diag :
+             cfg_en_sparse == 3 ? fa_esg_ud_sparse_nopf : fa_esg_ud_sparse_pf;
+    }
+    if (window && cfg_en_window == 2) {
+        en_diag_getdemand = gd;
+        en_diag_usedemand = ud;
+        gd = fa_esg_gd_window_diag;
+        ud = fa_esg_ud_window_diag;
     }
 
-    en_getdemand_fn gd_fn = (cfg_en_opt == 3) ? fa_esg_gd_branchless
-                          : ((cfg_en_opt == 2) ? fa_esg_gd_zskip_pf : fa_esg_gd_zskip);
-    en_usedemand_fn ud_fn = (cfg_en_opt == 2) ? fa_esg_ud_pf : fa_esg_ud_nopf;
+    FaCodePatch patches[3] = {
+        fa_entry_patch(fa_en.gd_addr, (void *)gd),
+        fa_entry_patch(fa_en.ud_addr, (void *)ud),
+        fa_entry_patch(fa_en.enm_upd_addr, (void *)fa_enm_update_wrap)
+    };
+    if (!fa_apply_patches(patches, (sparse || window) ? 3U : 2U)) goto fail;
+    en_detour_active = 1;
+    en_sparse_active = sparse;
+    en_window_active = window;
+    en_window_diag_active = window && cfg_en_window == 2;
+    en_window_par_active = window && cfg_en_window != 2;
+    return;
 
-    if (fa_patch_entry_jmp(fa_en.gd_addr, (void *)gd_fn) &&
-        fa_patch_entry_jmp(fa_en.ud_addr, (void *)ud_fn)) {
-        en_detour_active = 1;
-        if (fa_en.enm_upd_valid && fa_en.win_valid) {
-            if (cfg_en_window == 2) {
-                en_orig_enm_upd = (en_enm_upd_fn)fa_build_trampoline(fa_en.enm_upd_addr, fa_en.enm_upd_len);
-                if (en_orig_enm_upd && fa_patch_entry_jmp(fa_en.enm_upd_addr, (void *)fa_enm_update_wrap)) {
-                    en_window_active = 1;
-                    en_window_diag_active = 1;
-                }
-            } else if (cfg_en_window == 1 || cfg_en_window == 3 || cfg_en_window == 4 || cfg_en_window == 5) {
-                en_orig_enm_upd = (en_enm_upd_fn)fa_build_trampoline(fa_en.enm_upd_addr, fa_en.enm_upd_len);
-                if (en_orig_enm_upd && fa_patch_entry_jmp(fa_en.enm_upd_addr, (void *)fa_enm_update_wrap)) {
-                    en_window_active = 1;
-                    en_window_par_active = 1;
-                }
-            }
-        }
-        if (cfg_en_opt == 4 && fa_en.up_valid) {
-            if (fa_patch_entry_jmp(fa_en.up_addr, (void *)&fa_esg_useprod_avx2)) {
-                en_prod_active = 1;
-            }
-        }
-    } else if (cfg_stats) {
-        static const char msg[] = "[FA] warn: en detour mprotect failed, skipped\n";
+fail:
+    if (en_orig_getdemand) munmap((void *)en_orig_getdemand, 4096);
+    if (en_orig_usedemand) munmap((void *)en_orig_usedemand, 4096);
+    if (en_orig_enm_upd) munmap((void *)en_orig_enm_upd, 4096);
+    if (cfg_stats) {
+        static const char msg[] = "[FA] warn: en detour failed, skipped\n";
         fa_write_stderr(msg, sizeof(msg) - 1);
     }
 }
 
 #ifdef FA_TESTING
-void fa_test_en_setup_prod(uintptr_t flatmap_fn) {
-    fa_en.sources_beg_off = 0x28U;
-    fa_en.sources_end_off = 0x30U;
-    fa_en.src_buf_off     = 0x20U;
-    fa_en.out_limit_off   = 0x50U;
-    fa_en.prod_total_off  = 0x80U;
-    fa_en.stats_prod_off  = 0x18U;
-    fa_en.entity_id_off   = 0x08U;
-    fa_en.flatmap_sub_fn  = flatmap_fn;
-}
-void fa_test_esg_useprod(void *g, double factor, void *stats) {
-    fa_esg_useprod_avx2(g, factor, stats);
-}
 void fa_test_en_sparse_setup(uintptr_t flatmap_fn, int thresh) {
     fa_en.drain_applied_off = 0x90U;
     fa_en.drain_off         = 0x58U;

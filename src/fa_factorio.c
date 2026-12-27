@@ -2087,7 +2087,6 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_goocb_thn = NULL;
     const SymEntry *s_gd = NULL;
     const SymEntry *s_ud = NULL;
-    const SymEntry *s_up = NULL;
     const SymEntry *s_fm = NULL;
     const SymEntry *s_enm_upd = NULL;
     const SymEntry *s_eol = NULL;
@@ -2117,8 +2116,6 @@ static void fa_factorio_discover(void) {
             s_gd = &sym_table[i];
         } else if (!s_ud && strcmp(name, "_ZN19ElectricSourceGroup9useDemandEdR31ElectricNetworkStatisticsBuffer") == 0) {
             s_ud = &sym_table[i];
-        } else if (!s_up && strcmp(name, "_ZN19ElectricSourceGroup13useProductionEdR31ElectricNetworkStatisticsBuffer") == 0) {
-            s_up = &sym_table[i];
         } else if (!s_fm && strcmp(name, "_ZN7FlatMapI13IDWithQualityI2IDI15EntityPrototypetEEfSt4lessIvEE17private_subscriptERKS4_") == 0) {
             s_fm = &sym_table[i];
         } else if (!s_enm_upd && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
@@ -2176,7 +2173,7 @@ static void fa_factorio_discover(void) {
         }
     }
 
-    if (s_gd && s_ud && s_fm) {
+    if ((cfg_en_opt || cfg_en_sparse || cfg_en_window) && s_gd && s_ud && s_fm) {
         uintptr_t gd_addr = exe_load_bias + (uintptr_t)s_gd->start;
         size_t    gd_len  = (size_t)(s_gd->end - s_gd->start);
         uintptr_t ud_addr = exe_load_bias + (uintptr_t)s_ud->start;
@@ -2253,15 +2250,15 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                           fa_cbm.goocb_red_off, fa_cbm.goocb_grn_off);
         }
     }
-    if ((cfg_en_opt > 0 || cfg_en_sparse > 0) && (size_t)n < cap) {
+    if ((cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0) && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "[FA DISCOVER] en:gd=%d,ud=%d,enm=%d\n",
                       fa_en.gd_valid, fa_en.ud_valid, fa_en.enm_upd_valid);
     }
     if (cfg_en_window > 0 && (size_t)n < cap) {
         n += snprintf(buf + n, cap - (size_t)n,
-                      "[FA DISCOVER] enw:win=%d,up=%d,gd_m=0x%x,nc_m=0x%x\n",
-                      fa_en.win_valid, fa_en.up_valid,
+                      "[FA DISCOVER] enw:win=%d,gd_m=0x%x,nc_m=0x%x\n",
+                      fa_en.win_valid,
                       fa_en.prio_gd_mask, fa_en.prio_nocall_mask);
     }
     if (cfg_eol_opt > 0 && (size_t)n < cap) {

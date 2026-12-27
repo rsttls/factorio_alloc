@@ -56,7 +56,8 @@ static int ensure_init(void) {
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 3) cfg_en_opt = 0;
         if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
-        if (cfg_en_sparse_thresh < 1 || cfg_en_sparse_thresh > 100) cfg_en_sparse_thresh = 25;
+        if (cfg_en_sparse_thresh < 1) cfg_en_sparse_thresh = 1;
+        if (cfg_en_sparse_thresh > 100) cfg_en_sparse_thresh = 100;
         if (cfg_en_window < 0 || cfg_en_window > 5) cfg_en_window = 0;
         if (cfg_en_window_min < 256) cfg_en_window_min = 256;
         if (cfg_en_window_min > 65536) cfg_en_window_min = 65536;

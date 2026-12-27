@@ -231,7 +231,6 @@ static int            cfg_en_window_min     = 4096;
 static int            en_window_active      = 0;
 static int            en_window_diag_active = 0;
 static int            en_window_par_active  = 0;
-static int            en_prod_active        = 0;
 static int            cfg_eol_opt      = 0;  // 0=off, 1=6-list AMAC, 2=8-list AMAC, 3=8-list deep AMAC
 static int            cfg_eol_mask     = 0;  // optional bitmask override (bits 0..7)
 static int            eol_opt_count    = 0;
@@ -405,12 +404,6 @@ typedef struct {
     uint32_t  src_bsz_off;
     int       gd_valid;
     int       ud_valid;
-    uintptr_t up_addr;
-    size_t    up_len;
-    uint32_t  out_limit_off;
-    uint32_t  prod_total_off;
-    uint32_t  stats_prod_off;
-    int       up_valid;
     uintptr_t enm_upd_addr;
     size_t    enm_upd_len;
     int       enm_upd_valid;
@@ -538,10 +531,9 @@ static int fa_has_prefetchw(void) {
 }
 
 static int fa_has_avx2(void) {
-    unsigned a, b, c, d;
-    if (__get_cpuid_max(0, NULL) < 7U) return 0;
-    __cpuid_count(7, 0, a, b, c, d);
-    return (b & bit_AVX2) != 0;
+    // The compiler runtime also checks OSXSAVE and XCR0 for YMM state.
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") != 0;
 }
 
 static int fa_has_bmi2(void) {
