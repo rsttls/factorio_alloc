@@ -609,6 +609,34 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 23 — Full 4-save benchmark: `glibc` vs `main` vs `full_stack` (`+ FA_RADAR_SCAN=4`)
+- **Snapshot:** `b29e9e677787` (`2×2000`, all 4 saves, `FA_STATS=0`, `--perf none --timings none`, `tests=skipped`, builds passed, **100% checksum match** across all runs).
+- **Flags:**
+  - `glibc`: unmodified Factorio (Intel only; `FA_*` omitted).
+  - `main`: `FA_HUGE_TEXT=2 FA_CB_OPT={1 Intel, 2 AMD}`.
+  - `full_stack`: `FA_HUGE_TEXT=2 FA_CB_OPT={1 Intel, 2 AMD} FA_EN_OPT=1 FA_EOL_OPT=2 FA_EN_SPARSE=1 FA_RADAR_OPT=1 FA_EN_WINDOW=1 FA_RADAR_SCAN=4`.
+- **Intel (i7-12700KF, `CB_OPT=1`, session `20261227T002641Z-303138374099`, `24/24 complete`, 15m34s):**
+
+| Save | `glibc` (CV) | `main_cb1_ht2` (CV) | `full_stack` (CV) | `main` vs `glibc` | `full_stack` vs `main` | `full_stack` vs `glibc` |
+|---|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `75.19` (`0.06%`) | `96.82` (`0.02%`) | `99.39` (`0.02%`) | `+28.77%` | `+2.65%` | `+32.19%` |
+| `dmb_abucnasty_2026_08_28` | `111.99` (`0.09%`) | `136.42` (`0.06%`) | `146.30` (`0.13%`) | `+21.81%` | `+7.24%` | `+30.64%` |
+| `mrx8024-8M-ammo` | `126.26` (`0.17%`) | `160.41` (`0.07%`) | `184.63` (`0.01%`) | `+27.05%` | `+15.09%` | `+46.23%` |
+| `mrx8024-8M-prom` | `47.23` (`0.05%`) | `61.80` (`0.07%`) | `65.69` (`0.04%`) | `+30.83%` | `+6.29%` | `+39.06%` |
+| **Geomean** | — | — | — | **`+27.07%`** | **`+7.73%`** | **`+36.89%`** |
+
+- **AMD (Ryzen 5 5500, `CB_OPT=2`, no glibc, session `20261227T005239Z-846ebbdd1508`, `16/16 complete`, 13m33s):**
+
+| Save | `main_cb2_ht2` (CV) | `full_stack` (CV) | `full_stack` vs `main` |
+|---|---:|---:|---:|
+| `clux-5M-prom-106` | `62.27` (`0.13%`) | `64.16` (`0.09%`) | `+3.04%` |
+| `dmb_abucnasty_2026_08_28` | `90.14` (`0.41%`) | `98.43` (`0.47%`) | `+9.20%` |
+| `mrx8024-8M-ammo` | `102.55` (`1.04%`) | `125.04` (`0.33%`) | `+21.93%` |
+| `mrx8024-8M-prom` | `40.42` (`0.20%`) | `43.11` (`0.13%`) | `+6.64%` |
+| **Geomean** | — | — | **`+9.98%`** |
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
