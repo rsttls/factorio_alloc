@@ -667,6 +667,55 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 25 — `FA_EOL_WIN`: Sliding-Window Inline Pipeline + State-Gated 2-Hop Prefetching — **WON (+1.17%–+1.60% AMD, +0.89% Intel)**
+- **Commit:** `6114701` (`src/fa_eol_win.c`, `src/fa_factorio.c`, `src/fa_eol.c`, `src/fa_alloc.c`, `src/fa_types.h`, `factorio_alloc.c`, `tests/cases/eol_win.c`).
+- **Idea:** Zero-table, zero-thread replacement for Exp 24 (`FA_EOL_DYN`). Keeps a register-resident sliding window (`w1..w4` for `K=4`, `w1..w6` for `K=6`) over Factorio's live intrusive entity list while always loading `n1 = *(void *const *)cur` fresh and writing `*iter_ptr = n1` (re-priming only when `n1 != w1`). Adds state-gated `Inserter` 1-hop prefetching (dynamically decoded `fa_ins_st`: `flags_off=0x1c4`, `held_cnt_off=0x150`, `live_sz_off=0x21a`, `pickup_off=0x198`, `drop_off=0x1d0`, `es_off=0x258`, `cb_off=0x260`), missing hot body lines (`+0x0c0`, `+0x200`), and a 3-stage inline 2-hop pipeline (`w3` body → `w2` active 1-hop target → `w1` fresh vtable-dispatched `TransportLine + 0x40`, `Container::inventory`, or `CraftingMachine` `Inventory::data`).
+- **Modes (`FA_EOL_WIN`, default `0`):** `0`=off, `1`=Inserter `K=4`, `2`=Inserter `K=6`, `3`=Inserter `K=4` + state-gated 1-hop + `+0x0c0/+0x200`, `4`=Inserter `K=4` + state-gated 3-stage 2-hop, `5`=all-8 `K=4` + Inserter mode 4, `6`=all-8 `K=4` (no 2-hop), `7`=diag (mode 4 + counters).
+- **Unit tests:** `make && make portable` (`-Wall -Wextra -Werror`) clean, `check_prologue.sh` `ok`, `PASS eol_win` (`FA_SYM=1` and `FA_SYM=0`).
+- **Stage A1 — Intel diagnostic (`20261228T095714Z-a23545ca5292`, `1×300`, all 4 saves, `FA_STATS=2`, `--tests none`, `8/8` complete):**
+  - Clean decode on all 4 saves: `win:v=1(on=1,m=7,err=0,flg=0x1c4,cnt=0x150,lsz=0x21a,dv=1,bl=0xd8/0x100,tl=0x10)`.
+  - **`rp=0` reprimes across all `8,487,846` live Inserter visits**; 100% checksum match.
+  - Even with `FA_STATS=2` diag counters: **`+0.64%` geomean** (`clux +1.08%`, `abucnasty +0.44%`, `ammo +0.62%`, `8M-prom +0.44%`).
+- **Stage A2 — Intel clean mode ablation (`20261228T100025Z-211067e01869`, `1×600`, `clux` + `8M-prom`, `FA_STATS=0`, `--timings all --perf none --tests none`, `14/14` complete, 100% checksum match):**
+
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean |
+|---|---|---:|---:|---:|
+| `run0` | `ctrl` (`FA_EOL_WIN=0`) | `97.62` (`+0.00%`) | `64.49` (`+0.00%`) | `+0.00%` |
+| `run1` | `win1_k4` (`K=4` pure) | `97.70` (`+0.08%`) | `64.47` (`-0.02%`) | `+0.03%` |
+| `run2` | `win2_k6` (`K=6` pure) | `97.63` (`+0.01%`) | `64.41` (`-0.12%`) | `-0.05%` |
+| `run3` | `win3_state` (`+state +0x0c0/0x200`) | `98.10` (`+0.49%`) | `64.79` (`+0.46%`) | `+0.48%` |
+| **`run4`** | **`win4_2hop` (`+3-stage 2-hop`)** | **`98.94` (`+1.35%`)** | **`64.76` (`+0.42%`)** | **`+0.89%`** |
+| `run5` | `win5_all8_2hop` (`all8 + 2-hop`) | `98.78` (`+1.19%`) | `64.84` (`+0.54%`) | `+0.86%` |
+| `run6` | `win6_all8` (`all8`, no 2-hop) | `97.83` (`+0.21%`) | `64.52` (`+0.06%`) | `+0.13%` |
+
+- **Stage B — 2-host `CB_OPT=1` confirmation (`20261228T100603Z-54036ce8f578`, `2×1500`, `clux` + `8M-prom`, `FA_STATS=0`, `40/40` complete, 100% checksum match):**
+
+| Host | Config | `clux` UPS | `8M-prom` UPS | Geomean vs `run0` | Incremental |
+|---|---|---:|---:|---:|---:|
+| AMD | `run0` (`rc_cb1_eol2`) | `63.73` | `41.58` | `+0.00%` | — |
+| AMD | `run1` (`rc_cb1_eol2 + WIN=4`) | `64.89` (`+1.82%`) | `41.85` (`+0.65%`) | `+1.24%` | **`+1.24%`** |
+| AMD | `run2` (`full_stack_cb1`) | `64.08` (`+0.55%`) | `42.86` (`+3.06%`) | `+1.80%` | — |
+| **AMD** | **`run3` (`full_stack_cb1 + WIN=4`)** | **`65.27` (`+2.41%`)** | **`43.44` (`+4.46%`)** | **`+3.43%`** | **`+1.60%`** |
+| AMD | `run4` (`full_stack_cb1 + WIN=5`) | `64.79` (`+1.66%`) | `43.27` (`+4.05%`) | `+2.85%` | `+1.03%` |
+| Intel | `run0` (`rc_cb1_eol2`) | `99.47` | `63.32` | `+0.00%` | — |
+| Intel | `run1` (`rc_cb1_eol2 + WIN=4`) | `100.79` (`+1.32%`) | `63.59` (`+0.43%`) | `+0.87%` | **`+0.87%`** |
+| Intel | `run2` (`full_stack_cb1`) | `99.40` (`-0.08%`) | `66.01` (`+4.25%`) | `+2.06%` | — |
+| **Intel** | **`run3` (`full_stack_cb1 + WIN=4`)** | **`100.62` (`+1.15%`)** | **`66.37` (`+4.82%`)** | **`+2.97%`** | **`+0.89%`** |
+| Intel | `run4` (`full_stack_cb1 + WIN=5`) | `100.67` (`+1.21%`) | `66.39` (`+4.84%`) | `+3.01%` | `+0.93%` |
+
+- **Stage C — AMD `CB_OPT=2` confirmation (`20261228T102207Z-3732281c9d20`, AMD, `2×1500`, `clux` + `8M-prom`, `FA_STATS=0`, `16/16` complete):**
+
+| Run | Config | `clux` UPS | `8M-prom` UPS | Geomean vs `run0` | Incremental |
+|---|---|---:|---:|---:|---:|
+| `run0` | `rc_cb2_eol2` | `63.74` | `41.46` | `+0.00%` | — |
+| `run1` | `rc_cb2_eol2 + WIN=4` | `64.65` (`+1.44%`) | `41.96` (`+1.21%`) | `+1.32%` | **`+1.32%`** |
+| `run2` | `full_stack_cb2` | `64.25` (`+0.81%`) | `43.12` (`+4.00%`) | `+2.39%` | — |
+| **`run3`** | **`full_stack_cb2 + WIN=4`** | **`65.31` (`+2.46%`)** | **`43.43` (`+4.74%`)** | **`+3.59%`** | **`+1.17%`** |
+
+- **Decision:** **BIG UNIVERSAL WIN** — **`FA_EOL_WIN=4`** exceeds the `+0.6%` standalone branch bar on both AMD (`+1.24%` / `+1.32%` over `rc`, **`+1.60%` / `+1.17%`** stacked) and Intel (`+0.87%` over `rc`, **`+0.89%`** stacked), with 0 reprimes and 100% deterministic checksums. Ready for standalone branch promotion when requested.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
