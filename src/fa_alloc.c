@@ -58,6 +58,9 @@ static int ensure_init(void) {
         cfg_scout_cpu    = env_flag("FA_SCOUT_CPU",    -1);
         cfg_eol_opt      = target_proc ? env_flag("FA_EOL_OPT", 0) : 0;
         cfg_eol_trace    = target_proc ? env_flag("FA_EOL_TRACE", 0) : 0;
+        cfg_eol_dyn      = target_proc ? env_flag("FA_EOL_DYN", 0) : 0;
+        cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
+        cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
         {
             const char *em = target_proc ? getenv("FA_EOL_MASK") : NULL;
             cfg_eol_mask = (em && *em) ? (uint32_t)strtoul(em, NULL, 0) : 0U;
@@ -99,6 +102,9 @@ static int ensure_init(void) {
         if (cfg_scout < 0 || cfg_scout > 5) cfg_scout = 0;
         if (cfg_eol_opt < 0 || cfg_eol_opt > 6) cfg_eol_opt = 0;
         if (cfg_eol_trace < 0 || cfg_eol_trace > 5) cfg_eol_trace = 0;
+        if (cfg_eol_dyn < 0 || cfg_eol_dyn > 5) cfg_eol_dyn = 0;
+        if (cfg_eol_dyn_period < 4) cfg_eol_dyn_period = 4;
+        if (cfg_eol_dyn_period > 4096) cfg_eol_dyn_period = 4096;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
         if (cfg_cb_batch > 128) cfg_cb_batch = 128;
         if (cfg_cb_d1 < 0) cfg_cb_d1 = 0;
@@ -149,7 +155,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -474,6 +480,7 @@ static void atfork_child(void) {
     scout_started = 0;
     fa_en_window_atfork_child();
     fa_craft_atfork_child();
+    fa_eol_dyn_atfork_child();
     scout_shutting_down = 0;
     scout_shared.state = 0;
     uint32_t held = atfork_held;
@@ -514,7 +521,7 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
         if (cfg_cb_opt > 0) install_cbm_detour();
@@ -541,6 +548,7 @@ static void on_load(void) {
 __attribute__((destructor))
 static void on_exit_stats(void) {
     fa_scout_shutdown();
+    fa_eol_dyn_shutdown();
     fa_en_window_shutdown();
     if ((uintptr_t)tls_wtls_ptr > 1ULL) {
         if (__atomic_load_n(&wtls_key_ready, __ATOMIC_ACQUIRE)) {
@@ -611,6 +619,11 @@ static void on_exit_stats(void) {
         char tbuf[512];
         fa_eol_trace_format_stats(tbuf, sizeof(tbuf));
         if (tbuf[0]) fa_write_stderr(tbuf, strlen(tbuf));
+    }
+    if (cfg_stats >= 2 && (eol_dyn_active || cfg_eol_dyn > 0)) {
+        char dybuf[1024];
+        fa_eol_dyn_format_stats(dybuf, sizeof(dybuf));
+        if (dybuf[0]) fa_write_stderr(dybuf, strlen(dybuf));
     }
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);

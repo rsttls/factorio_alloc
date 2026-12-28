@@ -3139,6 +3139,111 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
     return 1;
 }
 
+static int fa_decode_eol_dyn(const uint8_t *belt_fn, size_t belt_len,
+                             const uint8_t *cont_fn, size_t cont_len,
+                             const uint8_t *craft_fn, size_t craft_len,
+                             uintptr_t craft_addr, FaDynInfo *out) {
+    out->valid = 0U;
+    out->fail_step = 0U;
+    out->belt_left_off = 0U;
+    out->belt_right_off = 0U;
+    out->cont_inv_off = 0U;
+    out->craft_src_inv_off = 0U;
+    out->craft_res_inv_off = 0U;
+    out->craft_mod_inv_off = 0U;
+    out->craft_trash_inv_off = 0U;
+
+    // 1. TransportBeltConnectable::getTransportLine(uint8_t)
+    //    mov $left_off, %eax; cmp $1, %esi; je ...; cmp $2, %esi; jne ...; mov $right_off, %eax
+    if (!belt_fn || belt_len < 28U) { out->fail_step = 1U; return 0; }
+    {
+        size_t p = 0;
+        if (belt_fn[p] == 0xf3 && belt_fn[p + 1] == 0x0f && belt_fn[p + 2] == 0x1e && belt_fn[p + 3] == 0xfa) p += 4;
+        uint32_t left = 0, right = 0;
+        int found_l = 0, found_r = 0;
+        for (size_t i = p; i + 6U <= belt_len && i < p + 64U; i++) {
+            if (!found_l && belt_fn[i] == 0xb8 &&
+                i + 8U <= belt_len && belt_fn[i + 5] == 0x83 && belt_fn[i + 6] == 0xfe && belt_fn[i + 7] == 0x01) {
+                memcpy(&left, belt_fn + i + 1, 4);
+                found_l = 1;
+            } else if (found_l && !found_r && belt_fn[i] == 0x83 && belt_fn[i + 1] == 0xfe && belt_fn[i + 2] == 0x02 &&
+                       i + 10U <= belt_len && belt_fn[i + 5] == 0xb8) {
+                memcpy(&right, belt_fn + i + 6, 4);
+                found_r = 1;
+                break;
+            }
+        }
+        if (!found_l || !found_r || left == 0U || left >= 0x400U || right == 0U || right >= 0x400U || left == right) {
+            out->fail_step = 2U;
+            return 0;
+        }
+        out->belt_left_off = left;
+        out->belt_right_off = right;
+    }
+
+    // 2. ContainerEntity::getInventory(uint8_t)
+    //    cmp $1, %esi; jne ...; mov disp32(%rdi), %rax
+    if (!cont_fn || cont_len < 16U) { out->fail_step = 3U; return 0; }
+    {
+        uint32_t inv_off = 0;
+        int found = 0;
+        for (size_t i = 0; i + 12U <= cont_len && i < 48U; i++) {
+            if (cont_fn[i] == 0x83 && cont_fn[i + 1] == 0xfe && cont_fn[i + 2] == 0x01 &&
+                cont_fn[i + 3] == 0x75 && cont_fn[i + 5] == 0x48 && cont_fn[i + 6] == 0x8b && cont_fn[i + 7] == 0x87) {
+                memcpy(&inv_off, cont_fn + i + 8, 4);
+                found = 1;
+                break;
+            }
+        }
+        if (!found || inv_off == 0U || inv_off >= 0x400U) {
+            out->fail_step = 4U;
+            return 0;
+        }
+        out->cont_inv_off = inv_off;
+    }
+
+    // 3. CraftingMachine::getInventory(uint8_t)
+    //    lea -2(%rsi), %eax; cmp $6, %eax; ja ...; lea jt(%rip), %rcx; movslq (%rcx,%rax,4), %rax; add %rcx, %rax; jmp *%rax
+    if (!craft_fn || craft_len < 48U) { out->fail_step = 5U; return 0; }
+    {
+        uintptr_t jt_addr = 0;
+        for (size_t i = 0; i + 18U <= craft_len && i < 64U; i++) {
+            if (craft_fn[i] == 0x8d && craft_fn[i + 1] == 0x46 && craft_fn[i + 2] == 0xfe &&
+                craft_fn[i + 3] == 0x83 && craft_fn[i + 4] == 0xf8 && craft_fn[i + 5] == 0x06) {
+                for (size_t j = i + 6U; j + 7U <= craft_len && j < i + 20U; j++) {
+                    if (craft_fn[j] == 0x48 && craft_fn[j + 1] == 0x8d && craft_fn[j + 2] == 0x0d) {
+                        int32_t rel = 0;
+                        memcpy(&rel, craft_fn + j + 3, 4);
+                        jt_addr = craft_addr + j + 7U + (intptr_t)rel;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        if (!jt_addr) { out->fail_step = 6U; return 0; }
+        const int32_t *jt = (const int32_t *)jt_addr;
+        // Inventory IDs relative to 2: src=2 (0), res=3 (1), mod=4 (2), trash=8 (6)
+        int idxs[4] = { 0, 1, 2, 6 };
+        uint32_t offs[4] = { 0, 0, 0, 0 };
+        for (int k = 0; k < 4; k++) {
+            uintptr_t tgt = jt_addr + (intptr_t)jt[idxs[k]];
+            if (tgt < craft_addr || tgt + 7U > craft_addr + craft_len) { out->fail_step = 7U; return 0; }
+            const uint8_t *cp = (const uint8_t *)tgt;
+            if (cp[0] != 0x48 || cp[1] != 0x81 || cp[2] != 0xc7) { out->fail_step = 8U; return 0; }
+            memcpy(&offs[k], cp + 3, 4);
+            if (offs[k] == 0U || offs[k] >= 0x400U) { out->fail_step = 9U; return 0; }
+        }
+        out->craft_src_inv_off   = offs[0];
+        out->craft_res_inv_off   = offs[1];
+        out->craft_mod_inv_off   = offs[2];
+        out->craft_trash_inv_off = offs[3];
+    }
+
+    out->valid = 1U;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -3198,6 +3303,9 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_craft_cur = NULL;
     const SymEntry *s_craft_spd = NULL;
     const SymEntry *s_craft_anim = NULL;
+    const SymEntry *s_dyn_belt = NULL;
+    const SymEntry *s_dyn_cont = NULL;
+    const SymEntry *s_dyn_craft = NULL;
     const SymEntry *s_znwm = NULL;
     const SymEntry *s_ins_loader = NULL;
     const SymEntry *s_ins_create = NULL;
@@ -3264,6 +3372,12 @@ static void fa_factorio_discover(void) {
             s_craft_spd = &sym_table[i];
         } else if (!s_craft_anim && strcmp(name, "_ZN15CraftingMachine20updateAnimationStateEd") == 0) {
             s_craft_anim = &sym_table[i];
+        } else if (!s_dyn_belt && strcmp(name, "_ZN24TransportBeltConnectable16getTransportLineEh") == 0) {
+            s_dyn_belt = &sym_table[i];
+        } else if (!s_dyn_cont && strcmp(name, "_ZN15ContainerEntity12getInventoryEh") == 0) {
+            s_dyn_cont = &sym_table[i];
+        } else if (!s_dyn_craft && strcmp(name, "_ZN15CraftingMachine12getInventoryEh") == 0) {
+            s_dyn_craft = &sym_table[i];
         } else if (!s_znwm && strcmp(name, "_Znwm") == 0) {
             s_znwm = &sym_table[i];
         } else if (!s_ins_loader && strcmp(name, coloc_loader_syms[COLOC_INSERTER]) == 0) {
@@ -3490,6 +3604,26 @@ static void fa_factorio_discover(void) {
         fa_craft.vptr_silo  = fa_craft_ztv_silo;
         (void)fa_craft_decode_binary(&fa_craft);
     }
+    fa_dyn.valid = 0U;
+    fa_dyn.fail_step = 0U;
+    if (cfg_eol_dyn > 0 && s_dyn_belt && s_dyn_cont && s_dyn_craft) {
+        uintptr_t b_addr = exe_load_bias + (uintptr_t)s_dyn_belt->start;
+        size_t    b_len  = (size_t)(s_dyn_belt->end - s_dyn_belt->start);
+        uintptr_t c_addr = exe_load_bias + (uintptr_t)s_dyn_cont->start;
+        size_t    c_len  = (size_t)(s_dyn_cont->end - s_dyn_cont->start);
+        uintptr_t m_addr = exe_load_bias + (uintptr_t)s_dyn_craft->start;
+        size_t    m_len  = (size_t)(s_dyn_craft->end - s_dyn_craft->start);
+        fa_dyn.belt_fn_addr  = b_addr;
+        fa_dyn.belt_fn_len   = b_len;
+        fa_dyn.cont_fn_addr  = c_addr;
+        fa_dyn.cont_fn_len   = c_len;
+        fa_dyn.craft_fn_addr = m_addr;
+        fa_dyn.craft_fn_len  = m_len;
+        (void)fa_decode_eol_dyn((const uint8_t *)b_addr, b_len,
+                                (const uint8_t *)c_addr, c_len,
+                                (const uint8_t *)m_addr, m_len,
+                                m_addr, &fa_dyn);
+    }
     if (s_znwm && s_ins_loader) {
         uintptr_t znwm_addr = exe_load_bias + (uintptr_t)s_znwm->start;
         uintptr_t ld_addr = exe_load_bias + (uintptr_t)s_ins_loader->start;
@@ -3544,7 +3678,8 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_sp_opt == 0 && cfg_cn_opt == 0 && cfg_ln_opt == 0 &&
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
          cfg_radar_scan == 0 &&
-         cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0)) {
+         cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0 &&
+         cfg_eol_dyn == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -3653,6 +3788,16 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "eol_tr:req=%d,on=%d,ld=%d",
                       cfg_eol_trace, eol_trace_active, eol_trace_load_hook_ok);
+    }
+    if (cfg_eol_dyn > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "dyn:v=%d(on=%d,m=%d,p=%d,err=%u,bl=0x%x/0x%x,tl=0x%x,ci=0x%x,cm=0x%x/0x%x)",
+                      fa_dyn.valid, eol_dyn_active, cfg_eol_dyn, cfg_eol_dyn_period,
+                      (unsigned)fa_dyn.fail_step, fa_dyn.belt_left_off, fa_dyn.belt_right_off,
+                      fa_dyn.belt_tl_off, fa_dyn.cont_inv_off,
+                      fa_dyn.craft_src_inv_off, fa_dyn.craft_res_inv_off);
     }
     if (cfg_en_window > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

@@ -46,6 +46,7 @@
 #include "src/fa_phase.c"
 #include "src/fa_eol.c"
 #include "src/fa_eol_trace.c"
+#include "src/fa_eol_dyn.c"
 #include "src/fa_sp.c"
 #include "src/fa_cn.c"
 #include "src/fa_ln.c"

@@ -261,6 +261,43 @@ static int            eol_trace_active = 0;
 static int            eol_trace_load_hook_ok = 0;
 static uint64_t       eol_trace_owner_gen = 1ULL;
 static int            eol_trace_in_progress = 0;
+static int            cfg_eol_dyn      = 0;  // 0=off, 1=diag, 2=vert, 3=horiz, 4=hybrid, 5=multi-vert
+static int            cfg_eol_dyn_period = 128; // ticks between lazy scout rebuilds [4..4096]
+static int            cfg_eol_dyn_cpu  = -1; // optional CPU pin override
+static int            eol_dyn_active   = 0;
+
+typedef struct {
+    uintptr_t vt_tbelt;
+    uintptr_t vt_ubelt;
+    uintptr_t vt_splitter;
+    uintptr_t vt_tline;
+    uintptr_t vt_container;
+    uintptr_t vt_logi_container;
+    uintptr_t vt_asm;
+    uintptr_t vt_fur;
+    uintptr_t vt_silo;
+    uintptr_t belt_fn_addr;
+    size_t    belt_fn_len;
+    uintptr_t cont_fn_addr;
+    size_t    cont_fn_len;
+    uintptr_t craft_fn_addr;
+    size_t    craft_fn_len;
+    uint32_t  belt_left_off;
+    uint32_t  belt_right_off;
+    uint32_t  belt_tl_off;
+    uint32_t  cont_inv_off;
+    uint32_t  craft_src_inv_off;
+    uint32_t  craft_res_inv_off;
+    uint32_t  craft_mod_inv_off;
+    uint32_t  craft_trash_inv_off;
+    uint8_t   belt_tl_discovered;
+    uint8_t   valid;
+    uint8_t   fail_step;
+} FaDynInfo;
+
+static FaDynInfo fa_dyn;
+static int   eol_dyn_init(void);
+static void *eol_dyn_pick_fn(int idx);
 static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
 static int            sp_opt_active    = 0;
 static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTick + SignalMapping::operator+= AVX2

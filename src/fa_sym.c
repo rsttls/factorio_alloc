@@ -102,6 +102,15 @@ static void sym_init(void) {
     fa_craft_ztv_asm = 0;
     fa_craft_ztv_fur = 0;
     fa_craft_ztv_silo = 0;
+    fa_dyn.vt_tbelt = 0;
+    fa_dyn.vt_ubelt = 0;
+    fa_dyn.vt_splitter = 0;
+    fa_dyn.vt_tline = 0;
+    fa_dyn.vt_container = 0;
+    fa_dyn.vt_logi_container = 0;
+    fa_dyn.vt_asm = 0;
+    fa_dyn.vt_fur = 0;
+    fa_dyn.vt_silo = 0;
     for (size_t i = 0; i < nsyms; i++) {
         uint8_t st_type = ELF64_ST_TYPE(syms[i].st_info);
         if (st_type == STT_FUNC &&
@@ -116,10 +125,25 @@ static void sym_init(void) {
                 fa_cbm_ins_ztv_size = (size_t)syms[i].st_size;
             } else if (strcmp(oname, "_ZTV17AssemblingMachine") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_asm = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_dyn.vt_asm = fa_craft_ztv_asm;
             } else if (strcmp(oname, "_ZTV7Furnace") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_fur = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_dyn.vt_fur = fa_craft_ztv_fur;
             } else if (strcmp(oname, "_ZTV10RocketSilo") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_silo = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_dyn.vt_silo = fa_craft_ztv_silo;
+            } else if (strcmp(oname, "_ZTV13TransportBelt") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_tbelt = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV15UndergroundBelt") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_ubelt = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV8Splitter") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_splitter = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV13TransportLine") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_tline = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV15ContainerEntity") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_container = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV17LogisticContainer") == 0 && syms[i].st_size >= 32U) {
+                fa_dyn.vt_logi_container = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             }
             if (fa_inv.nvtable < 16U &&
                 (strcmp(oname, "_ZTV9Inventory") == 0 ||

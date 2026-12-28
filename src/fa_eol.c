@@ -1497,12 +1497,18 @@ static void install_eol_opt_detours(void) {
         if ((mask & (1U << i)) && br[i].valid) {
             void *fn = deep ? fns_d3[i] : (use_w ? fns_d2w[i] : fns_d2[i]);
             if (i == EOL_IDX_INSERTER && !deep && !use_w) {
-                if (cfg_eol_trace > 0 && eol_trace_init()) {
+                if (cfg_eol_dyn > 0 && eol_dyn_init()) {
+                    void *dfn = eol_dyn_pick_fn(i);
+                    if (dfn) fn = dfn;
+                } else if (cfg_eol_trace > 0 && eol_trace_init()) {
                     void *tfn = eol_trace_pick_fn(cfg_stats >= 2);
                     if (tfn) fn = tfn;
                 } else if (cfg_phase_eol_pf && cfg_phase_diag) fn = (void *)&fa_eol_inserter_d2_2a0_diag;
                 else if (cfg_phase_eol_pf)              fn = (void *)&fa_eol_inserter_d2_2a0;
                 else if (cfg_phase_diag)                fn = (void *)&fa_eol_inserter_d2_diag;
+            } else if (!deep && !use_w && cfg_eol_dyn == 5 && eol_dyn_init()) {
+                void *dfn = eol_dyn_pick_fn(i);
+                if (dfn) fn = dfn;
             }
             ok += install_eol_one_bridge(&br[i], fn);
         }

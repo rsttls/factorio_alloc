@@ -564,3 +564,39 @@ uint16_t fa_test_slab_bias(const void *p) {
 #include "fa_test_layout.c"
 #include "fa_test_factorio.c"
 #include "fa_test_cb.c"
+
+int fa_test_decode_eol_dyn(const uint8_t *belt_fn, size_t belt_len,
+                           const uint8_t *cont_fn, size_t cont_len,
+                           const uint8_t *craft_fn, size_t craft_len,
+                           uintptr_t craft_addr, uint32_t out_offs[7]) {
+    FaDynInfo info;
+    memset(&info, 0, sizeof(info));
+    int ok = fa_decode_eol_dyn(belt_fn, belt_len, cont_fn, cont_len, craft_fn, craft_len, craft_addr, &info);
+    if (out_offs) {
+        out_offs[0] = info.belt_left_off;
+        out_offs[1] = info.belt_right_off;
+        out_offs[2] = info.cont_inv_off;
+        out_offs[3] = info.craft_src_inv_off;
+        out_offs[4] = info.craft_res_inv_off;
+        out_offs[5] = info.craft_mod_inv_off;
+        out_offs[6] = info.craft_trash_inv_off;
+    }
+    return ok ? 1 : -(int)info.fail_step;
+}
+
+int fa_test_eol_dyn_table(void) {
+    static EolDynEntry tab[64 * 2];
+    memset(tab, 0, sizeof(tab));
+    uint64_t coll = 0;
+    uint32_t p1[3] = { 10U, 20U, 30U };
+    uint32_t p2[3] = { 40U, 50U, 60U };
+    eol_dyn_insert_entry(tab, 6U, 63U, 0x101U, p1, &coll);
+    eol_dyn_insert_entry(tab, 6U, 63U, 0x102U, p2, &coll);
+    const EolDynEntry *h1 = eol_dyn_lookup(tab, 6U, 63U, 0x101U);
+    const EolDynEntry *h2 = eol_dyn_lookup(tab, 6U, 63U, 0x102U);
+    const EolDynEntry *hm = eol_dyn_lookup(tab, 6U, 63U, 0x999U);
+    if (!h1 || h1->pf[0] != 10U || h1->pf[2] != 30U) return 0;
+    if (!h2 || h2->pf[1] != 50U) return 0;
+    if (hm != NULL) return 0;
+    return 1;
+}

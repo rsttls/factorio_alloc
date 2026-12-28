@@ -107,6 +107,11 @@ FA_TEST_HOOK uint32_t fa_test_eol_trace_run(void *sent, void **iter_ptr, void (*
 FA_TEST_HOOK void     fa_test_eol_trace_bump_gen(void);
 FA_TEST_HOOK int      fa_test_eol_trace_validate_off(uint64_t off, uint32_t span);
 FA_TEST_HOOK void     fa_test_eol_trace_get_stats(uint64_t out[20]);
+FA_TEST_HOOK int      fa_test_decode_eol_dyn(const uint8_t *belt_fn, size_t belt_len,
+                                             const uint8_t *cont_fn, size_t cont_len,
+                                             const uint8_t *craft_fn, size_t craft_len,
+                                             uintptr_t craft_addr, uint32_t out_offs[7]);
+FA_TEST_HOOK int      fa_test_eol_dyn_table(void);
 FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                                                 uint32_t req_size, int phase_flag);
 FA_TEST_HOOK int      fa_test_arena_phase(int aid);
