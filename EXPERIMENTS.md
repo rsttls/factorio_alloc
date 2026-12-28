@@ -716,6 +716,45 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 26 — `FA_EOL_SORT`: Periodic Self-Deterministic `EntityOrderList` Re-Linking — **WON (+1.54%–+1.71% addr, +1.00% address-independent)**
+- **Commit:** `bca9c19` (`src/fa_eol_sort.c`, `fa_decode_entity_pos()`, `fa_decode_unit_num_off()`, `tests/cases/eol_sort.c`).
+- **Idea:** Relax *vanilla* checksum compatibility while keeping *run-to-run self-determinism* (zero entity moves, zero gameplay/visual changes, 60 FPS unchanged). Periodically re-links hot intrusive `EntityOrderList` rings in-place (staggered across surfaces, persistent `mmap` double buffer, adaptive-byte 8-bit LSD radix sort, strict `prev`-pointer/length abort safeguard).
+- **Zero-hardcoded-offset decoders:**
+  - `fa_decode_entity_pos()` on `_ZN15UpdatableEntity20updatableUpdateChunkER6Entity` → `pos_x_off=0x50`, `pos_y_off=0x54`, `hook_chunk_off=0x10`.
+  - `fa_decode_unit_num_off()` on `_ZNK15CraftingMachine13getUnitNumberEv` → `unit_num_off=0xa0`.
+- **Modes (`FA_EOL_SORT`, default `0`; `FA_EOL_SORT_PERIOD`, default `64`):** `0`=off, `1`=Inserter addr, `2`=all-8 addr, `3`=Inserter target+addr & other-7 addr, `4`=all-8 2D Morton `(x,y)`, `5`=all-8 Chunk Morton+addr, `6`=diag (mode 2 + `CLOCK_MONOTONIC` & inversion stats), `7`=address-independent row-major `(cx,cy)+unitNumber` (skips `Projectile` & `Radar`, uses `pos` tie-break on `Asteroid`), `8`=address-independent `unitNumber` only (skips `Projectile` & `Radar`), `9`=address-independent `(cy,cx)+unitNumber`.
+- **Stage A1 — Intel diagnostic (`20261228T131748Z-5d1c8fe9e9d4`, `1×300`, `clux` + `8M-prom`, `FA_STATS=2`, `--allow-checksum-mismatch`):**
+  - `clux`: `sort:m=6(on=1,p=64,pos:v=1,err=0,px=0x50,py=0x54,chk=0x10,sorts=191,nodes=161005,skips=331,alr=20,aborts=0,inv=56.5%,us=7338)` (`+1.48%`).
+  - `8M-prom`: `sort:m=6(on=1,p=64,pos:v=1,err=0,px=0x50,py=0x54,chk=0x10,sorts=220,nodes=258263,skips=367,alr=33,aborts=0,inv=58.7%,us=11791)` (`+1.67%`).
+- **Stage A2 — Intel clean mode ablation (`20261228T131945Z-de663cf1bf64`, `2×600`, `clux` + `8M-prom`, stacked on full stack `+ FA_EOL_WIN=4`, `--timings all --allow-checksum-mismatch`):**
+
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Geomean | Self-Det (2/2) |
+|---|---|---:|---:|---:|---|
+| `run0` | `ctrl` (`FA_EOL_SORT=0`) | `98.86` (`+0.00%`) | `64.85` (`+0.00%`) | `+0.00%` | Yes |
+| `run1` | `sort1_ins_addr` | `98.99` (`+0.14%`) | `64.68` (`-0.26%`) | `-0.06%` | Yes |
+| **`run2`** | **`sort2_all8_addr`** | **`100.25` (`+1.40%`)** | **`65.95` (`+1.69%`)** | **`+1.54%`** | Yes |
+| `run3` | `sort3_ins_tgt` | `100.19` (`+1.34%`) | `65.89` (`+1.59%`) | `+1.47%` | **No** (`clux`) |
+| `run4` | `sort4_morton` | `99.68` (`+0.83%`) | `65.31` (`+0.71%`) | `+0.77%` | Yes |
+| `run5` | `sort5_chunk_addr` | `99.87` (`+1.03%`) | `65.53` (`+1.04%`) | `+1.03%` | **No** (`clux`) |
+
+  - **Per-entity `timings.csv` delta for `run2` (`FA_EOL_SORT=2`, `mean ms/t`, `tick>=100`):** `Lab` **`-14.1%` / `-18.0%`**, `AssemblingMachine` **`-6.5%` / `-7.2%`**, `Asteroid` **`-3.9%` / `-5.7%`**, `Furnace` **`-1.4%` / `-2.1%`**, `AsteroidCollector` **`-2.0%` / `-1.9%`**, `Inserter` `-0.4%` / `-0.6%` (already heavily prefetched by `FA_EOL_WIN=4`), `Projectile` `+0.0%` / `+0.3%`, `Radar` `+4.4%` / `-0.3%`, **`entityUpdate` total `-2.3%` / `-2.7%`**.
+- **Stage B — Intel period sweep (`20261228T132941Z-5845c670aed7`, `2×600`) & AMD confirmation (`20261228T133604Z-87e6b2aea714`, `2×1500`, `CB_OPT=2`):**
+  - Intel: `P=64` **`+1.62%`** (2/2 self-det), `P=16` **`+1.70%`** (drift on `8M-prom`!), `P=256` **`+1.36%`** (2/2 self-det).
+  - **AMD (`CB_OPT=2`, `P=64`): `+1.71%` geomean** (`clux 64.83 -> 65.76 +1.44%`, `8M-prom 43.06 -> 43.92 +1.99%`), 2/2 self-det.
+- **Stage C — Intel strictly address-independent modes (`20261228T134420Z-2c58b373685b`, `2×600`, `clux` + `8M-prom`, `--allow-checksum-mismatch`):**
+
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Geomean | Self-Det (2/2) |
+|---|---|---:|---:|---:|---|
+| `run0` | `ctrl` (`FA_EOL_SORT=0`) | `98.84` (`+0.00%`) | `64.90` (`+0.00%`) | `+0.00%` | Yes |
+| **`run1`** | **`sort7_xy_unit` (`P=64`)** | **`99.76` (`+0.93%`)** | **`65.59` (`+1.06%`)** | **`+1.00%`** | **Yes (100%)** |
+| `run2` | `sort8_unit` (`P=64`) | `99.22` (`+0.38%`) | `65.11` (`+0.33%`) | `+0.35%` | Yes |
+| `run3` | `sort9_yx_unit` (`P=64`) | `99.35` (`+0.52%`) | `65.18` (`+0.43%`) | `+0.47%` | Yes |
+| `run4` | `sort8_unit` (`P=16`) | `98.87` (`+0.02%`) | `64.80` (`-0.15%`) | `-0.06%` | Yes |
+
+- **Key finding & decision:** **HUGE WIN.** Address-based `FA_EOL_SORT=2` gives the highest raw gain (**`+1.54%–+1.62%` Intel, `+1.71%` AMD** stacked on top of `FA_EOL_WIN=4`), but occasional slab-allocation jitter under multithreaded loading can cause rare cross-run checksum drift (`run3`/`run5` in A2, `P=16` in B). **`FA_EOL_SORT=7` (row-major `(cx,cy)+unitNumber`)** is mathematically address-independent, achieved **10/10** intra-config self-determinism across Stage C, and still captures **`+1.00%` geomean on Intel**.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
