@@ -316,8 +316,9 @@ static void eol_dyn_rebuild_once(void) {
 
         void *cur = *(void *const *)sent;
         if (mode == 3 || mode == 4) {
-            // Sliding window for horizontal chains (n4..n6)
-            uint32_t win_cl[8];
+            // Sliding window for horizontal chains (n4..n6 node->next lines)
+            uint32_t win_tag[8];
+            uint32_t win_node_cl[8];
             uint32_t win_pf[8][3];
             uint32_t win_len = 0, win_head = 0;
             uint32_t steps = 0;
@@ -325,6 +326,7 @@ static void eol_dyn_rebuild_once(void) {
                 if (!fa_safe_mem(cur, 8ULL, pbase, hw_bytes)) break;
                 const uint8_t *e = (const uint8_t *)cur - 0xb8;
                 uint32_t cl = eol_dyn_pack_cl(e, pbase, hw_bytes);
+                uint32_t ncl = eol_dyn_pack_cl(cur, pbase, hw_bytes);
                 uint32_t pf[3] = { 0U, 0U, 0U };
                 if (kind == DYN_KIND_INSERTER && mode == 4) {
                     eol_dyn_resolve_inserter_vert(e, pbase, hw_bytes, pf, 0);
@@ -333,23 +335,24 @@ static void eol_dyn_rebuild_once(void) {
                     uint32_t oidx = win_head;
                     uint32_t opf[3];
                     if (mode == 3) {
-                        opf[0] = win_cl[(oidx + 4U) & 7U];
-                        opf[1] = win_cl[(oidx + 5U) & 7U];
-                        opf[2] = win_cl[(oidx + 6U) & 7U];
+                        opf[0] = win_node_cl[(oidx + 4U) & 7U];
+                        opf[1] = win_node_cl[(oidx + 5U) & 7U];
+                        opf[2] = win_node_cl[(oidx + 6U) & 7U];
                     } else {
                         opf[0] = win_pf[oidx][0];
                         opf[1] = win_pf[oidx][1];
-                        opf[2] = win_cl[(oidx + 4U) & 7U];
+                        opf[2] = win_node_cl[(oidx + 4U) & 7U];
                     }
                     if (opf[0] || opf[1] || opf[2]) {
-                        eol_dyn_insert_entry(tab, sb, sm, win_cl[oidx], opf, &colls);
+                        eol_dyn_insert_entry(tab, sb, sm, win_tag[oidx], opf, &colls);
                         entries++;
                     }
                     win_head = (win_head + 1U) & 7U;
                     win_len--;
                 }
                 uint32_t slot = (win_head + win_len) & 7U;
-                win_cl[slot] = cl;
+                win_tag[slot] = cl;
+                win_node_cl[slot] = ncl;
                 win_pf[slot][0] = pf[0]; win_pf[slot][1] = pf[1]; win_pf[slot][2] = pf[2];
                 win_len++;
                 cur = *(void *const *)cur;
@@ -561,16 +564,16 @@ static inline void eol_dyn_diag_visit(const uint8_t *e, void *sent, void *cur,
     }
 }
 
-static uint32_t fa_eol_inserter_dyn(void *sent, void **iter_ptr) {
+static inline __attribute__((always_inline)) uint32_t
+eol_inserter_dyn_impl(void *sent, void **iter_ptr, int is_diag, int count_stats) {
     eol_dyn_register_and_tick(sent, DYN_KIND_INSERTER);
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.inserter_upd;
     const EolDynEntry *tab = __atomic_load_n(&eol_dyn_active_tab, __ATOMIC_ACQUIRE);
     const uint32_t sb = eol_dyn_set_bits;
     const uint32_t sm = eol_dyn_set_mask;
     const uintptr_t pbase = (uintptr_t)pool_base;
-    const size_t hw_bytes = (cfg_eol_dyn == 1)
+    const size_t hw_bytes = is_diag
         ? (size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT : 0U;
-    const int is_diag = (cfg_eol_dyn == 1);
 
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
@@ -602,13 +605,26 @@ static uint32_t fa_eol_inserter_dyn(void *sent, void **iter_ptr) {
                         __builtin_prefetch(&tab[eol_dyn_hash(cl3, sb, sm) * 2U], 0, 3);
                     }
                 }
-                if (tab && !is_diag) {
+                if (tab) {
                     uint32_t cl2 = (uint32_t)(((uintptr_t)e2 - pbase) >> 6);
+                    if (count_stats) dyn_stat_lookups++;
                     const EolDynEntry *hit = eol_dyn_lookup(tab, sb, sm, cl2);
                     if (hit) {
-                        if (hit->pf[0]) __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[0] << 6)), 0, 3);
-                        if (hit->pf[1]) __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[1] << 6)), 0, 3);
-                        if (hit->pf[2]) __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[2] << 6)), 0, 3);
+                        if (count_stats) dyn_stat_hits++;
+                        if (!is_diag) {
+                            if (hit->pf[0]) {
+                                __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[0] << 6)), 0, 3);
+                                if (count_stats) dyn_stat_pf_emitted++;
+                            }
+                            if (hit->pf[1]) {
+                                __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[1] << 6)), 0, 3);
+                                if (count_stats) dyn_stat_pf_emitted++;
+                            }
+                            if (hit->pf[2]) {
+                                __builtin_prefetch((const uint8_t *)(pbase + ((uintptr_t)hit->pf[2] << 6)), 0, 3);
+                                if (count_stats) dyn_stat_pf_emitted++;
+                            }
+                        }
                     }
                 }
             } else {
@@ -624,6 +640,10 @@ static uint32_t fa_eol_inserter_dyn(void *sent, void **iter_ptr) {
     }
     return count;
 }
+
+static uint32_t fa_eol_inserter_dyn_fast(void *s, void **it)  { return eol_inserter_dyn_impl(s, it, 0, 0); }
+static uint32_t fa_eol_inserter_dyn_stats(void *s, void **it) { return eol_inserter_dyn_impl(s, it, 0, 1); }
+static uint32_t fa_eol_inserter_dyn_diag(void *s, void **it)  { return eol_inserter_dyn_impl(s, it, 1, 1); }
 
 static uint32_t fa_eol_assembler_dyn(void *sent, void **iter_ptr) {
     eol_dyn_register_and_tick(sent, DYN_KIND_ASSEMBLER);
@@ -807,7 +827,11 @@ static uint32_t fa_eol_acoll_dyn(void *sent, void **iter_ptr) {
 
 static void *eol_dyn_pick_fn(int idx) {
     if (cfg_eol_dyn <= 0 || !eol_dyn_active) return NULL;
-    if (idx == EOL_IDX_INSERTER) return (void *)&fa_eol_inserter_dyn;
+    if (idx == EOL_IDX_INSERTER) {
+        if (cfg_eol_dyn == 1) return (void *)&fa_eol_inserter_dyn_diag;
+        if (cfg_stats >= 2)   return (void *)&fa_eol_inserter_dyn_stats;
+        return (void *)&fa_eol_inserter_dyn_fast;
+    }
     if (cfg_eol_dyn == 5) {
         if (idx == EOL_IDX_ASSEMBLER) return (void *)&fa_eol_assembler_dyn;
         if (idx == EOL_IDX_FURNACE)   return (void *)&fa_eol_furnace_dyn;
