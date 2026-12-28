@@ -54,6 +54,11 @@ GitHub Actions installs `qemu-user` and requires these checks. Locally, only
 the CPU checks are skipped if QEMU is missing. Set `QEMU_X86_64` to select
 a specific emulator.
 
+QEMU's guest loader and system libraries must also work on the emulated CPUs.
+The headless CI job uses Ubuntu 24.04 because Ubuntu 26.04 GitHub runners use
+`amd64v3` packages. If glibc reports `CPU does not support x86-64-v3`, run the
+CPU checks in an x86-64 baseline Linux userspace.
+
 The test checks all three energy hooks and both radar hooks on every startup.
 The Haswell cases also request sparse replay, parallel windows, radar lookups
 and sector searches separately when the required CPU feature is missing.
