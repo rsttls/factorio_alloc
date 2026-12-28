@@ -637,6 +637,36 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 24 — `FA_EOL_DYN`: Dynamic Lazy-Scout Prefetch Table + `FA_EOL_OPT` Hook
+- **Commits:** `286a9e0` (initial `FA_EOL_DYN` implementation + `eol_dyn` unit test), `19b5871` (fix horizontal `node->next` line target + `fast`/`stats`/`diag` wrappers).
+- **Idea:** Combine PGSP's dynamic object-graph stability with `FA_SCOUT`'s off-thread discovery and `FA_EOL_OPT`'s main-thread `PREFETCHT0` delivery. A lazy background thread (`fa-eol-dyn`, pinned off the main core, waking every `FA_EOL_DYN_PERIOD` ticks) builds a double-buffered 2-way set-associative side table (`4 MiB`/buf for modes 1–4, `8 MiB`/buf for mode 5; 16 B entries storing `tag + pf[3]` 32-bit cache-line pool offsets) via zero-hardcoded-offset decoders (`TransportBeltConnectable::getTransportLine`, `ContainerEntity::getInventory`, `CraftingMachine::getInventory`, plus runtime `belt_tl_off` discovery). The main-thread `FA_EOL_OPT` bridge pipelines table prefetch at `n3` and lookup + target prefetch at `n2`.
+- **Modes:** `0`=off, `1`=telemetry/survival diag, `2`=vertical 2-hop (`Inserter`), `3`=horizontal `n4..n6` (`Inserter`), `4`=hybrid vertical+horizontal (`Inserter`), `5`=multi-entity vertical (`Inserter`, `AssemblingMachine`, `Furnace`, `AsteroidCollector`).
+- **Unit tests:** `PASS eol_dyn` (`FA_SYM=1` and `FA_SYM=0`), `libfactorio_alloc.so` & `libfactorio_alloc_portable.so` clean (`-Wall -Wextra -Werror`), `check_prologue.sh` `ok`.
+- **Stage A1 — Intel diagnostic & telemetry (`20261228T091822Z-85f2df7ce74d`, `1×300`, all 4 saves, `FA_STATS=2`, `--tests none`, `16/16` complete, exit `0`):**
+  - Clean discovery on all 4 saves: `dyn:v=1(err=0,bl=0xd8/0x100,tl=0x10,ci=0xe8,cm=0x148/0x170)`.
+  - Geomean vs `ctrl` (with `FA_STATS=2`): `dyn1_diag` `-1.48%`, `dyn2_vert` `-0.74%`, `dyn5_multi` `-1.89%`.
+
+| Save | `dyn1_diag` rebuild mean/max | `h_n1` / `h_any4` (`T+1`) | `h_n1` / `h_any4` (`T+10`) | `h_n1` / `h_any4` (`T+128`) | `v_match` (`T+128`) | `hit/lookup` |
+|---|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `1.80 / 1.86 ms` | `85.7% / 84.6%` | `70.8% / 67.2%` | `39.8% / 36.1%` | **`99.7%`** | `51.9%` |
+| `dmb_abucnasty_2026_08_28` | `1.81 / 2.00 ms` | `95.0% / 94.3%` | `72.6% / 69.6%` | `49.7% / 43.8%` | **`99.9%`** | `54.1%` |
+| `mrx8024-8M-ammo` | `1.16 / 1.30 ms` | `83.6% / 83.0%` | `73.5% / 70.4%` | `59.5% / 51.8%` | **`99.7%`** | `49.5%` |
+| `mrx8024-8M-prom` | `8.80 / 21.71 ms` | `94.5% / 94.0%` | `71.2% / 68.0%` | `54.2% / 49.6%` | **`99.7%`** | `54.2%` |
+
+- **Stage A2 — Intel clean mode ablation (`20261228T092408Z-4bcd34a0845b`, `1×600`, `clux` + `8M-prom`, `FA_STATS=0`, `--timings all --perf none --tests none`, `10/10` complete, exit `0`):**
+
+| Run | Mode | `clux` UPS (Delta) | `8M-prom` UPS (Delta) | Intel Geomean | `Inserter` ms/t (`clux` / `8M-prom`) | `AssemblingMachine` ms/t |
+|---|---|---:|---:|---:|---:|---:|
+| `run0` | `ctrl` (`FA_EOL_DYN=0`) | `97.60` (`+0.00%`) | `64.37` (`+0.00%`) | **`+0.00%`** | `1.947 / 2.279` | `0.677 / 0.990` |
+| `run1` | `dyn2_vert` (`m=2, p=128`) | `96.56` (`-1.07%`) | `63.88` (`-0.77%`) | **`-0.92%`** | `2.032 / 2.393` | `0.680 / 0.991` |
+| `run2` | `dyn3_horiz` (`m=3, p=16`) | `96.74` (`-0.88%`) | `63.89` (`-0.75%`) | **`-0.82%`** | `2.035 / 2.386` | `0.680 / 0.994` |
+| `run3` | `dyn4_hybrid` (`m=4, p=128`) | `96.63` (`-1.00%`) | `63.90` (`-0.73%`) | **`-0.87%`** | `2.028 / 2.393` | `0.679 / 0.992` |
+| `run4` | `dyn5_multi` (`m=5, p=128`) | `95.80` (`-1.85%`) | `63.27` (`-1.71%`) | **`-1.78%`** | `2.035 / 2.396` | `0.740 / 1.087` |
+
+- **Decision:** Negative / **skip Stage B, do not enable, no standalone branch.** While the hypothesis about pointer stability was confirmed (**99.7%–99.9%** vertical target survival at `T+128`, vs **36%–52%** horizontal `h_any4`), probing a 4–8 MiB side table on the main thread costs more (`+4.2%–5.0%` `Inserter` ms/t, `+9.3%–9.8%` `AssemblingMachine` ms/t) than the extra 2-hop prefetches recover on Intel (`-0.82%` to `-1.78%`). Kept opt-in (`FA_EOL_DYN=0`) on `2.1.28-experiemental`.
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
