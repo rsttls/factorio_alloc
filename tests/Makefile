@@ -22,7 +22,7 @@ LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa
          $(B)/libfa_v3.so $(B)/libfa_v4.so
 TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static overlay sym_grouping_stripped factorio-cb)
 
-.PHONY: all test quick opts full matrix smoke huge clean
+.PHONY: all test quick opts opts-build full matrix smoke huge clean
 all: $(LIBS) $(TESTS)
 
 # Release build, without test hooks
@@ -76,7 +76,9 @@ $(B):
 test quick: all
 	./run.sh quick
 
-opts: $(addprefix $(B)/,libfa_test.so libfa_ubsan.so libfa_clang.so detours_cb eol_opt en_sparse en_window radar_opt radar_scan)
+opts-build: $(addprefix $(B)/,libfa_test.so libfa_ubsan.so libfa_clang.so detours_cb eol_opt en_sparse en_window radar_opt radar_scan)
+
+opts: opts-build
 	./run.sh opts
 
 full matrix smoke huge: all

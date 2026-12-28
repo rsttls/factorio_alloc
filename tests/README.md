@@ -28,7 +28,25 @@ of the allocator.
 ## Factorio 2.1.28 correctness checks
 
 The standard suites work without a game installation. Older Factorio code snippets in decoder tests are regression fixtures only.
-To also check the control behavior, entity and electric network decoders against a **local
+
+### Official headless download
+
+Run `make test-factorio` from the repository root to download and check only
+Factorio 2.1.28. This opt-in target builds the native and portable libraries.
+It requires AVX2, BMI2, GCC, Clang, the GCC UBSan runtime, curl, sha256sum,
+tar and xz. With QEMU user-mode installed it also runs the
+[portable CPU checks](#portable-cpu-checks). The dedicated GitHub Actions
+job requires QEMU.
+
+The script checks the official archive against `tests/headless.sha256`
+before extracting the executable and data into a private temporary directory.
+It verifies the version, runs the decoder tests and compares the in-game
+scenario with native Factorio. The script removes the archive and extracted
+game on exit. The CI job neither caches nor uploads its files.
+
+### Local installation
+
+To check the control behavior, entity and electric network decoders against a **local
 Linux 2.1.28 executable with symbols**, run the following from the repository root.
 
 ```bash
@@ -118,8 +136,8 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `features` | 2 MiB remapping preserves bytes, thunk rejection guards and vtable cache stress, slabs grow up to 2 MiB and go back when they are empty, 35000 slabs with room in one arena and all of them recycled, no metadata stays behind when slabs move to other pages, small alignments use slabs |
 | `layout` | executable segment bounds, caller unwrapper patterns A/B/C and rejection guards, huge text remap edges, `FA_INHERIT` and `FA_INHERIT_STATS`, the game is recognised by its name, other programs keep their environment, a smaller pool or none when the address space is limited |
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks. Working update functions are accepted in three layouts and refused when they make another call, pass other arguments, skip a behavior or touch other memory |
-| `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
-| `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
+| `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, preset defaults, alias precedence, explicit overrides, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
+| `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths, optional ELF checks of the worker and its finish target |
 | `eol_opt` | entity loop signatures, changed instructions, truncation, Lab deactivation and energy updates, optional checks of all eight 2.1.28 loops |
 | `en_sparse` | dense and sparse energy results, partial-power rounding, vector tails, changed parameters and replay verification |
 | `en_window` | network traversal, subnetwork boundaries, worker dispatch and replay in modes 1, 3, 4 and 5, fork and thread cleanup |
@@ -134,7 +152,7 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 
 ## GitHub Actions
 
-[`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix and huge as separate jobs on each push and pull request. Quick and full include the optimization tests. The local Factorio checks require a game installation and run separately. The huge job skips its tests if the runner cannot reserve a 1 GiB page.
+[`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix, huge and headless as separate jobs on each push and pull request. Quick and full include the optimization tests. The headless job runs `make test-factorio` with QEMU and the pinned Linux 2.1.28 download. The huge job skips its tests if the runner cannot reserve a 1 GiB page.
 
 ## Portable CPU checks
 

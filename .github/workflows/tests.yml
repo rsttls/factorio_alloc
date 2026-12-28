@@ -5,6 +5,26 @@ on:
   pull_request:
 
 jobs:
+  headless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install headless test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang curl qemu-user xz-utils
+      # Keep game downloads outside the checkout. Never cache or upload this job's files.
+      - name: Check Linux headless 2.1.28 against native Factorio
+        env:
+          TMPDIR: ${{ runner.temp }}
+          QEMU_X86_64: qemu-x86_64
+        run: make -j"$(nproc)" test-factorio
+
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 180

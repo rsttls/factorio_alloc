@@ -143,6 +143,10 @@ Choose a reservation that leaves enough RAM for the operating system and other a
 
 Set `FA_ALL_OPT=0` (alias `FA_OPT_ALL=0`) to turn off the preset. Individual flags override the preset in either direction. See the [configuration reference](docs/CONFIGURATION.md) for exact values and hardware requirements.
 
+## Testing
+
+Run `make test` for the offline quick suite. The optional [`make test-factorio` target](tests/README.md#factorio-2128-correctness-checks) downloads the official Linux headless 2.1.28 release and compares an isolated scenario with native Factorio.
+
 ## Documentation
 
 - [Huge-page configuration](docs/HUGE_PAGES.md) — configuring 1 GiB huge pages, memory requirements and important saving precautions.
