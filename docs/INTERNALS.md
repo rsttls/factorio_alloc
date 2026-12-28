@@ -64,7 +64,7 @@ Sparse replay and parallel windows also need the network manager hook. Parallel 
 
 ## Entity updates
 
-With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The Lab loop also checks energy and handles deactivation. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
+With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends must align with instruction boundaries. A direct branch from elsewhere in the function into the loop interior rules out replacing that loop. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The Lab loop also checks energy and handles deactivation. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
 
 ## Radar
 

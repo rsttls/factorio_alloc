@@ -109,6 +109,21 @@ int main(void) {
                 "accepted mutation at %d", changed[i]);
         code[changed[i]] ^= 1;
     }
+    // A branch from outside the matched loop must not land in the
+    // replacement jump or reach a native back edge into its address bytes.
+    for (int target = 0; target < 66; ++target) {
+        uint8_t extended[sizeof(code) + 2];
+        memcpy(extended, code, sizeof(code));
+        extended[sizeof(code)] = 0xeb;
+        extended[sizeof(code) + 1] = (uint8_t)(target - (int)sizeof(extended));
+        int matches = fa_test_find_eol_bridges(extended, sizeof(extended), base, syms, ent, ext);
+        REQUIRE(matches == (target == 0), "unexpected match for branch to %d", target);
+    }
+    // Hide the apparent loop entry inside a mov-immediate instruction.
+    uint8_t embedded[sizeof(code) + 1] = {0xb8};
+    memcpy(embedded + 1, code, sizeof(code));
+    REQUIRE(!fa_test_find_eol_bridges(embedded, sizeof(embedded), base - 1, syms, ent, ext),
+            "accepted a loop starting inside another instruction");
     test_real_loops();
     puts("PASS eol_opt");
     return 0;

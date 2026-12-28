@@ -133,6 +133,25 @@ static int eol_decode_loop(const uint8_t *p, size_t len, uintptr_t addr,
     return pf == end && lines == expected_lines[idx] ? idx : -1;
 }
 
+// Only the entry may be reached from outside the replaced loop. Even
+// landing past the jump can lead back into its embedded target address.
+static int eol_loop_boundaries(const uint8_t *code, size_t len, size_t start, size_t end) {
+    int entry = 0, exit = 0;
+    for (size_t pos = 0; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        entry |= pos == start;
+        exit |= pos == end;
+        size_t next = pos + ins.len;
+        if ((pos < start || pos >= end) && ins.is_branch && ins.has_imm && !ins.is_ret) {
+            size_t target = next + ins.imm;
+            if (target > start && target < end) return 0;
+        }
+        pos = next;
+    }
+    return entry && exit;
+}
+
 static int fa_eol_find_bridges(const uint8_t *code, size_t len, uintptr_t base,
                                const FaEolSyms *syms, FaEolBridge out[EOL_NUM_BRIDGES]) {
     memset(out, 0, sizeof(FaEolBridge) * EOL_NUM_BRIDGES);
@@ -149,6 +168,7 @@ static int fa_eol_find_bridges(const uint8_t *code, size_t len, uintptr_t base,
             continue;
         }
         seen |= 1U << idx;
+        if (!eol_loop_boundaries(code, len, off, off + exit_off)) continue;
         out[idx] = (FaEolBridge){base + off, base + off + exit_off, 1, idx == EOL_IDX_LAB};
         count++;
     }
