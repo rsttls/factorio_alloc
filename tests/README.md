@@ -7,7 +7,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 ```bash
 cd tests
 make test            # build everything and run the quick suite, about a minute
-make opts            # energy, entity and radar tests with GCC, UBSan and Clang
+make opts            # control behavior, energy, entity and radar tests with GCC, UBSan and Clang
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # seven allocator tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
@@ -28,7 +28,7 @@ of the allocator.
 ## Factorio 2.1.28 correctness checks
 
 The standard suites work without a game installation. Older Factorio code snippets in decoder tests are regression fixtures only.
-To also check the entity loops and electric network decoder against a **local
+To also check the control behavior, entity and electric network decoders against a **local
 Linux 2.1.28 executable with symbols**, run the following from the repository root.
 
 ```bash

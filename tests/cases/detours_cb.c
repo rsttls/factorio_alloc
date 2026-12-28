@@ -1,5 +1,31 @@
 // Tests for CB (fa_cb.c) detours, thunks, collisions, and MT stress
 #include "common.h"
+#include "factorio_image.h"
+
+static void test_real_worker(void) {
+    TestImage im;
+    if (!load_factorio_image(&im)) return;
+    const uint8_t *code = NULL;
+    uintptr_t finish = 0;
+    size_t len = 0;
+    for (size_t i = 0; i < im.count; ++i) {
+        const Elf64_Sym *sym = im.symbols + i;
+        if (ELF64_ST_TYPE(sym->st_info) != STT_FUNC) continue;
+        const char *name = im.names + sym->st_name;
+        if (!strcmp(name, "_ZN20MultithreadingOutput6finishEm"))
+            finish = (uintptr_t)im.image + sym->st_value;
+        if (!strcmp(name, "_ZN22ControlBehaviorManager6updateEj")) {
+            code = im.image + sym->st_value;
+            len = sym->st_size;
+        }
+    }
+    uint32_t fields[7];
+    REQUIRE(code && finish && len && fa_test_decode_cbm(code, len, finish, fields),
+            "unrecognized 2.1.28 control behavior worker");
+    CHECK(!fa_test_decode_cbm(code, len, finish + 1, fields), "accepted wrong finish target");
+    CHECK(!fa_test_decode_cbm(code, len - 1, finish, fields), "accepted truncated worker");
+    unload_factorio_image(&im);
+}
 
 static void child_cb_null_vt(void) {
     CHECK(fa_test_cb_lookup_null_vt() == 0, "cb_lookup_vt returns 0 for NULL vt");
@@ -116,6 +142,7 @@ int main(void) {
         return test_finish("detours_cb");
     }
 
+    test_real_worker();
     test_cb_thunks_and_collisions();
     test_cb_detour_runtime();
 

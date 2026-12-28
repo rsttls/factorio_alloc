@@ -19,4 +19,4 @@ Follow the [launch instructions](../README.md#quick-start) to use the default pr
 
 ## Testing
 
-The source modules in `src/` are compiled through `factorio_alloc.c`. Run `make test` for the quick suite, `make -C tests opts` for the energy, entity and radar tests, or `make -C tests full` for the extended randomized suite. The [Factorio 2.1.28 correctness checks](../tests/README.md#factorio-2128-correctness-checks) require a local game installation. See [tests/README.md](../tests/README.md) for requirements and additional suites.
+The source modules in `src/` are compiled through `factorio_alloc.c`. Run `make test` for the quick suite, `make -C tests opts` for the control behavior, energy, entity and radar tests, or `make -C tests full` for the extended randomized suite. The [Factorio 2.1.28 correctness checks](../tests/README.md#factorio-2128-correctness-checks) require a local game installation. See [tests/README.md](../tests/README.md) for requirements and additional suites.

@@ -50,6 +50,7 @@ T=FA_FORCE_INIT=1
 
 suite_opts() {
     local lib=$1 mode
+    run "$lib detours_cb" 300 "$lib" "$T" -- $B/detours_cb
     run "$lib eol_opt" 60 "$lib" "$T" -- $B/eol_opt
     run "$lib en_window" 60 "$lib" "$T" -- $B/en_window
     if grep -qw avx2 /proc/cpuinfo; then
@@ -145,7 +146,6 @@ suite_quick() {
     run "sym grouping disabled"      300 libfa_test.so $T FA_SYM=0 -- $B/sym_grouping 0
     run "sym grouping stripped"      300 libfa_test.so $T FA_SYM=1 -- $B/sym_grouping_stripped 0
     run "decoder_patch"                       300 libfa_test.so $T -- $B/decoder_patch
-    run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
     suite_opts libfa_test.so
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
@@ -215,7 +215,6 @@ suite_full() {
         run "$lib decoder_patch"                  300 $lib $T -- $B/decoder_patch
         run "$lib sym_grouping"           300 $lib $T -- $B/sym_grouping 1
         run "$lib sym_grouping stripped"  300 $lib $T FA_SYM=1 -- $B/sym_grouping_stripped 0
-        run "$lib detours_cb"                     300 $lib $T -- $B/detours_cb
     done
 }
 
