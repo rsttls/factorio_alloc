@@ -1500,6 +1500,9 @@ static void install_eol_opt_detours(void) {
                 if (cfg_eol_dyn > 0 && eol_dyn_init()) {
                     void *dfn = eol_dyn_pick_fn(i);
                     if (dfn) fn = dfn;
+                } else if (cfg_eol_win > 0) {
+                    void *wfn = eol_win_pick_fn(i);
+                    if (wfn) { fn = wfn; eol_win_active = 1; }
                 } else if (cfg_eol_trace > 0 && eol_trace_init()) {
                     void *tfn = eol_trace_pick_fn(cfg_stats >= 2);
                     if (tfn) fn = tfn;
@@ -1509,6 +1512,9 @@ static void install_eol_opt_detours(void) {
             } else if (!deep && !use_w && cfg_eol_dyn == 5 && eol_dyn_init()) {
                 void *dfn = eol_dyn_pick_fn(i);
                 if (dfn) fn = dfn;
+            } else if (!deep && !use_w && cfg_eol_win > 0 && cfg_eol_dyn == 0) {
+                void *wfn = eol_win_pick_fn(i);
+                if (wfn) { fn = wfn; eol_win_active = 1; }
             }
             ok += install_eol_one_bridge(&br[i], fn);
         }

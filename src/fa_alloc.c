@@ -61,6 +61,7 @@ static int ensure_init(void) {
         cfg_eol_dyn      = target_proc ? env_flag("FA_EOL_DYN", 0) : 0;
         cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
         cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
+        cfg_eol_win      = target_proc ? env_flag("FA_EOL_WIN", 0) : 0;
         {
             const char *em = target_proc ? getenv("FA_EOL_MASK") : NULL;
             cfg_eol_mask = (em && *em) ? (uint32_t)strtoul(em, NULL, 0) : 0U;
@@ -103,6 +104,7 @@ static int ensure_init(void) {
         if (cfg_eol_opt < 0 || cfg_eol_opt > 6) cfg_eol_opt = 0;
         if (cfg_eol_trace < 0 || cfg_eol_trace > 5) cfg_eol_trace = 0;
         if (cfg_eol_dyn < 0 || cfg_eol_dyn > 5) cfg_eol_dyn = 0;
+        if (cfg_eol_win < 0 || cfg_eol_win > 7) cfg_eol_win = 0;
         if (cfg_eol_dyn_period < 4) cfg_eol_dyn_period = 4;
         if (cfg_eol_dyn_period > 4096) cfg_eol_dyn_period = 4096;
         if (cfg_cb_batch < 8) cfg_cb_batch = 8;
@@ -155,7 +157,7 @@ static int ensure_init(void) {
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -521,7 +523,7 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
         if (cfg_cb_opt > 0) install_cbm_detour();

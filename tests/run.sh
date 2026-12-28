@@ -118,6 +118,7 @@ suite_quick() {
     run "universal"                           300 libfa_test.so $T -- $B/universal
     run "features"                            300 libfa_test.so $T -- $B/features
     run "eol_dyn"                             300 libfa_test.so $T -- $B/eol_dyn
+    run "eol_win"                             300 libfa_test.so $T -- $B/eol_win
     run "layout"                     300 libfa_test.so $T -- $B/layout
     run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
     run "sym grouping disabled"      300 libfa_test.so $T FA_SYM=0 -- $B/sym_grouping 0

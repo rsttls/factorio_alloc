@@ -112,6 +112,10 @@ FA_TEST_HOOK int      fa_test_decode_eol_dyn(const uint8_t *belt_fn, size_t belt
                                              const uint8_t *craft_fn, size_t craft_len,
                                              uintptr_t craft_addr, uint32_t out_offs[7]);
 FA_TEST_HOOK int      fa_test_eol_dyn_table(void);
+FA_TEST_HOOK int      fa_test_decode_ins_state(const uint8_t *code, size_t len,
+                                               uint32_t out7[7], uint8_t *out_fail_step);
+FA_TEST_HOOK uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr,
+                                           void (*upd_fn)(void *));
 FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                                                 uint32_t req_size, int phase_flag);
 FA_TEST_HOOK int      fa_test_arena_phase(int aid);

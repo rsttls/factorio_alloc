@@ -600,3 +600,50 @@ int fa_test_eol_dyn_table(void) {
     if (hm != NULL) return 0;
     return 1;
 }
+
+int fa_test_decode_ins_state(const uint8_t *code, size_t len,
+                             uint32_t out7[7], uint8_t *out_fail_step) {
+    FaInsStateInfo info;
+    int ok = fa_decode_ins_state(code, len, &info);
+    if (out_fail_step) *out_fail_step = info.fail_step;
+    if (out7) {
+        out7[0] = info.flags_off;
+        out7[1] = info.held_cnt_off;
+        out7[2] = info.live_sz_off;
+        out7[3] = info.pickup_off;
+        out7[4] = info.drop_off;
+        out7[5] = info.es_off;
+        out7[6] = info.cb_off;
+    }
+    return ok;
+}
+
+uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
+    uintptr_t saved_upd = fa_eol_syms.inserter_upd;
+    FaInsStateInfo saved_st = fa_ins_st;
+    FaDynInfo saved_dyn = fa_dyn;
+
+    fa_eol_syms.inserter_upd = (uintptr_t)upd_fn;
+    memset(&fa_ins_st, 0, sizeof(fa_ins_st));
+    fa_ins_st.flags_off    = 0x1c4U;
+    fa_ins_st.held_cnt_off = 0x150U;
+    fa_ins_st.live_sz_off  = 0x21aU;
+    fa_ins_st.pickup_off   = 0x198U;
+    fa_ins_st.drop_off     = 0x1d0U;
+    fa_ins_st.es_off       = 0x258U;
+    fa_ins_st.cb_off       = 0x260U;
+    fa_ins_st.valid        = 1U;
+    memset(&fa_dyn, 0, sizeof(fa_dyn));
+
+    uint32_t n = 0;
+    if (mode == 1)      n = fa_eol_inserter_win_k4(sent, iter_ptr);
+    else if (mode == 2) n = fa_eol_inserter_win_k6(sent, iter_ptr);
+    else if (mode == 3) n = fa_eol_inserter_win_state(sent, iter_ptr);
+    else if (mode == 4) n = fa_eol_inserter_win_2hop(sent, iter_ptr);
+    else if (mode == 7) n = fa_eol_inserter_win_diag(sent, iter_ptr);
+
+    fa_eol_syms.inserter_upd = saved_upd;
+    fa_ins_st = saved_st;
+    fa_dyn = saved_dyn;
+    return n;
+}

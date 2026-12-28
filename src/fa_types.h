@@ -298,6 +298,24 @@ typedef struct {
 static FaDynInfo fa_dyn;
 static int   eol_dyn_init(void);
 static void *eol_dyn_pick_fn(int idx);
+static int   cfg_eol_win      = 0; // 0=off, 1=K4, 2=K6, 3=state1, 4=2hop, 5=all8+2hop, 6=all8, 7=diag
+static int   eol_win_active   = 0;
+
+typedef struct {
+    uint32_t flags_off;
+    uint32_t held_cnt_off;
+    uint32_t live_sz_off;
+    uint32_t pickup_off;
+    uint32_t drop_off;
+    uint32_t es_off;
+    uint32_t cb_off;
+    uint8_t  valid;
+    uint8_t  fail_step;
+} FaInsStateInfo;
+
+static FaInsStateInfo fa_ins_st;
+static void *eol_win_pick_fn(int idx);
+static void  eol_win_format_stats(char *buf, size_t cap, int *n);
 static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
 static int            sp_opt_active    = 0;
 static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTick + SignalMapping::operator+= AVX2

@@ -3244,6 +3244,108 @@ static int fa_decode_eol_dyn(const uint8_t *belt_fn, size_t belt_len,
     return 1;
 }
 
+static int fa_decode_ins_state(const uint8_t *code, size_t len, FaInsStateInfo *out) {
+    memset(out, 0, sizeof(*out));
+    if (!code || len < 0x140U) { out->fail_step = 1U; return 0; }
+    size_t scan = (len < 0x380U) ? len : 0x380U;
+
+    uint32_t flags_off = 0, drop_off = 0, live_sz_off = 0, held_cnt_off = 0;
+    uint32_t cb_off = 0, es_off = 0, pickup_off = 0;
+
+    // 1. testb $0x40, disp32(%rdi): f6 87 <d32> 40 -> flags_off
+    size_t flags_pos = 0;
+    for (size_t i = 0; i + 7U <= scan && i < 0x40U; i++) {
+        if (code[i] == 0xf6 && code[i + 1] == 0x87 && code[i + 6] == 0x40) {
+            memcpy(&flags_off, code + i + 2, 4);
+            flags_pos = i + 7U;
+            break;
+        }
+    }
+    if (!flags_off || flags_off >= 0x300U) { out->fail_step = 2U; return 0; }
+
+    // 2. mov disp32(%rbx), %rax -> drop_off (after flags check, before movzwl)
+    //    movzwl disp32(%rbx), %eax (matching flags_off)
+    //    test $0x4, %al -> movzbl disp32(%rbx), %ecx -> cmp %ecx, disp32(%rbx) -> mov disp32(%rbx), %rcx
+    size_t movzwl_pos = 0;
+    for (size_t i = flags_pos; i + 7U <= scan; i++) {
+        if (!drop_off && code[i] == 0x48 && code[i + 1] == 0x8b && code[i + 2] == 0x83) {
+            uint32_t d = 0;
+            memcpy(&d, code + i + 3, 4);
+            if (d > 0U && d < 0x300U) drop_off = d;
+        }
+        if (code[i] == 0x0f && code[i + 1] == 0xb7 && code[i + 2] == 0x83) {
+            uint32_t d = 0;
+            memcpy(&d, code + i + 3, 4);
+            if (d == flags_off) {
+                movzwl_pos = i + 7U;
+                break;
+            }
+        }
+    }
+    if (!drop_off || !movzwl_pos) { out->fail_step = 3U; return 0; }
+
+    for (size_t i = movzwl_pos; i + 2U <= scan && i < movzwl_pos + 16U; i++) {
+        if (code[i] == 0xa8 && code[i + 1] == 0x04) {
+            size_t j = i + 2U;
+            for (; j + 7U <= scan && j < i + 20U; j++) {
+                if (code[j] == 0x0f && code[j + 1] == 0xb6 && code[j + 2] == 0x8b) {
+                    memcpy(&live_sz_off, code + j + 3, 4);
+                    j += 7U;
+                    break;
+                }
+            }
+            if (!live_sz_off) { out->fail_step = 4U; return 0; }
+            for (size_t k = j; k + 6U <= scan && k < j + 16U; k++) {
+                if (code[k] == 0x39 && code[k + 1] == 0x8b) {
+                    memcpy(&held_cnt_off, code + k + 2, 4);
+                    k += 6U;
+                    for (size_t m = k; m + 7U <= scan && m < k + 20U; m++) {
+                        if (code[m] == 0x48 && code[m + 1] == 0x8b && code[m + 2] == 0x8b) {
+                            memcpy(&cb_off, code + m + 3, 4);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (!live_sz_off || live_sz_off >= 0x300U ||
+        !held_cnt_off || held_cnt_off >= 0x300U ||
+        !cb_off || cb_off >= 0x300U) {
+        out->fail_step = 5U;
+        return 0;
+    }
+
+    // 3. mov disp32(%rbx), %r14: 4c 8b b3 <d32> -> es_off
+    // 4. cmpq $0x0, disp32(%rbx): 48 83 bb <d32> 00 -> pickup_off
+    for (size_t i = movzwl_pos; i + 8U <= scan; i++) {
+        if (!es_off && code[i] == 0x4c && code[i + 1] == 0x8b && code[i + 2] == 0xb3) {
+            uint32_t d = 0;
+            memcpy(&d, code + i + 3, 4);
+            if (d > 0U && d < 0x300U) es_off = d;
+        }
+        if (!pickup_off && code[i] == 0x48 && code[i + 1] == 0x83 && code[i + 2] == 0xbb && code[i + 7] == 0x00) {
+            uint32_t d = 0;
+            memcpy(&d, code + i + 3, 4);
+            if (d > 0U && d < 0x300U) pickup_off = d;
+        }
+        if (es_off && pickup_off) break;
+    }
+    if (!es_off || !pickup_off) { out->fail_step = 6U; return 0; }
+
+    out->flags_off    = flags_off;
+    out->held_cnt_off = held_cnt_off;
+    out->live_sz_off  = live_sz_off;
+    out->pickup_off   = pickup_off;
+    out->drop_off     = drop_off;
+    out->es_off       = es_off;
+    out->cb_off       = cb_off;
+    out->valid        = 1U;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -3258,6 +3360,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_radar, 0, sizeof(fa_radar));
     memset(&fa_phase, 0, sizeof(fa_phase));
     memset(&fa_craft, 0, sizeof(fa_craft));
+    memset(&fa_ins_st, 0, sizeof(fa_ins_st));
     fa_inv.resize_addr = 0;
     fa_inv.resize_len  = 0;
     fa_inv.valid       = 0;
@@ -3314,6 +3417,7 @@ static void fa_factorio_discover(void) {
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
     uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
+    size_t ins_upd_len = 0;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -3390,6 +3494,7 @@ static void fa_factorio_discover(void) {
             s_ac_add = &sym_table[i];
         } else if (!fa_eol_syms.inserter_upd && strcmp(name, "_ZN8Inserter6updateEv") == 0) {
             fa_eol_syms.inserter_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+            ins_upd_len = (size_t)(sym_table[i].end - sym_table[i].start);
         } else if (!fa_eol_syms.crafting_upd && strcmp(name, "_ZN15CraftingMachine6updateEv") == 0) {
             fa_eol_syms.crafting_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.lab_perf && strcmp(name, "_ZN3Lab15performResearchEv") == 0) {
@@ -3606,7 +3711,7 @@ static void fa_factorio_discover(void) {
     }
     fa_dyn.valid = 0U;
     fa_dyn.fail_step = 0U;
-    if (cfg_eol_dyn > 0 && s_dyn_belt && s_dyn_cont && s_dyn_craft) {
+    if ((cfg_eol_dyn > 0 || cfg_eol_win > 0) && s_dyn_belt && s_dyn_cont && s_dyn_craft) {
         uintptr_t b_addr = exe_load_bias + (uintptr_t)s_dyn_belt->start;
         size_t    b_len  = (size_t)(s_dyn_belt->end - s_dyn_belt->start);
         uintptr_t c_addr = exe_load_bias + (uintptr_t)s_dyn_cont->start;
@@ -3623,6 +3728,9 @@ static void fa_factorio_discover(void) {
                                 (const uint8_t *)c_addr, c_len,
                                 (const uint8_t *)m_addr, m_len,
                                 m_addr, &fa_dyn);
+    }
+    if (cfg_eol_win > 0 && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
+        (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
     }
     if (s_znwm && s_ins_loader) {
         uintptr_t znwm_addr = exe_load_bias + (uintptr_t)s_znwm->start;
@@ -3679,7 +3787,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
          cfg_radar_scan == 0 &&
          cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0 &&
-         cfg_eol_dyn == 0)) {
+         cfg_eol_dyn == 0 && cfg_eol_win == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -3798,6 +3906,9 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       (unsigned)fa_dyn.fail_step, fa_dyn.belt_left_off, fa_dyn.belt_right_off,
                       fa_dyn.belt_tl_off, fa_dyn.cont_inv_off,
                       fa_dyn.craft_src_inv_off, fa_dyn.craft_res_inv_off);
+    }
+    if (cfg_eol_win > 0) {
+        eol_win_format_stats(buf, cap, &n);
     }
     if (cfg_en_window > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
