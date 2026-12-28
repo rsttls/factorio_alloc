@@ -116,6 +116,13 @@ FA_TEST_HOOK int      fa_test_decode_ins_state(const uint8_t *code, size_t len,
                                                uint32_t out7[7], uint8_t *out_fail_step);
 FA_TEST_HOOK uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr,
                                            void (*upd_fn)(void *));
+FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
+                                                uint32_t *out_px, uint32_t *out_py, uint32_t *out_chk);
+FA_TEST_HOOK int      fa_test_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off);
+FA_TEST_HOOK int      fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_off, int mode,
+                                            uint32_t px_off, uint32_t py_off, uint32_t unit_num_off,
+                                            uint32_t pickup_off, uint32_t drop_off,
+                                            uint64_t *out_aborts, uint64_t *out_skips, uint64_t *out_already);
 FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                                                 uint32_t req_size, int phase_flag);
 FA_TEST_HOOK int      fa_test_arena_phase(int aid);

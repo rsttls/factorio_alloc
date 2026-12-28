@@ -316,6 +316,23 @@ typedef struct {
 static FaInsStateInfo fa_ins_st;
 static void *eol_win_pick_fn(int idx);
 static void  eol_win_format_stats(char *buf, size_t cap, int *n);
+static int   cfg_eol_sort        = 0;  // 0=off, 1=ins addr, 2=all8 addr, 3=ins tgt+addr, 4=morton, 5=chunk+addr, 6=diag
+static int   cfg_eol_sort_period = 64; // ticks between staggered sorts [1..4096]
+static int   eol_sort_active     = 0;
+
+typedef struct {
+    uint8_t  valid;
+    uint8_t  fail_step;
+    uint32_t pos_x_off;
+    uint32_t pos_y_off;
+    uint32_t hook_chunk_off;
+    uint32_t unit_num_off;
+} FaEolPosInfo;
+
+static FaEolPosInfo fa_eol_pos;
+static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off);
+static void eol_sort_atfork_child(void);
+static void eol_sort_format_stats(char *buf, size_t cap, int *n);
 static int            cfg_sp_opt       = 0;  // 0=off, 1=SpacePlatform AsteroidChunk 2-wide AVX2 bridge
 static int            sp_opt_active    = 0;
 static int            cfg_cn_opt       = 0;  // 0=off, 1=CircuitNetwork::nextTick + SignalMapping::operator+= AVX2

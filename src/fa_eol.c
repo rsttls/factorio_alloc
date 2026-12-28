@@ -273,6 +273,7 @@ static inline __attribute__((always_inline)) void eol_pf_w(const void *p, int us
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_inserter_impl(void *sent, void **iter_ptr, int deep, int use_w, int pf_2a0, int diag) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.inserter_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_INSERTER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -380,6 +381,7 @@ static uint32_t fa_eol_inserter_d3(void *s, void **it)          { return eol_ins
 // 2. AssemblingMachine (node_off = 0xb8, vcall vt[0x12d8 / 8])
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_assembler_impl(void *sent, void **iter_ptr, int deep, int use_w) {
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ASSEMBLER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -455,6 +457,7 @@ static uint32_t fa_eol_assembler_d3(void *s, void **it)  { return eol_assembler_
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_furnace_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.crafting_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_FURNACE, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -529,6 +532,7 @@ static uint32_t fa_eol_furnace_d3(void *s, void **it)  { return eol_furnace_impl
 static inline __attribute__((always_inline)) uint32_t eol_lab_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_lab_perf_fn  perf  = (eol_lab_perf_fn)fa_eol_syms.lab_perf;
     eol_ent_deact_fn deact = (eol_ent_deact_fn)fa_eol_syms.ent_deact;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_LAB, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -601,6 +605,7 @@ static uint32_t fa_eol_lab_d3(void *s, void **it)  { return eol_lab_impl(s, it, 
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_asteroid_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.asteroid_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ASTEROID, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -661,6 +666,7 @@ static uint32_t fa_eol_asteroid_d3(void *s, void **it)  { return eol_asteroid_im
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_projectile_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.projectile_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_PROJECTILE, 0x88U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -710,6 +716,7 @@ static uint32_t fa_eol_projectile_d3(void *s, void **it)  { return eol_projectil
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_acoll_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.acoll_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ACOLL, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -782,6 +789,7 @@ static uint32_t fa_eol_acoll_d3(void *s, void **it)  { return eol_acoll_impl(s, 
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_radar_impl(void *sent, void **iter_ptr, int deep, int use_w) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.radar_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_RADAR, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;

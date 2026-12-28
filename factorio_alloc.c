@@ -48,6 +48,7 @@
 #include "src/fa_eol_trace.c"
 #include "src/fa_eol_dyn.c"
 #include "src/fa_eol_win.c"
+#include "src/fa_eol_sort.c"
 #include "src/fa_sp.c"
 #include "src/fa_cn.c"
 #include "src/fa_ln.c"

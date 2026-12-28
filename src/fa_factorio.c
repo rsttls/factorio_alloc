@@ -3139,6 +3139,127 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
     return 1;
 }
 
+static int fa_decode_entity_pos(const uint8_t *code, size_t len, FaEolPosInfo *out) {
+    memset(out, 0, sizeof(*out));
+    if (!code || len < 0x30U) { out->fail_step = 1U; return 0; }
+    size_t scan = (len < 0x80U) ? len : 0x80U;
+
+    uint32_t ue_chunk_off = 0;
+    uint32_t pos_offs[2] = { 0, 0 };
+    uint8_t  pos_regs[2] = { 0, 0 };
+    int pos_cnt = 0;
+    int sar_ok[2] = { 0, 0 };
+
+    size_t off = 0;
+    while (off < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + off, len - off, &ins) || ins.len == 0) {
+            off++;
+            continue;
+        }
+        const uint8_t *p = code + off;
+        // Skip optional REX prefix to locate opcode
+        size_t op_i = 0;
+        uint8_t rex = 0;
+        while (op_i < ins.len && (p[op_i] == 0x66 || p[op_i] == 0xf2 || p[op_i] == 0xf3)) op_i++;
+        if (op_i < ins.len && (p[op_i] & 0xf0U) == 0x40U) { rex = p[op_i++]; }
+
+        // mov disp(%rdi), %r64  -> 8b (mod 1|2, rm 7) with REX.W=1
+        if (!ue_chunk_off && op_i + 2 <= ins.len && p[op_i] == 0x8b && (rex & 0x08U) != 0U) {
+            uint8_t modrm = p[op_i + 1];
+            uint8_t mod = (modrm >> 6) & 3U;
+            uint8_t rm  = modrm & 7U;
+            if ((mod == 1U || mod == 2U) && rm == 7U && (rex & 0x01U) == 0U) {
+                int32_t disp = 0;
+                if (mod == 1U && op_i + 3 <= ins.len) disp = (int8_t)p[op_i + 2];
+                else if (mod == 2U && op_i + 6 <= ins.len) memcpy(&disp, p + op_i + 2, 4);
+                if (disp >= 8 && disp <= 0x40 && (disp & 7) == 0) {
+                    ue_chunk_off = (uint32_t)disp;
+                }
+            }
+        }
+        // mov disp(%rsi), %r32  -> 8b (mod 1|2, rm 6) with REX.W=0
+        if (ue_chunk_off && pos_cnt < 2 && op_i + 2 <= ins.len && p[op_i] == 0x8b && (rex & 0x08U) == 0U) {
+            uint8_t modrm = p[op_i + 1];
+            uint8_t mod = (modrm >> 6) & 3U;
+            uint8_t reg = ((modrm >> 3) & 7U) | ((rex & 0x04U) ? 8U : 0U);
+            uint8_t rm  = modrm & 7U;
+            if ((mod == 1U || mod == 2U) && rm == 6U && (rex & 0x01U) == 0U) {
+                int32_t disp = 0;
+                if (mod == 1U && op_i + 3 <= ins.len) disp = (int8_t)p[op_i + 2];
+                else if (mod == 2U && op_i + 6 <= ins.len) memcpy(&disp, p + op_i + 2, 4);
+                if (disp >= 8 && disp <= 0x100 && (disp & 3) == 0) {
+                    pos_offs[pos_cnt] = (uint32_t)disp;
+                    pos_regs[pos_cnt] = reg;
+                    pos_cnt++;
+                }
+            }
+        }
+        // sar $0xd, %r32 -> c1 (mod=3, reg=7, rm=target_reg) 0d
+        if (pos_cnt > 0 && op_i + 3 <= ins.len && p[op_i] == 0xc1 && p[op_i + 2] == 0x0d && (rex & 0x08U) == 0U) {
+            uint8_t modrm = p[op_i + 1];
+            uint8_t mod = (modrm >> 6) & 3U;
+            uint8_t reg = (modrm >> 3) & 7U;
+            uint8_t rm  = (modrm & 7U) | ((rex & 0x01U) ? 8U : 0U);
+            if (mod == 3U && reg == 7U) {
+                for (int k = 0; k < pos_cnt; k++) {
+                    if (pos_regs[k] == rm) sar_ok[k] = 1;
+                }
+            }
+        }
+        off += ins.len;
+    }
+
+    if (!ue_chunk_off) { out->fail_step = 2U; return 0; }
+    if (pos_cnt < 2)   { out->fail_step = 3U; return 0; }
+    if (pos_offs[1] != pos_offs[0] + 4U) { out->fail_step = 4U; return 0; }
+    if (!sar_ok[0] || !sar_ok[1]) { out->fail_step = 5U; return 0; }
+
+    out->hook_chunk_off = ue_chunk_off - 8U;
+    out->pos_x_off      = pos_offs[0];
+    out->pos_y_off      = pos_offs[1];
+    out->valid          = 1U;
+    return 1;
+}
+
+static int fa_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off) {
+    if (out_off) *out_off = 0U;
+    if (!code || len < 4U) return 0;
+    size_t scan = (len < 0x20U) ? len : 0x20U;
+    size_t off = 0;
+    while (off < scan) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + off, len - off, &ins) || ins.len == 0) {
+            off++;
+            continue;
+        }
+        const uint8_t *p = code + off;
+        size_t op_i = 0;
+        uint8_t rex = 0;
+        while (op_i < ins.len && (p[op_i] == 0x66 || p[op_i] == 0xf2 || p[op_i] == 0xf3)) op_i++;
+        if (op_i < ins.len && (p[op_i] & 0xf0U) == 0x40U) rex = p[op_i++];
+        // mov disp(%rdi), %rax -> 48 8b (mod 1|2, reg 0, rm 7)
+        if (op_i + 2 <= ins.len && p[op_i] == 0x8b &&
+            (rex & 0x08U) != 0U && (rex & 0x05U) == 0U) {
+            uint8_t modrm = p[op_i + 1];
+            uint8_t mod = (modrm >> 6) & 3U;
+            uint8_t reg = (modrm >> 3) & 7U;
+            uint8_t rm  = modrm & 7U;
+            if ((mod == 1U || mod == 2U) && reg == 0U && rm == 7U) {
+                int32_t disp = 0;
+                if (mod == 1U && op_i + 3 <= ins.len) disp = (int8_t)p[op_i + 2];
+                else if (mod == 2U && op_i + 6 <= ins.len) memcpy(&disp, p + op_i + 2, 4);
+                if (disp >= 0x20 && disp <= 0x200 && (disp & 7) == 0) {
+                    if (out_off) *out_off = (uint32_t)disp;
+                    return 1;
+                }
+            }
+        }
+        off += ins.len;
+    }
+    return 0;
+}
+
 static int fa_decode_eol_dyn(const uint8_t *belt_fn, size_t belt_len,
                              const uint8_t *cont_fn, size_t cont_len,
                              const uint8_t *craft_fn, size_t craft_len,
@@ -3418,6 +3539,10 @@ static void fa_factorio_discover(void) {
     int eol_flag = 0;
     uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
     size_t ins_upd_len = 0;
+    uintptr_t ue_chunk_addr = 0;
+    size_t ue_chunk_len = 0;
+    uintptr_t cm_unit_addr = 0;
+    size_t cm_unit_len = 0;
     for (uint32_t i = 0; i < sym_count; i++) {
         const char *name = sym_name_at(sym_table[i].name_off);
         if (!name || sym_ends_with(name, ".cold")) continue;
@@ -3501,6 +3626,12 @@ static void fa_factorio_discover(void) {
             fa_eol_syms.lab_perf = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.ent_deact && strcmp(name, "_ZN15UpdatableEntity10deactivateER6Entity") == 0) {
             fa_eol_syms.ent_deact = exe_load_bias + (uintptr_t)sym_table[i].start;
+        } else if (!ue_chunk_addr && strcmp(name, "_ZN15UpdatableEntity20updatableUpdateChunkER6Entity") == 0) {
+            ue_chunk_addr = exe_load_bias + (uintptr_t)sym_table[i].start;
+            ue_chunk_len = (size_t)(sym_table[i].end - sym_table[i].start);
+        } else if (!cm_unit_addr && strcmp(name, "_ZNK15CraftingMachine13getUnitNumberEv") == 0) {
+            cm_unit_addr = exe_load_bias + (uintptr_t)sym_table[i].start;
+            cm_unit_len = (size_t)(sym_table[i].end - sym_table[i].start);
         } else if (!fa_eol_syms.asteroid_upd && strcmp(name, "_ZN8Asteroid6updateEv") == 0) {
             fa_eol_syms.asteroid_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.projectile_upd && strcmp(name, "_ZN10Projectile6updateEv") == 0) {
@@ -3732,6 +3863,17 @@ static void fa_factorio_discover(void) {
     if (cfg_eol_win > 0 && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
         (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
     }
+    if (cfg_eol_sort > 0) {
+        if (ue_chunk_addr && ue_chunk_len > 0U) {
+            (void)fa_decode_entity_pos((const uint8_t *)ue_chunk_addr, ue_chunk_len, &fa_eol_pos);
+        }
+        if (cm_unit_addr && cm_unit_len > 0U) {
+            (void)fa_decode_unit_num_off((const uint8_t *)cm_unit_addr, cm_unit_len, &fa_eol_pos.unit_num_off);
+        }
+        if (!fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
+            (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
+        }
+    }
     if (s_znwm && s_ins_loader) {
         uintptr_t znwm_addr = exe_load_bias + (uintptr_t)s_znwm->start;
         uintptr_t ld_addr = exe_load_bias + (uintptr_t)s_ins_loader->start;
@@ -3909,6 +4051,9 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     }
     if (cfg_eol_win > 0) {
         eol_win_format_stats(buf, cap, &n);
+    }
+    if (cfg_eol_sort > 0) {
+        eol_sort_format_stats(buf, cap, &n);
     }
     if (cfg_en_window > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

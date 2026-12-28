@@ -119,6 +119,7 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
         ? ((size_t)__atomic_load_n(&pool_high_water, __ATOMIC_ACQUIRE) << PAGE_SHIFT)
         : 0U;
 
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_INSERTER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -184,6 +185,7 @@ static uint32_t fa_eol_inserter_win_diag(void *s, void **it)  { return eol_win_i
 // ----------------------------------------------------------------------------
 static uint32_t fa_eol_inserter_win_k6(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.inserter_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_INSERTER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -225,6 +227,7 @@ static uint32_t fa_eol_inserter_win_k6(void *sent, void **iter_ptr) {
 // 3. Remaining 7 hot EOL lists with K=4 sliding window (modes 5 & 6)
 // ----------------------------------------------------------------------------
 static uint32_t fa_eol_assembler_win_k4(void *sent, void **iter_ptr) {
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ASSEMBLER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -274,6 +277,7 @@ static uint32_t fa_eol_assembler_win_k4(void *sent, void **iter_ptr) {
 
 static uint32_t fa_eol_furnace_win_k4(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.crafting_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_FURNACE, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -322,6 +326,7 @@ static uint32_t fa_eol_furnace_win_k4(void *sent, void **iter_ptr) {
 static uint32_t fa_eol_lab_win_k4(void *sent, void **iter_ptr) {
     eol_lab_perf_fn  perf  = (eol_lab_perf_fn)fa_eol_syms.lab_perf;
     eol_ent_deact_fn deact = (eol_ent_deact_fn)fa_eol_syms.ent_deact;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_LAB, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -373,6 +378,7 @@ static uint32_t fa_eol_lab_win_k4(void *sent, void **iter_ptr) {
 
 static uint32_t fa_eol_asteroid_win_k4(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.asteroid_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ASTEROID, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -407,6 +413,7 @@ static uint32_t fa_eol_asteroid_win_k4(void *sent, void **iter_ptr) {
 
 static uint32_t fa_eol_projectile_win_k4(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.projectile_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_PROJECTILE, 0x88U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -442,6 +449,7 @@ static uint32_t fa_eol_projectile_win_k4(void *sent, void **iter_ptr) {
 
 static uint32_t fa_eol_acoll_win_k4(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.acoll_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ACOLL, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;
@@ -489,6 +497,7 @@ static uint32_t fa_eol_acoll_win_k4(void *sent, void **iter_ptr) {
 
 static uint32_t fa_eol_radar_win_k4(void *sent, void **iter_ptr) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.radar_upd;
+    if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_RADAR, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;

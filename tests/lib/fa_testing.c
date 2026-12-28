@@ -647,3 +647,42 @@ uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_
     fa_dyn = saved_dyn;
     return n;
 }
+
+FA_TEST_HOOK int fa_test_decode_entity_pos(const uint8_t *code, size_t len,
+                                           uint32_t *out_px, uint32_t *out_py, uint32_t *out_chk) {
+    FaEolPosInfo info;
+    int ok = fa_decode_entity_pos(code, len, &info);
+    if (out_px)  *out_px  = info.pos_x_off;
+    if (out_py)  *out_py  = info.pos_y_off;
+    if (out_chk) *out_chk = info.hook_chunk_off;
+    return ok;
+}
+
+FA_TEST_HOOK int fa_test_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off) {
+    return fa_decode_unit_num_off(code, len, out_off);
+}
+
+FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_off, int mode,
+                                       uint32_t px_off, uint32_t py_off, uint32_t unit_num_off,
+                                       uint32_t pickup_off, uint32_t drop_off,
+                                       uint64_t *out_aborts, uint64_t *out_skips, uint64_t *out_already) {
+    FaEolPosInfo saved_pos = fa_eol_pos;
+    FaInsStateInfo saved_ins = fa_ins_st;
+    fa_eol_pos.valid        = (px_off || py_off) ? 1U : 0U;
+    fa_eol_pos.pos_x_off    = px_off;
+    fa_eol_pos.pos_y_off    = py_off;
+    fa_eol_pos.unit_num_off = unit_num_off;
+    fa_ins_st.valid      = (pickup_off || drop_off) ? 1U : 0U;
+    fa_ins_st.pickup_off = pickup_off;
+    fa_ins_st.drop_off   = drop_off;
+    sort_stat_aborts = 0;
+    sort_stat_skips  = 0;
+    sort_stat_already = 0;
+    int rc = eol_sort_list_impl(sent, eol_idx, node_off, mode);
+    if (out_aborts)  *out_aborts  = sort_stat_aborts;
+    if (out_skips)   *out_skips   = sort_stat_skips;
+    if (out_already) *out_already = sort_stat_already;
+    fa_eol_pos = saved_pos;
+    fa_ins_st  = saved_ins;
+    return rc;
+}
