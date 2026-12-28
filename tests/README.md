@@ -48,10 +48,19 @@ make
 tests/factorio.sh /absolute/path/to/bin/x64/factorio
 ```
 
-The script runs a 2,200-tick `--test-scenario` with isolated configuration,
-mods and output under `tests/build/`. It compares native Factorio with
-the default preset, a verification configuration and a Lab-only override.
-All three preloaded runs use `FA_POOL_GB=-1` and `FA_STATS=2`. The preset and verification runs lower the effective `FA_EN_WINDOW_MIN` from 4,096 to 256 so the small test network dispatches real workers. The test compares 220 samples of consumer energy, research progress and radar progress, plus sector scan ticks and coordinates. It does not check the entire simulation checksum or use saves.
+The script checks the eight entity masks independently and runs a 2,200-tick
+`--test-scenario` with isolated configuration, mods and output under
+`tests/build/`. It compares native Factorio with eight preloaded runs covering
+the default preset, diagnostic verification, a Lab-only override, three
+standalone scan modes and two chart lookup modes. The preset and verification
+runs lower the effective `FA_EN_WINDOW_MIN` to 256 to dispatch real workers.
+
+Each run must match 220 samples of energy, research, radar progress and the
+outputs of 72 feedback combinators, plus the ticks and coordinates of eight
+sector events. A temporary mod adds two radar radii to cover a fully charted
+area and a native fallback. The verification run checks both radar search
+algorithms against native selections. These checks use no saves and do not
+compare full simulation checksums.
 
 ## Builds
 

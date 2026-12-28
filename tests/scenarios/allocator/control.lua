@@ -17,7 +17,32 @@ script.on_init(function()
     table.insert(storage.consumers, entity("inserter", x,y))
     table.insert(storage.consumers, entity("assembling-machine-2", x, y-48))
   end
+  -- Independent feedback counters exercise several batches of control
+  -- behaviors. Every output depends on the preceding tick's input.
+  storage.counters = {}
+  local wire = defines.wire_connector_id
+  local signal = {type="virtual",name="signal-A"}
+  for i=0,71 do
+    local counter = entity("arithmetic-combinator", -48 - 3*(i%8), -20 + 4*math.floor(i/8))
+    counter.get_or_create_control_behavior().parameters = {
+      first_signal=signal, second_constant=1, operation="+", output_signal=signal
+    }
+    local input = counter.get_wire_connector(wire.combinator_input_red, true)
+    local output = counter.get_wire_connector(wire.combinator_output_red, true)
+    assert(output.connect_to(input))
+    storage.counters[#storage.counters+1] = counter
+  end
   storage.radar = entity("radar", -12, -12)
+  -- Exercise competing chart requests and negative chunk coordinates.
+  for i=1,5 do entity("radar", -12 - 4*i, -12) end
+  entity("allocator-radar-1", -12, -20)
+  entity("allocator-radar-25", -20, -20)
+  game.forces.player.chart(s,{{-96,-96},{32,32}})
+  -- Grow every chart column around the six standard radars while leaving
+  -- uncharted chunks between the two strips for the first-hole path.
+  for _, y in ipairs{-512, 480} do
+    game.forces.player.chart(s,{{-512,y},{480,y+1}})
+  end
   for i=1,5 do
     local lab = entity("lab", -20, 5*i)
     lab.insert{name="automation-science-pack",count=4}
@@ -43,6 +68,12 @@ script.on_event(defines.events.on_tick, function(e)
     }
     for _, entity in ipairs(storage.consumers) do
       values[#values+1] = string.format("%.17g",entity.energy)
+    end
+    for _, counter in ipairs(storage.counters) do
+      local value = counter.get_signal({type="virtual", name="signal-A"},
+                                       defines.wire_connector_id.combinator_output_red)
+      if e.tick == 2200 then assert(value > 0) end
+      values[#values+1] = value
     end
     helpers.write_file("state.txt",table.concat(values,",").."\n", e.tick > 10)
   end
