@@ -170,3 +170,8 @@ leaving radar available. Masking BMI2 must disable both radar paths while
 leaving energy available. The suite also checks explicit overrides and a
 CPU lacking both features. Set `QEMU_X86_64` to select the emulator, or pass
 a second argument for an alternate baseline x86-64 library.
+
+QEMU's guest loader and system libraries must also work on the emulated CPUs.
+The headless CI job uses Ubuntu 24.04 because Ubuntu 26.04 GitHub runners use
+`amd64v3` packages. If glibc reports `CPU does not support x86-64-v3`, run the
+CPU checks in an x86-64 baseline Linux userspace.

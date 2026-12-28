@@ -6,7 +6,8 @@ on:
 
 jobs:
   headless:
-    runs-on: ubuntu-latest
+    # The masked QEMU CPUs need glibc without an x86-64-v3 requirement.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
