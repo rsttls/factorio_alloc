@@ -4,9 +4,9 @@
 
 ## Recommended settings
 
-Use this branch only with Factorio 2.1.28 on x86-64 Linux. The core allocator matches `main`. Set `FA_ALL_OPT=1` in your [launch command](../README.md#quick-start) to request the extra energy, entity and radar optimizations alongside control behavior prefetching and executable remapping.
+Use this branch only with Factorio 2.1.28 on x86-64 Linux. The core allocator matches `main`. The default [launch command](../README.md#quick-start) requests the extra energy, entity and radar optimizations alongside control behavior prefetching and executable remapping.
 
-The tables show defaults with the preset **off**. Individual variables override the preset. For example, `FA_ALL_OPT=1 FA_RADAR_SCAN=0` keeps chart lookup optimization but leaves sector selection to Factorio. Use `FA_STATS=1` to [check which hooks installed](TROUBLESHOOTING.md#compatibility-and-diagnostics).
+The tables show Factorio defaults. Individual variables override the preset. For example, `FA_RADAR_SCAN=0` keeps chart lookup optimization but leaves sector selection to Factorio. Use `FA_STATS=1` to [check which hooks installed](TROUBLESHOOTING.md#compatibility-and-diagnostics).
 
 ## Environment variables
 
@@ -16,7 +16,7 @@ The tables show defaults with the preset **off**. Individual variables override 
 | :--- | :---: | :--- |
 | `FA_POOL_GB` | `0` | Number of 1 GiB HugeTLB pages to use (up to 128). `0` detects the free reservation automatically. `-1` forces the THP fallback. |
 | `FA_LAZY` | `1` | Commit each 1 GiB slice on demand. `0` commits the reservation up front. |
-| `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
+| `FA_FORCE_INIT` | `0` | Force target initialization in another program. The game preset stays off unless explicitly enabled. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_STATS` | `0` | `1` prints pool usage, flags and up to 25 arenas on exit. `2` adds [feature diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) and shows up to 128 arenas with a peak of at least four pool pages. |
@@ -49,23 +49,23 @@ The tables show defaults with the preset **off**. Individual variables override 
 
 | Variable | Default | Description |
 | :--- | :---: | :--- |
-| `FA_ALL_OPT` | `0` | `1` enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD or `1` elsewhere, `FA_EN_OPT=1`, `FA_EOL_OPT=2`, `FA_EN_SPARSE=1`, `FA_RADAR_OPT=1`, `FA_EN_WINDOW=1` and `FA_RADAR_SCAN=4`. Explicit individual settings override these defaults. |
-| `FA_HUGE_TEXT` | `0` | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
-| `FA_CB_OPT` | `0` | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
+| `FA_ALL_OPT` | `1` | Set to `0` to disable executable remapping, control behavior, energy, entity and radar optimizations unless individually requested. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. |
+| `FA_HUGE_TEXT` | `2` | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
+| `FA_CB_OPT` | `2` on AMD, `1` elsewhere | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
 | `FA_CB_BATCH` | `64` | Maximum behaviors claimed at a time (clamped to `8`–`128`). |
 | `FA_CB_D1` | `16` | Stage 0 lookahead distance in behaviors. |
 | `FA_CB_D2` | `10` | Stage 1 lookahead distance in behaviors. |
 | `FA_CB_D3` | `4` | Stage 2 lookahead distance in behaviors. |
-| `FA_EN_OPT` | `0` | AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore). |
-| `FA_EN_SPARSE` | `0` | Sparse full-power energy replay scoped to `ElectricNetworkManager::update` (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
+| `FA_EN_OPT` | `1` | AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore). |
+| `FA_EN_SPARSE` | `1` | Sparse full-power energy replay scoped to `ElectricNetworkManager::update` (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
 | `FA_EN_SPARSE_THRESH` | `25` | Max percentage of changed 4-wide blocks for sparse replay (clamped to `1`–`100`). |
-| `FA_EN_WINDOW` | `0` | Parallel `getDemand` calculation (`0` off, `1` two threads, `2` diagnostics only, `3` two threads with serial verification, `4` three threads, `5` four threads). |
+| `FA_EN_WINDOW` | `1` | Parallel `getDemand` calculation (`0` off, `1` two threads, `2` diagnostics only, `3` two threads with serial verification, `4` three threads, `5` four threads). |
 | `FA_EN_WINDOW_MIN` | `4096` | Minimum total source count for a parallel window of at least two eligible groups (clamped to `256`–`65536`). |
-| `FA_EOL_OPT` | `0` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep). |
+| `FA_EOL_OPT` | `2` | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep). |
 | `FA_EOL_MASK` | `0` | Decimal bitmask for `FA_EOL_OPT`. Zero uses the mode's default lists. Bits 0 through 7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
-| `FA_RADAR_OPT` | `0` | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
-| `FA_RADAR_SCAN` | `0` | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+| `FA_RADAR_OPT` | `1` | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
+| `FA_RADAR_SCAN` | `4` | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 

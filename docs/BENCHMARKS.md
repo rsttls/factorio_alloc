@@ -199,7 +199,7 @@ FA_ALL_OPT=1 FA_POOL_GB=-1 \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-This example uses THP. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
+This example uses THP. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
 
 ### Vanilla (glibc)
 
@@ -212,7 +212,7 @@ Ensure no alternative allocator is preloaded.
 ### Core falloc (THP)
 
 ```bash
-FA_POOL_GB=-1 \
+FA_ALL_OPT=0 FA_POOL_GB=-1 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
@@ -222,7 +222,7 @@ FA_POOL_GB=-1 \
 Reserve sufficient 1 GiB huge pages first, following the [huge-page guide](HUGE_PAGES.md). The initial batch explicitly used `FA_POOL_GB=18` on Intel and `FA_POOL_GB=10` on AMD. Adjust the reservation and pool size for your system.
 
 ```bash
-FA_POOL_GB=18 \
+FA_ALL_OPT=0 FA_POOL_GB=18 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
@@ -232,12 +232,12 @@ FA_POOL_GB=18 \
 ### Earlier RC settings (control behavior and executable remapping)
 
 ```bash
-FA_POOL_GB=10 FA_HUGE_TEXT=2 FA_CB_OPT=2 \
+FA_ALL_OPT=0 FA_POOL_GB=10 FA_HUGE_TEXT=2 FA_CB_OPT=2 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-The example above is the AMD huge-page configuration from this batch. The Intel equivalent used `FA_POOL_GB=18 FA_HUGE_TEXT=2 FA_CB_OPT=1`. For THP runs, use `FA_POOL_GB=-1`. See the [configuration reference](CONFIGURATION.md).
+The example above is the AMD huge-page configuration from this batch. The equivalent settings for Intel are `FA_ALL_OPT=0 FA_POOL_GB=18 FA_HUGE_TEXT=2 FA_CB_OPT=1`. For THP runs, use `FA_POOL_GB=-1`. See the [configuration reference](CONFIGURATION.md).
 
 > **Important:** Disable Factorio's non-blocking saving when using 1 GiB HugeTLB pages, as described in the [huge-page guide](HUGE_PAGES.md).
 

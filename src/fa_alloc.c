@@ -14,7 +14,8 @@ static int ensure_init(void) {
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         tls_in_init = 1;
         tls_is_main = 1;
-        int target_proc  = is_target_process();
+        int factorio     = is_factorio_process();
+        int target_proc  = factorio || env_flag("FA_FORCE_INIT", 0);
         cfg_pool_gb      = env_flag("FA_POOL_GB",      0);
         cfg_lazy         = env_flag("FA_LAZY",         1);
         cfg_unwrap       = env_flag("FA_UNWRAP",       1);
@@ -36,7 +37,8 @@ static int ensure_init(void) {
         cfg_tight_big    = env_flag("FA_TIGHT",        0);
         cfg_next_fit     = env_flag("FA_NEXT_FIT",     1);
         cfg_sym          = env_flag("FA_SYM",          1);
-        cfg_all_opt      = target_proc ? (env_flag("FA_ALL_OPT", 0) > 0 ? 1 : 0) : 0;
+        // Forcing allocator initialization in another program does not opt it into game hooks.
+        cfg_all_opt      = target_proc && env_flag("FA_ALL_OPT", env_flag("FA_OPT_ALL", factorio)) > 0;
         cfg_huge_text    = env_flag("FA_HUGE_TEXT",    cfg_all_opt ? 2 : 0);
         cfg_cb_opt       = env_flag("FA_CB_OPT",       cfg_all_opt ? (fa_is_amd_cpu() ? 2 : 1) : 0);
         cfg_cb_prefetchw = env_flag("FA_CB_PREFETCHW", 1) == 1;

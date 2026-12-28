@@ -6,7 +6,7 @@
 
 Use this branch only with Factorio 2.1.28 on x86-64 Linux. For other versions, use [main](https://github.com/rsttls/factorio_alloc/tree/main). Check the executable version yourself. The allocator recognizes the process by name.
 
-Start with `FA_ALL_OPT=1 FA_STATS=1` in your [launch command](../README.md#quick-start). If a hook stays off, check that the executable has an ELF `.symtab` and that the CPU supports the required instructions. A stripped binary can still use the core allocator. `FA_SYM=0` disables allocation grouping by function while leaving hook discovery enabled.
+Start with `FA_STATS=1` in your [launch command](../README.md#quick-start). If a hook stays off, check that the executable has an ELF `.symtab` and that the CPU supports the required instructions. A stripped binary can still use the core allocator. `FA_SYM=0` disables allocation grouping by function while leaving hook discovery enabled.
 
 At exit, look for the following fields on standard error.
 

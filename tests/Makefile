@@ -20,7 +20,7 @@ HEADERS   := $(wildcard lib/*.h)
 
 LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa_clang.so \
          $(B)/libfa_v3.so $(B)/libfa_v4.so
-TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static overlay sym_grouping_stripped)
+TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static overlay sym_grouping_stripped factorio-cb)
 
 .PHONY: all test quick opts full matrix smoke huge clean
 all: $(LIBS) $(TESTS)
@@ -55,6 +55,10 @@ $(B)/fork_handlers: cases/fork_handlers.c $(B)/libearly.so $(HEADERS) | $(B)
 
 $(B)/sym_grouping_stripped: $(B)/sym_grouping
 	$(STRIP) --strip-all -o $@ $<
+
+# Exercise name-based detection using the existing synthetic worker.
+$(B)/factorio-cb: $(B)/cb_startup
+	ln -sf cb_startup $@
 
 $(B)/cxx_dyn: cases/cxx.cc $(HEADERS) | $(B)
 	$(CXX) $(T_FLAGS) $(CXX_TEST_WARNINGS) $< -o $@

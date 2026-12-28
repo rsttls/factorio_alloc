@@ -157,6 +157,13 @@ suite_quick() {
     run "non-target reserve"                  300 libfa_test.so -- $B/reserve
 
     echo "== release build without test hooks"
+    run "Factorio preset default"             60 libfa_release.so -- $B/factorio-cb 1
+    run "Factorio preset disabled"            60 libfa_release.so FA_ALL_OPT=0 -- $B/factorio-cb 0
+    run "Factorio preset alias"               60 libfa_release.so FA_OPT_ALL=0 -- $B/factorio-cb 0
+    run "Factorio preset precedence"          60 libfa_release.so FA_ALL_OPT=0 FA_OPT_ALL=1 -- $B/factorio-cb 0
+    run "Factorio preset CB override"         60 libfa_release.so FA_CB_OPT=0 -- $B/factorio-cb 0
+    run "Forced init without game preset"     60 libfa_release.so $T -- $B/cb_startup 0
+    run "Forced init with game preset"        60 libfa_release.so $T FA_OPT_ALL=1 -- $B/cb_startup 1
     run "CB startup disabled"                 300 libfa_release.so $T FA_CB_OPT=0 -- $B/cb_startup 0
     for mode in 1 2 3; do
         run "CB startup mode $mode"          300 libfa_release.so $T FA_CB_OPT=$mode -- $B/cb_startup 1

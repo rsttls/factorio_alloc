@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. The [`FA_ALL_OPT=1` preset](CONFIGURATION.md#optional-features) also enables the electric network, entity update and radar optimizations described below.
+This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. The default [`FA_ALL_OPT=1` preset](CONFIGURATION.md#optional-features) also enables the electric network, entity update and radar optimizations described below.
 
 ## Core allocator
 
@@ -16,9 +16,9 @@ This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocato
 
 Huge pages can also reduce instruction and read-only data TLB misses. At startup, the allocator uses the ELF program headers to find complete 2 MiB-aligned portions of the executable's segments. It copies their contents to aligned anonymous mappings, requests THP collapse and remaps them at their original virtual addresses with the appropriate protections.
 
-- `FA_HUGE_TEXT=0` (default) disables remapping.
+- `FA_HUGE_TEXT=0` disables remapping.
 - `FA_HUGE_TEXT=1` remaps executable segments.
-- `FA_HUGE_TEXT=2` also remaps read-only load segments and GNU RELRO ranges.
+- `FA_HUGE_TEXT=2` (default) also remaps read-only load segments and GNU RELRO ranges.
 
 Executable remapping requires kernel support for `MADV_COLLAPSE`. If collapse or remapping fails, the original segment mapping is retained.
 
@@ -39,9 +39,9 @@ Each worker uses a fixed dispatch ring and preserves the order of behaviors with
 
 | `FA_CB_OPT` | Behavior |
 | :---: | :--- |
-| `0` | Original Factorio worker (default). |
-| `1` | Batched prefetching, using temporal `PREFETCHT0` hints for the behavior body. |
-| `2` | Batched prefetching, using non-temporal `PREFETCHNTA` body reads and temporal pointer and network hints. |
+| `0` | Original Factorio worker. |
+| `1` | Default outside AMD. Batched prefetching using temporal `PREFETCHT0` hints for the behavior body. |
+| `2` | Default on AMD. Batched prefetching using non-temporal `PREFETCHNTA` body reads and temporal pointer and network hints. |
 | `3` | Batching alone, with regular virtual dispatch. |
 
 ### Mode 2 state write hints

@@ -4,7 +4,7 @@
 
 ## Huge pages
 
-On Factorio 2.1.28, the recommended `FA_ALL_OPT=1` preset works without a 1 GiB reservation. Its `FA_HUGE_TEXT=2` setting requests transparent huge pages for code and read-only data independently of the allocator pool. `FA_POOL_GB=-1` disables 1 GiB pool pages while leaving executable remapping enabled.
+On Factorio 2.1.28, the default `FA_ALL_OPT=1` preset works without a 1 GiB reservation. Its `FA_HUGE_TEXT=2` setting requests transparent huge pages for code and read-only data independently of the allocator pool. `FA_POOL_GB=-1` disables 1 GiB pool pages while leaving executable remapping enabled.
 
 The allocator works with ordinary Linux memory mappings and requests 2 MiB transparent huge pages (THP). Reserving 1 GiB HugeTLB pages is recommended on supported systems with enough RAM. 1 GiB huge pages require CPU `pdpe1gb` support (`grep -q pdpe1gb /proc/cpuinfo`).
 

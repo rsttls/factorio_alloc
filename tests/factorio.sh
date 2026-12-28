@@ -35,7 +35,7 @@ scenario() {
 }
 
 scenario native
-opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_ALL_OPT=1 FA_STATS=2)
+opts=(LD_PRELOAD="$library" FA_POOL_GB=-1 FA_STATS=2)
 scenario all "${opts[@]}" FA_EN_WINDOW_MIN=256
 log="$work/all/run.log"
 for pattern in 'all=1 en=1\(on=1\) ensp=1\(on=1,th=25\) enw=1\(on=1,min=256\)' \
