@@ -1,3 +1,6 @@
+> [!WARNING]
+> **A failed experiment. Do not use this branch.** The features ported from 2.1.28 did not deliver the expected performance gains on Factorio 2.0 and 1.1. Development will continue on version-specific branches.
+
 # factorio_alloc (falloc)
 
 > **One x86-64 Linux library for [eight tested Factorio releases](#compatibility).** The `universal` branch detects supported code layouts at startup.
