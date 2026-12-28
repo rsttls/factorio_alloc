@@ -69,7 +69,7 @@ The tables show Factorio defaults. Individual variables override the preset. For
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 
-The three energy options share AVX2 demand hooks. Sparse replay and parallel windows can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0`.
+The three energy options share AVX2 demand hooks. If the CPU or OS lacks AVX2 support, all three stay inactive even when explicitly requested. On supported CPUs, sparse replay and parallel windows can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0`.
 
 ### Process detection
 

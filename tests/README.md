@@ -126,3 +126,20 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 ## GitHub Actions
 
 [`tests.yml`](../.github/workflows/tests.yml) runs quick, smoke, full, matrix and huge as separate jobs on each push and pull request. Quick and full include the optimization tests. The local Factorio checks require a game installation and run separately. The huge job skips its tests if the runner cannot reserve a 1 GiB page.
+
+## Portable CPU checks
+
+With QEMU user-mode installed, run these commands from the repository root
+using a local Linux 2.1.28 executable.
+
+```bash
+make -B portable
+tests/check_cpu.sh /absolute/path/to/bin/x64/factorio
+```
+
+The script uses eight `--version` launches on emulated x86-64 CPUs to check
+hook installation. Masking AVX2 must disable all three energy paths while
+leaving radar available. Masking BMI2 must disable both radar paths while
+leaving energy available. The suite also checks explicit overrides and a
+CPU lacking both features. Set `QEMU_X86_64` to select the emulator, or pass
+a second argument for an alternate baseline x86-64 library.

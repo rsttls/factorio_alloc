@@ -8,10 +8,12 @@ Use the `2.1.28` branch only with Factorio 2.1.28 on x86-64 Linux. From the repo
 
 ```bash
 make            # libfactorio_alloc.so, optimized for the build machine
-make portable   # libfactorio_alloc_portable.so, targeting x86-64-v3
+make portable   # libfactorio_alloc_portable.so, targeting baseline x86-64
 ```
 
-The native binary uses `-march=native`. The portable build requires an x86-64-v3 CPU by default. For older CPUs, run `make -B portable PORTABLE_ARCH=x86-64`. The `-B` forces a rebuild if the output already exists. Energy hooks still require AVX2 and radar hooks require BMI2. When distributing the library, build against a version of glibc compatible with the target system.
+The native build uses `-march=native`. The portable build defaults to `-march=x86-64` and can run without AVX2 or BMI2. Runtime checks enable the energy hooks only when AVX2 is available and the radar hooks only when BMI2 is available. The game and glibc must also support the target system.
+
+To target a newer CPU level explicitly, run `make -B portable PORTABLE_ARCH=x86-64-v3`. Use `make -B portable` to return to the baseline. The `-B` forces a rebuild when changing flags. The chosen CPU level applies to the whole library, including startup.
 
 Follow the [launch instructions](../README.md#quick-start) to use the default preset. Set `FA_ALL_OPT=0` for the core allocator alone. If you built the portable library, substitute `libfactorio_alloc_portable.so` in the launch command.
 

@@ -85,6 +85,8 @@ make
 
 This produces `libfactorio_alloc.so`, optimized for the CPU of the build machine using `-march=native`.
 
+For a baseline x86-64 build, run `make portable` and use `libfactorio_alloc_portable.so` in the launch commands below. The library checks CPU features at startup. Without AVX2, all three energy optimizations stay off. Without BMI2, both radar optimizations stay off.
+
 To obtain the absolute path to the compiled library:
 
 ```bash

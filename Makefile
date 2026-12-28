@@ -5,7 +5,7 @@ LDFLAGS ?= -pthread -ldl
 SRCS    := factorio_alloc.c $(wildcard src/*.h src/*.c)
 TARGET  := libfactorio_alloc.so
 
-PORTABLE_ARCH   ?= x86-64-v3
+PORTABLE_ARCH   ?= x86-64
 PORTABLE_TARGET ?= libfactorio_alloc_portable.so
 PORTABLE_CFLAGS := -O3 -march=$(PORTABLE_ARCH) -Wall -Wextra -Werror
 
@@ -17,7 +17,7 @@ $(TARGET): $(SRCS)
 
 portable: $(PORTABLE_TARGET)
 
-$(PORTABLE_TARGET): $(SRCS)
+$(PORTABLE_TARGET): $(SRCS) Makefile
 	$(CC) $(PORTABLE_CFLAGS) $(FA_FLAGS) factorio_alloc.c -o $@ $(LDFLAGS)
 
 test:
