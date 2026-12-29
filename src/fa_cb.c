@@ -885,6 +885,7 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
         : NULL;
 
     int skip_mode = cb_skip_active ? cb_skip.active_tick : 0;
+    const int do_comb_drain = (skip_mode == 1 || skip_mode == 3) && (cb_skip.n_comb > 0U);
     if (__builtin_expect(skip_mode == 3, 0)) {
         begin = cb_skip.run_ptr;
         count = (size_t)cb_skip.n_run;
@@ -901,6 +902,7 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
             size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
             if (start >= total) {
                 finish_fn(mt_out, start);
+                if (__builtin_expect(do_comb_drain, 0)) cb_skip_drain_combinators();
                 return;
             }
             size_t len = total - start;
@@ -945,6 +947,7 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
     if (__builtin_expect(skip_mode == 2, 0)) {
         CbSkipWorkerStats *sks = &cb_skip_wstats[worker_idx < 64U ? worker_idx : 63U];
         const uint8_t *sf = cb_skip.skip_flags;
+        const uint8_t *sk = cb_skip.skip_kind;
         for (;;) {
             size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
             if (start >= count) {
@@ -955,28 +958,83 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
             if (len > batch) len = batch;
             for (size_t k = 0; k < len; k++) {
                 void *item = begin[start + k];
-                if (sf && sf[start + k] != 0U && *(const uintptr_t *)item == layout.ins_vtable) {
-                    uint8_t *base = (uint8_t *)item + layout.ins_delta;
-                    uint8_t snap[CB_SKIP_OBJ_SIZE];
-                    memcpy(snap, base, CB_SKIP_OBJ_SIZE);
-                    const void *mt_end_before = *(const void *const *)((const uint8_t *)mt_out + 8);
-                    cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
-                    const void *mt_end_after = *(const void *const *)((const uint8_t *)mt_out + 8);
-                    sks->shadow_checked++;
-                    int mt_diff = (mt_end_after != mt_end_before);
-                    if (mt_diff || memcmp(snap, base, CB_SKIP_OBJ_SIZE) != 0) {
-                        if (sks->shadow_mismatch == 0U) {
-                            uint32_t off = CB_SKIP_OBJ_SIZE;
-                            for (uint32_t j = 0; j < CB_SKIP_OBJ_SIZE; j++) {
-                                if (snap[j] != base[j]) { off = j; break; }
+                uint8_t fl = sf ? sf[start + k] : 0U;
+                if (fl == 1U) {
+                    uint8_t kind = sk ? sk[start + k] : CB_KIND_INS;
+                    const FaCbSkipClassInfo *ci = &fa_cb_skip.classes[kind];
+                    uint32_t osz = ci->obj_size;
+                    if (ci->valid && osz > 0U && osz <= 1024U) {
+                        uint8_t *base = (uint8_t *)item + ci->delta;
+                        uint8_t snap[1024];
+                        memcpy(snap, base, osz);
+                        double *eptr = NULL;
+                        double exp_e = 0.0;
+                        if ((kind == CB_KIND_DEC || kind == CB_KIND_ARI) && fa_cb_skip.es_valid) {
+                            const uint8_t *ent = cb_ins_ld_ptr(base + 0x8);
+                            if (ent) {
+                                const uint8_t *proto = cb_ins_ld_ptr(ent + 0x48);
+                                const uint8_t *es    = cb_ins_ld_ptr(ent + 0xb8);
+                                if (proto && es && *(const uintptr_t *)es == fa_cb_skip.elec_es_vtable) {
+                                    eptr = (double *)(uintptr_t)(es + 0x20);
+                                    double usage = 0.0;
+                                    memcpy(&usage, proto + 0x718, 8);
+                                    double cur_e = *eptr;
+                                    double next_e = cur_e - usage;
+                                    exp_e = (next_e >= 0.0) ? next_e : cur_e;
+                                }
                             }
-                            sks->first_mm_off = off;
-                            sks->first_mm_mt  = (uint32_t)mt_diff;
                         }
-                        sks->shadow_mismatch++;
+                        const void *mt_end_before = *(const void *const *)((const uint8_t *)mt_out + 8);
+                        uint64_t t0 = cb_ins_rdtsc();
+                        cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
+                        sks->total_skipped_cyc += cb_ins_rdtsc() - t0;
+                        const void *mt_end_after = *(const void *const *)((const uint8_t *)mt_out + 8);
+                        sks->shadow_checked++;
+                        int mt_diff = (mt_end_after != mt_end_before);
+                        int es_diff = (eptr != NULL) && (memcmp(&exp_e, eptr, 8) != 0);
+                        int obj_diff = (memcmp(snap, base, osz) != 0);
+                        if (mt_diff || es_diff || obj_diff) {
+                            if (sks->shadow_mismatch == 0U) {
+                                uint32_t off = es_diff ? 0xeeeeU : osz;
+                                if (!es_diff && obj_diff) {
+                                    for (uint32_t j = 0; j < osz; j++) {
+                                        if (snap[j] != base[j]) { off = j; break; }
+                                    }
+                                }
+                                sks->first_mm_kind = kind;
+                                sks->first_mm_off  = off;
+                                sks->first_mm_mt   = (uint32_t)mt_diff;
+                            }
+                            sks->shadow_mismatch++;
+                        }
+                    } else {
+                        cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
                     }
-                } else {
+                } else if (fl == 2U) {
+                    uint64_t t0 = cb_ins_rdtsc();
                     cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
+                    sks->total_woken_cyc += cb_ins_rdtsc() - t0;
+                } else {
+                    const uintptr_t *vt = *(const uintptr_t *const *)item;
+                    uintptr_t fn = vt[layout.vt_idx];
+                    uint64_t t0 = cb_ins_rdtsc();
+                    cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
+                    uint64_t dt = cb_ins_rdtsc() - t0;
+                    sks->total_always_cyc += dt;
+                    uint32_t j = 0;
+                    for (; j < sks->cls_count; j++) {
+                        if (sks->cls[j].fn_addr == fn) {
+                            sks->cls[j].count++;
+                            sks->cls[j].cyc += dt;
+                            break;
+                        }
+                    }
+                    if (j == sks->cls_count && sks->cls_count < FA_CB_SKIP_MAX_DIAG) {
+                        sks->cls[sks->cls_count].fn_addr = fn;
+                        sks->cls[sks->cls_count].count   = 1ULL;
+                        sks->cls[sks->cls_count].cyc     = dt;
+                        sks->cls_count++;
+                    }
                 }
             }
             finish_fn(mt_out, start);
@@ -987,6 +1045,7 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
         if (start >= count) {
             finish_fn(mt_out, start);
+            if (__builtin_expect(do_comb_drain, 0)) cb_skip_drain_combinators();
             return;
         }
         size_t len = count - start;

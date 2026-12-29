@@ -1132,6 +1132,46 @@ static const FaCbSkipSymSpec fa_cb_skip_inval_specs[] = {
     { "_ZN26LuaInserterControlBehavior31luaWriteCircuitReadHandContentsEP9lua_State", 0 },
     { "_ZN26LuaInserterControlBehavior27luaWriteCircuitReadHandModeEP9lua_State", 0 },
     { "_ZN26LuaInserterControlBehavior40luaWriteCircuitStackControlInputSignalIDEP9lua_State", 0 },
+    { "_ZN25CombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN25CombinatorControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN32DeciderCombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN32DeciderCombinatorControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
+    { "_ZN32DeciderCombinatorControlBehavior4loadERK12PropertyTree", 0 },
+    { "_ZN35ArithmeticCombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN35ArithmeticCombinatorControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
+    { "_ZN35ArithmeticCombinatorControlBehavior4loadERK12PropertyTree", 0 },
+    { "_ZN32AssemblingMachineControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN32AssemblingMachineControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN32AssemblingMachineControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN32AssemblingMachineControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN32AssemblingMachineControlBehavior4loadERK12PropertyTree", 0 },
+    { "_ZN32AssemblingMachineControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
+    { "_ZN32AgriculturalTowerControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN32AgriculturalTowerControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN32AgriculturalTowerControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN28TransportBeltControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN28TransportBeltControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN28TransportBeltControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN22FurnaceControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN22FurnaceControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN22FurnaceControlBehavior18setReadIngredientsEb", 0 },
+    { "_ZN22FurnaceControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN32AsteroidCollectorControlBehavior15setReadContentsEb", 0 },
+    { "_ZN32AsteroidCollectorControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN32AsteroidCollectorControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN32AsteroidCollectorControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN19LampControlBehavior15setBehaviorModeEh", 0 },
+    { "_ZN19LampControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN19LampControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN19LampControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN26MiningDrillControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN26MiningDrillControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN26MiningDrillControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN27DisplayPanelControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN32LogisticContainerControlBehavior14setSetRequestsEb", 0 },
+    { "_ZN32LogisticContainerControlBehavior17setCircuitEnabledEb", 0 },
+    { "_ZN32LogisticContainerControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN32LogisticContainerControlBehavior5setupERK9SetupData", 0 },
 };
 
 static const SymEntry *fa_sym_find_exact(const char *name) {
@@ -1143,8 +1183,190 @@ static const SymEntry *fa_sym_find_exact(const char *name) {
     return NULL;
 }
 
-static void fa_discover_cb_skip(void) {
-    memset(&fa_cb_skip, 0, sizeof(fa_cb_skip));
+static uintptr_t fa_find_sec_vtable(uintptr_t ztv_addr, size_t ztv_size,
+                                    int64_t expected_delta, uintptr_t expected_thn,
+                                    uint32_t vt_idx) {
+    if (!ztv_addr || ztv_size < 32U || !expected_thn) return 0;
+    uintptr_t found_vt = 0;
+    size_t slot_off = (size_t)vt_idx * 8U;
+    int matches = 0;
+    for (size_t k = 16U; k + slot_off + 8U <= ztv_size; k += 8U) {
+        int64_t off_to_top = 0;
+        uintptr_t slot_fn = 0;
+        memcpy(&off_to_top, (const void *)(ztv_addr + k - 16U), 8);
+        memcpy(&slot_fn, (const void *)(ztv_addr + k + slot_off), 8);
+        if (off_to_top == expected_delta && slot_fn == expected_thn) {
+            found_vt = ztv_addr + k;
+            matches++;
+        }
+    }
+    return (matches == 1) ? found_vt : 0;
+}
+
+static int fa_decode_es_extract(void) {
+    if (!fa_cb_skip.elec_es_vtable || !fa_cb_skip.void_es_vtable) return 0;
+    const SymEntry *s_el = fa_sym_find_exact("_ZN20ElectricEnergySource24extractEnergyIfAvailableEd");
+    const SymEntry *s_vd = fa_sym_find_exact("_ZN16VoidEnergySource24extractEnergyIfAvailableEd");
+    if (!s_el || !s_vd || s_el->end <= s_el->start || s_vd->end <= s_vd->start) return 0;
+    size_t el_len = (size_t)(s_el->end - s_el->start);
+    size_t vd_len = (size_t)(s_vd->end - s_vd->start);
+    if (el_len > 64U || vd_len > 16U) return 0;
+
+    const uint8_t *el = (const uint8_t *)(exe_load_bias + (uintptr_t)s_el->start);
+    const uint8_t *vd = (const uint8_t *)(exe_load_bias + (uintptr_t)s_vd->start);
+
+    // ElectricEnergySource::extractEnergyIfAvailable: no calls, touches disp 0x20
+    int got_20 = 0;
+    for (size_t pos = 0; pos < el_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(el + pos, el_len - pos, &ins) || ins.len == 0) { pos++; continue; }
+        if (ins.op_class == 1 && (ins.op == 0xe8 || ins.op == 0xe9)) return 0;
+        if (ins.has_disp && ins.disp == 0x20) got_20 = 1;
+        pos += ins.len;
+    }
+    if (!got_20) return 0;
+
+    // VoidEnergySource::extractEnergyIfAvailable: no calls, returns 1 (b0 01)
+    int got_ret1 = 0;
+    for (size_t pos = 0; pos < vd_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(vd + pos, vd_len - pos, &ins) || ins.len == 0) { pos++; continue; }
+        if (ins.op_class == 1 && (ins.op == 0xe8 || ins.op == 0xe9)) return 0;
+        if (ins.op_class == 1 && ins.op == 0xb0 && ins.has_imm && ins.imm == 1) got_ret1 = 1;
+        pos += ins.len;
+    }
+    if (!got_ret1) return 0;
+
+    fa_cb_skip.es_valid = 1;
+    return 1;
+}
+
+static int fa_scan_cb_disp(uintptr_t addr, size_t len, uintptr_t goocb_cmp_addr,
+                           int req_goocb_call, const int32_t *req_disps, size_t ndisp) {
+    if (!addr || len < 32U) return 0;
+    const uint8_t *code = (const uint8_t *)addr;
+    uint64_t mask = 0;
+    int got_call = 0;
+    for (size_t pos = 0; pos < len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) { pos++; continue; }
+        if (req_goocb_call && ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == goocb_cmp_addr) got_call = 1;
+        }
+        if (ins.has_disp) {
+            for (size_t i = 0; i < ndisp; i++) {
+                if (ins.disp == req_disps[i]) mask |= (1ULL << i);
+            }
+        }
+        pos += ins.len;
+    }
+    if (req_goocb_call && !got_call) return 0;
+    uint64_t full = (ndisp >= 64U) ? ~0ULL : ((1ULL << ndisp) - 1ULL);
+    return (mask == full);
+}
+
+static void fa_decode_cb_skip_classes(uintptr_t goocb_cmp_addr) {
+    // CB_KIND_INS is already verified by fa_decode_cb_ins
+    FaCbSkipClassInfo *ins = &fa_cb_skip.classes[CB_KIND_INS];
+    ins->sec_vtable = fa_cbm.ins_vtable;
+    ins->delta      = fa_cbm.ins_delta;
+    ins->obj_size   = 568U;
+    ins->valid      = 1;
+
+    (void)fa_decode_es_extract();
+
+    static const struct {
+        uint8_t     kind;
+        int32_t     delta;
+        uint16_t    obj_size;
+        uint8_t     req_goocb;
+        uint8_t     req_es;
+        const char *thn_sym;
+        const char *upd_sym;
+        int32_t     disps[10];
+        uint8_t     ndisp;
+    } specs[] = {
+        { CB_KIND_DEC, -24, 856, 0, 1,
+          "_ZThn24_N32DeciderCombinatorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN32DeciderCombinatorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x31, 0x32, 0xc0, 0x148, 0x168, 0x2b8, 0x2d8, 0x48, 0xb8, 0x718 }, 10 },
+        { CB_KIND_ARI, -24, 800, 0, 1,
+          "_ZThn24_N35ArithmeticCombinatorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN35ArithmeticCombinatorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x31, 0x32, 0xc0, 0x148, 0x168, 0x2b8, 0x2d8, 0x48, 0xb8, 0x718 }, 10 },
+        { CB_KIND_ASM, -512, 664, 1, 0,
+          "_ZThn512_N32AssemblingMachineControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN32AssemblingMachineControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x218, 0x219, 0x21b, 0x21d, 0x21e, 0x249, 0x148, 0x150, 0x220 }, 10 },
+        { CB_KIND_AGT, -512, 608, 1, 0,
+          "_ZThn512_N32AgriculturalTowerControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN32AgriculturalTowerControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20c, 0x148, 0x150, 0x210, 0x218 }, 6 },
+        { CB_KIND_BELT, -512, 576, 1, 0,
+          "_ZThn512_N28TransportBeltControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN28TransportBeltControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20c, 0x218, 0x148, 0x150, 0x228, 0x230 }, 7 },
+        { CB_KIND_FUR, -512, 608, 1, 0,
+          "_ZThn512_N22FurnaceControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN22FurnaceControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20c, 0x20e, 0x210, 0x211, 0x148, 0x150, 0x218, 0x220 }, 9 },
+        { CB_KIND_AC, -512, 576, 1, 0,
+          "_ZThn512_N32AsteroidCollectorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN32AsteroidCollectorControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20c, 0x20d, 0x20f, 0x148, 0x150, 0x228, 0x230 }, 8 },
+        { CB_KIND_LAMP, -512, 584, 1, 0,
+          "_ZThn512_N19LampControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN19LampControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20c, 0x29, 0x2a, 0xb8, 0x140, 0x160 }, 7 },
+        { CB_KIND_DRILL, -512, 560, 1, 0,
+          "_ZThn512_N26MiningDrillControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN26MiningDrillControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1f9, 0x20d, 0x228 }, 3 },
+        { CB_KIND_DISP, -360, 408, 0, 0,
+          "_ZThn360_N27DisplayPanelControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN27DisplayPanelControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x190, 0x29, 0x2a, 0xb8, 0x140, 0x160 }, 6 },
+        { CB_KIND_LOGI, -376, 424, 0, 0,
+          "_ZThn376_N32LogisticContainerControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          "_ZN32LogisticContainerControlBehavior6updateE7MapTickR20MultithreadingOutput",
+          { 0x1a2, 0x29, 0x2a, 0xb8, 0x140, 0x160 }, 6 },
+    };
+
+    for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+        FaCbSkipClassInfo *ci = &fa_cb_skip.classes[specs[i].kind];
+        ci->valid = 0;
+        if (specs[i].req_es && !fa_cb_skip.es_valid) continue;
+        if (!ci->ztv_addr || !ci->ztv_size) continue;
+        const SymEntry *s_thn = fa_sym_find_exact(specs[i].thn_sym);
+        const SymEntry *s_upd = fa_sym_find_exact(specs[i].upd_sym);
+        if (!s_thn || !s_upd || s_upd->end <= s_upd->start) continue;
+        uintptr_t thn_addr = exe_load_bias + (uintptr_t)s_thn->start;
+        uintptr_t upd_addr = exe_load_bias + (uintptr_t)s_upd->start;
+        size_t upd_len = (size_t)(s_upd->end - s_upd->start);
+        uintptr_t sec_vt = fa_find_sec_vtable(ci->ztv_addr, ci->ztv_size,
+                                              specs[i].delta, thn_addr, fa_cbm.vt_idx);
+        if (!sec_vt) continue;
+        if (!fa_scan_cb_disp(upd_addr, upd_len, goocb_cmp_addr,
+                             specs[i].req_goocb, specs[i].disps, specs[i].ndisp)) {
+            continue;
+        }
+        ci->sec_vtable = sec_vt;
+        ci->delta      = specs[i].delta;
+        ci->obj_size   = specs[i].obj_size;
+        ci->valid      = 1;
+    }
+}
+
+static void fa_discover_cb_skip(uintptr_t goocb_cmp_addr) {
+    fa_cb_skip.valid           = 0;
+    fa_cb_skip.fail_step       = 0;
+    fa_cb_skip.prepare_addr    = 0;
+    fa_cb_skip.prepare_len     = 0;
+    fa_cb_skip.inval_count     = 0;
+    fa_cb_skip.inval_installed = 0;
+    fa_cb_skip.inval_failed    = 0;
+    fa_cb_skip.diag_sym_count  = 0;
     if (!fa_cbm.valid || !fa_cbm.ins_valid) {
         fa_cb_skip.fail_step = 1;
         return;
@@ -1179,6 +1401,30 @@ static void fa_discover_cb_skip(void) {
         fa_cb_skip.inval_addrs[idx] = exe_load_bias + (uintptr_t)se->start;
         fa_cb_skip.inval_lens[idx]  = (size_t)(se->end - se->start);
         fa_cb_skip.inval_req[idx]   = fa_cb_skip_inval_specs[i].required;
+    }
+    fa_decode_cb_skip_classes(goocb_cmp_addr);
+    for (uint32_t i = 0; i < sym_count && fa_cb_skip.diag_sym_count < FA_CB_SKIP_MAX_DIAG; i++) {
+        const char *name = sym_name_at(sym_table[i].name_off);
+        if (!name || sym_table[i].end <= sym_table[i].start ||
+            sym_ends_with(name, ".cold") || strstr(name, "Function_handler") != NULL) {
+            continue;
+        }
+        const char *cb = strstr(name, "ControlBehavior6updateE7MapTickR20MultithreadingOutput");
+        if (!cb) continue;
+        FaCbSkipDiagSym *dst = &fa_cb_skip.diag_syms[fa_cb_skip.diag_sym_count++];
+        dst->fn_addr = exe_load_bias + (uintptr_t)sym_table[i].start;
+        const char *p = cb;
+        while (p > name && *p != 'N') p--;
+        if (*p == 'N') p++;
+        while (p < cb && *p >= '0' && *p <= '9') p++;
+        size_t len = (size_t)(cb - p);
+        if (len == 0) {
+            p = name;
+            len = strlen(name);
+        }
+        if (len > 39U) len = 39U;
+        memcpy(dst->name, p, len);
+        dst->name[len] = '\0';
     }
     fa_cb_skip.valid = 1;
 }
@@ -3849,7 +4095,10 @@ static void fa_factorio_discover(void) {
                 }
             }
         }
-        if (cfg_cb_skip > 0) fa_discover_cb_skip();
+        if (cfg_cb_skip > 0) {
+            uintptr_t gaddr_skip = s_goocb_cmp ? (exe_load_bias + (uintptr_t)s_goocb_cmp->start) : 0;
+            fa_discover_cb_skip(gaddr_skip);
+        }
     }
 
     if (s_gd && s_ud && s_fm) {

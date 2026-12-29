@@ -1,13 +1,17 @@
 // ============================================================================
 // Event-Driven / Dirty-Network ControlBehavior Dispatch (FA_CB_SKIP)
-// Groups quiet-eligible InserterControlBehavior objects by connected
+// Groups quiet-eligible ControlBehavior objects (12 classes: Inserter,
+// DeciderCombinator, ArithmeticCombinator, AssemblingMachine,
+// AgriculturalTower, TransportBelt, Furnace, AsteroidCollector, Lamp,
+// MiningDrill, DisplayPanel, LogisticContainer) by connected
 // CircuitNetwork*(s) in a CSR wake table. When a network's changed-bitmask
 // (+0x28) is zero, all quiet behaviors on that network are skipped entirely.
+// Idle combinators have their energy drained in parallel 256-item chunks.
 //
 // Modes:
 //   0 = off
 //   1 = relaxed two-segment (always_items + woken_items, zero merge copy)
-//   2 = diagnostic + 568-byte shadow exactness verifier (runs full vanilla)
+//   2 = diagnostic + full-object shadow exactness verifier (runs full vanilla)
 //   3 = vanilla-exact merge (sorts woken_orig_idx and merges with always)
 // ============================================================================
 
@@ -21,8 +25,19 @@ typedef struct {
     const uint8_t *rnet;
     const uint8_t *gnet;
     uint32_t       orig_idx;
-    uint32_t       pad;
+    uint32_t       comb_id; // 0 = non-combinator, cid + 1 = combinator index
 } CbSkipDual;
+
+typedef struct {
+    double *eptr;
+    double  usage;
+} CbSkipCombEs;
+
+typedef struct {
+    void    *item;
+    uint32_t orig_idx;
+    uint32_t pad;
+} CbSkipCombMeta;
 
 typedef struct {
     const uint8_t *net;
@@ -30,11 +45,23 @@ typedef struct {
     uint32_t       count;
 } CbSkipHashSlot;
 
+typedef struct {
+    uintptr_t fn_addr;
+    uint64_t  count;
+    uint64_t  cyc;
+} CbSkipDiagCls;
+
 typedef struct __attribute__((aligned(64))) {
-    uint64_t shadow_checked;
-    uint64_t shadow_mismatch;
-    uint32_t first_mm_off;
-    uint32_t first_mm_mt;
+    uint64_t      shadow_checked;
+    uint64_t      shadow_mismatch;
+    uint32_t      first_mm_kind;
+    uint32_t      first_mm_off;
+    uint32_t      first_mm_mt;
+    uint64_t      total_always_cyc;
+    uint64_t      total_woken_cyc;
+    uint64_t      total_skipped_cyc;
+    CbSkipDiagCls cls[FA_CB_SKIP_MAX_DIAG];
+    uint32_t      cls_count;
 } CbSkipWorkerStats;
 
 typedef struct {
@@ -42,6 +69,9 @@ typedef struct {
     uint8_t   dirty __attribute__((aligned(64)));
     int       built;
     int       active_tick; // 0=vanilla, 1=2seg, 2=diag shadow, 3=merged
+
+    // Parallel combinator fast-drain cursor (reset each tick in prepare)
+    size_t    comb_drain_idx __attribute__((aligned(64)));
 
     // Cache identity
     void     *cached_cbm;
@@ -67,11 +97,23 @@ typedef struct {
 
     const uint8_t **net_ptrs;
     uint32_t       *net_off;
+    uint8_t        *net_has_comb;
     uint32_t        n_nets;
 
     void          **csr_items;
     uint32_t       *csr_orig_idx;
+    uint32_t       *csr_comb_id;
     uint32_t        n_csr;
+
+    CbSkipCombMeta *comb_meta;
+    CbSkipCombEs   *comb_es;
+    uint32_t       *comb_woken_gen;
+    uint32_t       *comb_settle_a;
+    uint32_t       *comb_settle_b;
+    uint32_t        n_comb;
+    uint32_t        comb_gen;
+    uint32_t        n_comb_settle;
+    uint32_t        comb_settle_buf;
 
     uint32_t        n_nowire;
 
@@ -84,7 +126,8 @@ typedef struct {
     void          **run_ptr;
     uint32_t        n_run;
 
-    uint8_t        *skip_flags; // mode 2 only
+    uint8_t        *skip_flags; // mode 2 only (0=always, 1=skipped, 2=woken)
+    uint8_t        *skip_kind;  // mode 2 only (0..CB_KIND_COUNT-1)
 
     // Hash table (slice into slab)
     CbSkipHashSlot *ht;
@@ -100,7 +143,13 @@ typedef struct {
     uint64_t stat_active_nets;
     uint64_t stat_total_nets;
     uint64_t stat_nowire_items;
+    uint64_t stat_comb_drained;
+    uint64_t stat_comb_settle_wakes;
+    uint64_t stat_elig_by_kind[CB_KIND_COUNT];
     uint64_t stat_rej[12];
+    uint64_t stat_ins_flg_logi;
+    uint64_t stat_ins_flg_hand;
+    uint64_t stat_ins_flg_other;
 } CbSkipState;
 
 static CbSkipState       cb_skip;
@@ -139,37 +188,29 @@ static inline uint32_t cb_skip_hash_ptr(const void *p) {
     return (uint32_t)x;
 }
 
-// Returns 1 if quiet-eligible (may be skipped when connected net[0x28]==0).
-// Returns 0 if must run every tick (placed in always_items).
-static inline int cb_skip_classify_item(const void *p, uint64_t map_tick,
-                                        const uint8_t **out_rnet,
-                                        const uint8_t **out_gnet,
-                                        int *out_recent_last,
-                                        uint64_t *out_last,
-                                        int *out_rej) {
-    *out_rnet = NULL;
-    *out_gnet = NULL;
-    *out_recent_last = 0;
-    *out_last = 0;
-    if (out_rej) *out_rej = 0;
-    if (!p || *(const uintptr_t *)p != fa_cbm.ins_vtable) { if (out_rej) *out_rej = 1; return 0; }
-
-    const uint8_t *b = (const uint8_t *)p + fa_cbm.ins_delta;
-    if (b[0x11] != 1U) { if (out_rej) *out_rej = 2; return 0; }
-    if (b[0x1b8] > 1U || b[0x1f8] != 0U || b[0x20e] != 0U ||
-        b[0x29] > 1U || b[0x2a] > 1U) {
-        if (out_rej) *out_rej = 3;
-        return 0;
+static inline int cb_skip_lookup_kind(uintptr_t vt) {
+    if (__builtin_expect(vt == fa_cbm.ins_vtable, 1)) return CB_KIND_INS;
+    for (int k = 1; k < CB_KIND_COUNT; k++) {
+        if (fa_cb_skip.classes[k].valid && vt == fa_cb_skip.classes[k].sec_vtable) {
+            return k;
+        }
     }
-    if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
-        cb_skip_ld_u64(b + 0x210) != cb_skip_ld_u64(b + 0x218)) {
-        if (out_rej) *out_rej = 4;
+    return -1;
+}
+
+static inline int cb_skip_check_goocb_base(const uint8_t *b, uint64_t map_tick,
+                                           int *out_has_wire, int *out_circ_active,
+                                           int *out_recent_last, uint64_t *out_last,
+                                           int *out_rej) {
+    if (b[0x11] != 1U) { if (out_rej) *out_rej = 2; return 0; }
+    if (b[0x1b8] > 1U || b[0x1f8] != 0U || b[0x29] > 1U || b[0x2a] > 1U) {
+        if (out_rej) *out_rej = 3;
         return 0;
     }
     int has_wire = (cb_skip_ld_u64(b + 0x98) != cb_skip_ld_u64(b + 0xa0)) ||
                    (cb_skip_ld_u64(b + 0x120) != cb_skip_ld_u64(b + 0x128));
     int circ_active = (b[0x1b8] == 1U) && has_wire;
-    if ((has_wire && b[0x20c] != 0U) || (circ_active && b[0x1d9] != 0U)) {
+    if (circ_active && b[0x1d9] != 0U) {
         *out_recent_last = 1;
         *out_last = map_tick;
         if (out_rej) *out_rej = 7;
@@ -181,8 +222,18 @@ static inline int cb_skip_classify_item(const void *p, uint64_t map_tick,
         uint8_t c = b[0x1d8];
         if (c > 1U || b[0x1f9] != (uint8_t)(1U + c)) { if (out_rej) *out_rej = 6; return 0; }
     }
+    *out_has_wire = has_wire;
+    *out_circ_active = circ_active;
+    return 1;
+}
 
-    if (has_wire) {
+static inline int cb_skip_load_goocb_nets(const uint8_t *b, uint64_t map_tick,
+                                          int force_last, int has_wire,
+                                          const uint8_t **out_rnet,
+                                          const uint8_t **out_gnet,
+                                          int *out_recent_last, uint64_t *out_last,
+                                          int *out_rej) {
+    if (force_last || has_wire) {
         uint64_t last = cb_skip_ld_u64(b + 0x160);
         if (map_tick < 2ULL || last >= map_tick - 1ULL) {
             *out_recent_last = 1;
@@ -199,6 +250,212 @@ static inline int cb_skip_classify_item(const void *p, uint64_t map_tick,
     return 1;
 }
 
+// Returns 1 if quiet-eligible (may be skipped when connected net[0x28]==0).
+// Returns 0 if must run every tick (placed in always_items).
+static inline int cb_skip_classify_item(const void *p, uint64_t map_tick,
+                                        int *out_kind,
+                                        const uint8_t **out_rnet,
+                                        const uint8_t **out_gnet,
+                                        double **out_eptr,
+                                        double *out_usage,
+                                        int *out_recent_last,
+                                        uint64_t *out_last,
+                                        int *out_rej) {
+    *out_kind = -1;
+    *out_rnet = NULL;
+    *out_gnet = NULL;
+    if (out_eptr) *out_eptr = NULL;
+    if (out_usage) *out_usage = 0.0;
+    *out_recent_last = 0;
+    *out_last = 0;
+    if (out_rej) *out_rej = 0;
+    if (!p) { if (out_rej) *out_rej = 1; return 0; }
+
+    int kind = cb_skip_lookup_kind(*(const uintptr_t *)p);
+    if (kind < 0) { if (out_rej) *out_rej = 1; return 0; }
+    *out_kind = kind;
+
+    const int32_t delta = (kind == CB_KIND_INS) ? fa_cbm.ins_delta : fa_cb_skip.classes[kind].delta;
+    const uint8_t *b = (const uint8_t *)p + delta;
+
+    if (kind == CB_KIND_INS) {
+        if (b[0x11] != 1U) { if (out_rej) *out_rej = 2; return 0; }
+        if (b[0x1b8] > 1U || b[0x1f8] != 0U || b[0x20e] != 0U ||
+            b[0x29] > 1U || b[0x2a] > 1U) {
+            if (out_rej) {
+                *out_rej = 3;
+                if (b[0x1f8] != 0U) cb_skip.stat_ins_flg_logi++;
+                else if (b[0x20e] != 0U) cb_skip.stat_ins_flg_hand++;
+                else cb_skip.stat_ins_flg_other++;
+            }
+            return 0;
+        }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x210) != cb_skip_ld_u64(b + 0x218)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        int has_wire = (cb_skip_ld_u64(b + 0x98) != cb_skip_ld_u64(b + 0xa0)) ||
+                       (cb_skip_ld_u64(b + 0x120) != cb_skip_ld_u64(b + 0x128));
+        int circ_active = (b[0x1b8] == 1U) && has_wire;
+        if ((has_wire && b[0x20c] != 0U) || (circ_active && b[0x1d9] != 0U)) {
+            *out_recent_last = 1;
+            *out_last = map_tick;
+            if (out_rej) *out_rej = 7;
+            return 0;
+        }
+        if (!circ_active) {
+            if (b[0x1f9] != 0U) { if (out_rej) *out_rej = 5; return 0; }
+        } else {
+            uint8_t c = b[0x1d8];
+            if (c > 1U || b[0x1f9] != (uint8_t)(1U + c)) { if (out_rej) *out_rej = 6; return 0; }
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    }
+
+    if (kind == CB_KIND_DEC || kind == CB_KIND_ARI) {
+        if (!fa_cb_skip.es_valid || b[0x31] > 1U || b[0x32] > 1U) {
+            if (out_rej) *out_rej = 3;
+            return 0;
+        }
+        if (b[0x2b8] != 0U || b[0x2d8] != 0U) {
+            *out_recent_last = 1;
+            *out_last = map_tick + (uint64_t)b[0x2d8];
+            if (out_rej) *out_rej = 7;
+            return 0;
+        }
+        uint64_t last = cb_skip_ld_u64(b + 0x168);
+        if (map_tick < 2ULL || last >= map_tick - 1ULL) {
+            *out_recent_last = 1;
+            *out_last = last;
+            if (out_rej) *out_rej = 7;
+            return 0;
+        }
+        const uint8_t *ent = cb_skip_ld_ptr(b + 0x8);
+        if (!ent) { if (out_rej) *out_rej = 3; return 0; }
+        const uint8_t *proto = cb_skip_ld_ptr(ent + 0x48);
+        const uint8_t *es    = cb_skip_ld_ptr(ent + 0xb8);
+        if (!proto || !es) { if (out_rej) *out_rej = 3; return 0; }
+        uintptr_t es_vt = *(const uintptr_t *)es;
+        if (es_vt == fa_cb_skip.elec_es_vtable) {
+            if (out_eptr) *out_eptr = (double *)(uintptr_t)(es + 0x20);
+            if (out_usage) memcpy(out_usage, proto + 0x718, 8);
+        } else if (es_vt == fa_cb_skip.void_es_vtable) {
+            if (out_eptr) *out_eptr = NULL;
+            if (out_usage) *out_usage = 0.0;
+        } else {
+            if (out_rej) *out_rej = 3;
+            return 0;
+        }
+        const uint8_t *rnet = (b[0x31] == 1U) ? cb_skip_ld_ptr(b + 0xc0) : NULL;
+        const uint8_t *gnet = (b[0x32] == 1U) ? cb_skip_ld_ptr(b + 0x148) : NULL;
+        if (rnet && gnet && rnet == gnet) gnet = NULL;
+        *out_rnet = rnet;
+        *out_gnet = gnet;
+        return 1;
+    }
+
+    if (kind == CB_KIND_DISP) {
+        if (b[0x29] > 1U || b[0x2a] > 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (b[0x190] != 0U) { *out_recent_last = 1; *out_last = map_tick; if (out_rej) *out_rej = 7; return 0; }
+        return cb_skip_load_goocb_nets(b, map_tick, 1, 1, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    }
+
+    if (kind == CB_KIND_LOGI) {
+        if (b[0x29] > 1U || b[0x2a] > 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (b[0x1a2] != 0U) { *out_recent_last = 1; *out_last = map_tick; if (out_rej) *out_rej = 7; return 0; }
+        return cb_skip_load_goocb_nets(b, map_tick, 1, 1, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    }
+
+    int has_wire = 0, circ_active = 0;
+    if (!cb_skip_check_goocb_base(b, map_tick, &has_wire, &circ_active,
+                                  out_recent_last, out_last, out_rej)) {
+        return 0;
+    }
+
+    switch (kind) {
+    case CB_KIND_ASM:
+        if (b[0x218] != 0U || b[0x219] == 1U || b[0x21b] == 1U ||
+            b[0x21d] == 1U || b[0x21e] == 1U) {
+            if (out_rej) *out_rej = 3;
+            return 0;
+        }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x220) != cb_skip_ld_u64(b + 0x228)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        if (has_wire && b[0x249] != 0U) {
+            *out_recent_last = 1; *out_last = map_tick; if (out_rej) *out_rej = 7; return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_AGT:
+        if (b[0x20c] == 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x210) != cb_skip_ld_u64(b + 0x218)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_BELT:
+        if (b[0x20c] == 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (b[0x218] != 0U) {
+            *out_recent_last = 1; *out_last = map_tick + (uint64_t)b[0x218]; if (out_rej) *out_rej = 7; return 0;
+        }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x228) != cb_skip_ld_u64(b + 0x230)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_FUR:
+        if (b[0x20c] == 1U || b[0x20e] == 1U || b[0x210] == 1U || b[0x211] == 1U) {
+            if (out_rej) *out_rej = 3;
+            return 0;
+        }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x218) != cb_skip_ld_u64(b + 0x220)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_AC:
+        if (b[0x20d] == 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (cb_skip_ld_u64(b + 0x148) != cb_skip_ld_u64(b + 0x150) ||
+            cb_skip_ld_u64(b + 0x228) != cb_skip_ld_u64(b + 0x230)) {
+            if (out_rej) *out_rej = 4;
+            return 0;
+        }
+        if (has_wire && b[0x20f] != 0U) {
+            *out_recent_last = 1; *out_last = map_tick; if (out_rej) *out_rej = 7; return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_LAMP:
+        if (b[0x20c] != 0U) {
+            *out_recent_last = 1; *out_last = map_tick; if (out_rej) *out_rej = 7; return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 1, 1, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    case CB_KIND_DRILL:
+        if (b[0x20d] == 1U) { if (out_rej) *out_rej = 3; return 0; }
+        if (b[0x228] != 0U) {
+            *out_recent_last = 1; *out_last = map_tick + (uint64_t)b[0x228]; if (out_rej) *out_rej = 7; return 0;
+        }
+        return cb_skip_load_goocb_nets(b, map_tick, 0, has_wire, out_rnet, out_gnet,
+                                       out_recent_last, out_last, out_rej);
+    default:
+        return 0;
+    }
+}
+
 static int cb_skip_ensure_slab(size_t count, int need_skip_flags) {
     uint32_t ht_cap = 256U;
     while (ht_cap < count * 2U + 16U) {
@@ -211,14 +468,22 @@ static int cb_skip_ensure_slab(size_t count, int need_skip_flags) {
     sz = cb_skip_align_up(sz, 64) + count * sizeof(CbSkipDual);       // dual_items
     sz = cb_skip_align_up(sz, 64) + count * sizeof(const uint8_t *);  // net_ptrs
     sz = cb_skip_align_up(sz, 64) + (count + 1U) * sizeof(uint32_t);  // net_off
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(uint8_t);          // net_has_comb
     sz = cb_skip_align_up(sz, 64) + count * sizeof(void *);           // csr_items
     sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // csr_orig_idx
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // csr_comb_id
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(CbSkipCombMeta);   // comb_meta
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(CbSkipCombEs);     // comb_es
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // comb_woken_gen
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // comb_settle_a
+    sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // comb_settle_b
     sz = cb_skip_align_up(sz, 64) + count * sizeof(void *);           // woken_items
     sz = cb_skip_align_up(sz, 64) + count * sizeof(uint32_t);         // woken_orig_idx
     sz = cb_skip_align_up(sz, 64) + count * sizeof(void *);           // run_items
     sz = cb_skip_align_up(sz, 64) + (size_t)ht_cap * sizeof(CbSkipHashSlot);
     if (need_skip_flags) {
-        sz = cb_skip_align_up(sz, 64) + count * sizeof(uint8_t);
+        sz = cb_skip_align_up(sz, 64) + count * sizeof(uint8_t);      // skip_flags
+        sz = cb_skip_align_up(sz, 64) + count * sizeof(uint8_t);      // skip_kind
     }
     sz = cb_skip_align_up(sz, 4096);
 
@@ -244,16 +509,25 @@ static int cb_skip_ensure_slab(size_t count, int need_skip_flags) {
     off = cb_skip_align_up(off, 64); cb_skip.dual_items      = (CbSkipDual *)(base + off);     off += count * sizeof(CbSkipDual);
     off = cb_skip_align_up(off, 64); cb_skip.net_ptrs        = (const uint8_t **)(base + off); off += count * sizeof(const uint8_t *);
     off = cb_skip_align_up(off, 64); cb_skip.net_off         = (uint32_t *)(base + off);       off += (count + 1U) * sizeof(uint32_t);
+    off = cb_skip_align_up(off, 64); cb_skip.net_has_comb    = (uint8_t *)(base + off);        off += count * sizeof(uint8_t);
     off = cb_skip_align_up(off, 64); cb_skip.csr_items       = (void **)(base + off);          off += count * sizeof(void *);
     off = cb_skip_align_up(off, 64); cb_skip.csr_orig_idx    = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
+    off = cb_skip_align_up(off, 64); cb_skip.csr_comb_id     = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
+    off = cb_skip_align_up(off, 64); cb_skip.comb_meta       = (CbSkipCombMeta *)(base + off); off += count * sizeof(CbSkipCombMeta);
+    off = cb_skip_align_up(off, 64); cb_skip.comb_es         = (CbSkipCombEs *)(base + off);   off += count * sizeof(CbSkipCombEs);
+    off = cb_skip_align_up(off, 64); cb_skip.comb_woken_gen  = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
+    off = cb_skip_align_up(off, 64); cb_skip.comb_settle_a   = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
+    off = cb_skip_align_up(off, 64); cb_skip.comb_settle_b   = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
     off = cb_skip_align_up(off, 64); cb_skip.woken_items     = (void **)(base + off);          off += count * sizeof(void *);
     off = cb_skip_align_up(off, 64); cb_skip.woken_orig_idx  = (uint32_t *)(base + off);       off += count * sizeof(uint32_t);
     off = cb_skip_align_up(off, 64); cb_skip.run_items       = (void **)(base + off);          off += count * sizeof(void *);
     off = cb_skip_align_up(off, 64); cb_skip.ht              = (CbSkipHashSlot *)(base + off); off += (size_t)ht_cap * sizeof(CbSkipHashSlot);
     if (need_skip_flags) {
-        off = cb_skip_align_up(off, 64); cb_skip.skip_flags  = (uint8_t *)(base + off);
+        off = cb_skip_align_up(off, 64); cb_skip.skip_flags  = (uint8_t *)(base + off);        off += count * sizeof(uint8_t);
+        off = cb_skip_align_up(off, 64); cb_skip.skip_kind   = (uint8_t *)(base + off);
     } else {
         cb_skip.skip_flags = NULL;
+        cb_skip.skip_kind  = NULL;
     }
     cb_skip.ht_cap = ht_cap;
     return 1;
@@ -296,20 +570,32 @@ static int cb_skip_rebuild(void *cbm, void **begin, size_t count, uint64_t map_t
     }
 
     memset(cb_skip.ht, 0, (size_t)cb_skip.ht_cap * sizeof(CbSkipHashSlot));
-    if (need_flags) memset(cb_skip.skip_flags, 0, count * sizeof(uint8_t));
+    if (need_flags) {
+        memset(cb_skip.skip_flags, 0, count * sizeof(uint8_t));
+        memset(cb_skip.skip_kind, 0, count * sizeof(uint8_t));
+    }
 
-    uint32_t n_always = 0U, n_dual = 0U, n_nets = 0U, n_csr = 0U, n_nowire = 0U;
+    uint32_t n_always = 0U, n_dual = 0U, n_nets = 0U, n_csr = 0U, n_nowire = 0U, n_comb = 0U;
     uint32_t settle_count = 0U;
     uint64_t settle_max_tick = 0ULL;
 
-    // Pass 1: classify, collect always/dual, count per-network CSR buckets
     memset(cb_skip.stat_rej, 0, sizeof(cb_skip.stat_rej));
+    memset(cb_skip.stat_elig_by_kind, 0, sizeof(cb_skip.stat_elig_by_kind));
+    cb_skip.stat_ins_flg_logi  = 0ULL;
+    cb_skip.stat_ins_flg_hand  = 0ULL;
+    cb_skip.stat_ins_flg_other = 0ULL;
+
+    // Pass 1: classify, collect always/dual/comb, count per-network CSR buckets.
+    // During rebuild, woken_orig_idx[i] temporarily stores cid_plus1 for pass 2.
     for (size_t i = 0; i < count; i++) {
         void *item = begin[i];
+        int kind = -1, recent = 0, rej = 0;
         const uint8_t *rnet = NULL, *gnet = NULL;
-        int recent = 0, rej = 0;
+        double *eptr = NULL;
+        double usage = 0.0;
         uint64_t last = 0ULL;
-        int elig = cb_skip_classify_item(item, map_tick, &rnet, &gnet, &recent, &last, &rej);
+        int elig = cb_skip_classify_item(item, map_tick, &kind, &rnet, &gnet,
+                                         &eptr, &usage, &recent, &last, &rej);
         if (!elig) {
             if (rej >= 0 && rej < 12) cb_skip.stat_rej[rej]++;
             cb_skip.always_items[n_always] = item;
@@ -319,13 +605,27 @@ static int cb_skip_rebuild(void *cbm, void **begin, size_t count, uint64_t map_t
                 settle_count++;
                 if (last > settle_max_tick) settle_max_tick = last;
             }
+            cb_skip.woken_orig_idx[i] = 0U;
             continue;
         }
-        if (need_flags) cb_skip.skip_flags[i] = 1U;
+        if (kind >= 0 && kind < CB_KIND_COUNT) cb_skip.stat_elig_by_kind[kind]++;
+        uint32_t cid_plus1 = 0U;
+        if (kind == CB_KIND_DEC || kind == CB_KIND_ARI) {
+            uint32_t cid = n_comb++;
+            cb_skip.comb_meta[cid] = (CbSkipCombMeta){ item, (uint32_t)i, 0U };
+            cb_skip.comb_es[cid]   = (CbSkipCombEs){ eptr, usage };
+            cid_plus1 = cid + 1U;
+        }
+        cb_skip.woken_orig_idx[i] = cid_plus1;
+
+        if (need_flags) {
+            cb_skip.skip_flags[i] = 1U;
+            cb_skip.skip_kind[i]  = (uint8_t)kind;
+        }
         if (!rnet && !gnet) {
             n_nowire++;
         } else if (rnet && gnet) {
-            cb_skip.dual_items[n_dual++] = (CbSkipDual){ item, rnet, gnet, (uint32_t)i, 0U };
+            cb_skip.dual_items[n_dual++] = (CbSkipDual){ item, rnet, gnet, (uint32_t)i, cid_plus1 };
         } else {
             const uint8_t *net = rnet ? rnet : gnet;
             CbSkipHashSlot *s = cb_skip_ht_get_or_insert(net, &n_nets);
@@ -338,6 +638,7 @@ static int cb_skip_rebuild(void *cbm, void **begin, size_t count, uint64_t map_t
     uint32_t cur = 0U;
     for (uint32_t k = 0; k < n_nets; k++) {
         cb_skip.net_off[k] = cur;
+        cb_skip.net_has_comb[k] = 0U;
         CbSkipHashSlot *s = cb_skip_ht_find(cb_skip.net_ptrs[k]);
         if (s) {
             cur += s->count;
@@ -351,19 +652,32 @@ static int cb_skip_rebuild(void *cbm, void **begin, size_t count, uint64_t map_t
         for (size_t i = 0; i < count; i++) {
             if (need_flags && cb_skip.skip_flags[i] == 0U) continue;
             void *item = begin[i];
+            int kind = -1, recent = 0;
             const uint8_t *rnet = NULL, *gnet = NULL;
-            int recent = 0;
             uint64_t last = 0ULL;
-            if (!cb_skip_classify_item(item, map_tick, &rnet, &gnet, &recent, &last, NULL)) continue;
+            if (!cb_skip_classify_item(item, map_tick, &kind, &rnet, &gnet,
+                                       NULL, NULL, &recent, &last, NULL)) {
+                continue;
+            }
             if ((rnet != NULL) == (gnet != NULL)) continue; // skip nowire and dual
             const uint8_t *net = rnet ? rnet : gnet;
             CbSkipHashSlot *s = cb_skip_ht_find(net);
             if (!s) continue;
+            uint32_t cid_plus1 = cb_skip.woken_orig_idx[i];
             uint32_t dst = s->count++;
-            cb_skip.csr_items[dst] = item;
+            cb_skip.csr_items[dst]    = item;
             cb_skip.csr_orig_idx[dst] = (uint32_t)i;
+            cb_skip.csr_comb_id[dst]  = cid_plus1;
+            if (cid_plus1 != 0U) cb_skip.net_has_comb[s->nid] = 1U;
         }
     }
+
+    if (n_comb > 0U) {
+        memset(cb_skip.comb_woken_gen, 0, n_comb * sizeof(uint32_t));
+    }
+    cb_skip.comb_gen        = 1U;
+    cb_skip.n_comb_settle   = 0U;
+    cb_skip.comb_settle_buf = 0U;
 
     cb_skip.cached_cbm      = cbm;
     cb_skip.cached_begin    = begin;
@@ -376,6 +690,7 @@ static int cb_skip_rebuild(void *cbm, void **begin, size_t count, uint64_t map_t
     cb_skip.n_nets          = n_nets;
     cb_skip.n_csr           = n_csr;
     cb_skip.n_nowire        = n_nowire;
+    cb_skip.n_comb          = n_comb;
     cb_skip.built           = 1;
     cb_skip.stat_rebuilds++;
     return 1;
@@ -427,6 +742,30 @@ static void cb_skip_sort_u32(uint32_t *a, uint32_t n) {
     }
 }
 
+static inline void cb_skip_drain_combinators(void) {
+    const uint32_t n = cb_skip.n_comb;
+    if (n == 0U) return;
+    const uint32_t gen = cb_skip.comb_gen;
+    const uint32_t *wgen = cb_skip.comb_woken_gen;
+    const CbSkipCombEs *es = cb_skip.comb_es;
+    for (;;) {
+        size_t s = __atomic_fetch_add(&cb_skip.comb_drain_idx, 256U, __ATOMIC_RELAXED);
+        if (s >= n) return;
+        size_t e = s + 256U;
+        if (e > n) e = n;
+        for (size_t k = s; k < e; k++) {
+            if (k + 16U < e && es[k + 16U].eptr) {
+                __builtin_prefetch(es[k + 16U].eptr, 1, 0);
+            }
+            if (wgen[k] != gen && es[k].eptr) {
+                double *ep = es[k].eptr;
+                double val = *ep - es[k].usage;
+                if (val >= 0.0) *ep = val;
+            }
+        }
+    }
+}
+
 static void fa_cbm_prepare_core(void *cbm_ptr, uint64_t map_tick, int mode) {
     uint8_t *cbm = (uint8_t *)cbm_ptr;
     void **begin = *(void ***)(cbm + fa_cbm.begin_off);
@@ -464,14 +803,42 @@ static void fa_cbm_prepare_core(void *cbm_ptr, uint64_t map_tick, int mode) {
         }
     }
 
-    // Undo previous tick's mode-2 skip_flags unmarks (if any)
-    if (mode == 2 && cb_skip.skip_flags && cb_skip.n_woken > 0U) {
+    // Undo previous tick's mode-2 skip_flags unmarks (if not freshly rebuilt)
+    if (mode == 2 && !need_rebuild && cb_skip.skip_flags && cb_skip.n_woken > 0U) {
         for (uint32_t i = 0; i < cb_skip.n_woken; i++) {
             cb_skip.skip_flags[cb_skip.woken_orig_idx[i]] = 1U;
         }
     }
 
+    __atomic_store_n(&cb_skip.comb_drain_idx, 0U, __ATOMIC_RELAXED);
+    uint32_t gen = ++cb_skip.comb_gen;
+    if (gen == 0U) {
+        if (cb_skip.n_comb > 0U) memset(cb_skip.comb_woken_gen, 0, cb_skip.n_comb * sizeof(uint32_t));
+        gen = cb_skip.comb_gen = 1U;
+    }
+    uint32_t *settle_prev = cb_skip.comb_settle_buf ? cb_skip.comb_settle_b : cb_skip.comb_settle_a;
+    uint32_t *settle_next = cb_skip.comb_settle_buf ? cb_skip.comb_settle_a : cb_skip.comb_settle_b;
+    uint32_t n_settle_next = 0U;
+    uint32_t woken_comb = 0U;
+
     uint32_t n_woken = 0U;
+    // Step A: Re-wake combinators still settling from the previous tick
+    for (uint32_t i = 0; i < cb_skip.n_comb_settle; i++) {
+        uint32_t cid = settle_prev[i];
+        const uint8_t *b = (const uint8_t *)cb_skip.comb_meta[cid].item - 24;
+        if (b[0x2b8] != 0U || b[0x2d8] != 0U ||
+            (map_tick >= 2ULL && cb_skip_ld_u64(b + 0x168) >= map_tick - 1ULL)) {
+            cb_skip.comb_woken_gen[cid] = gen;
+            if (mode == 1) cb_skip.woken_items[n_woken] = cb_skip.comb_meta[cid].item;
+            else cb_skip.woken_orig_idx[n_woken] = cb_skip.comb_meta[cid].orig_idx;
+            n_woken++;
+            woken_comb++;
+            settle_next[n_settle_next++] = cid;
+            cb_skip.stat_comb_settle_wakes++;
+        }
+    }
+
+    // Step B: Scan unique CircuitNetwork* changed flags
     uint32_t active_nets = 0U;
     const uint32_t n_nets = cb_skip.n_nets;
     for (uint32_t k = 0; k < n_nets; k++) {
@@ -483,25 +850,51 @@ static void fa_cbm_prepare_core(void *cbm_ptr, uint64_t map_tick, int mode) {
             uint32_t s = cb_skip.net_off[k];
             uint32_t e = cb_skip.net_off[k + 1U];
             uint32_t n = e - s;
-            if (mode == 1) {
-                memcpy(cb_skip.woken_items + n_woken, cb_skip.csr_items + s, n * sizeof(void *));
+            if (!cb_skip.net_has_comb[k]) {
+                if (mode == 1) {
+                    memcpy(cb_skip.woken_items + n_woken, cb_skip.csr_items + s, n * sizeof(void *));
+                } else {
+                    memcpy(cb_skip.woken_orig_idx + n_woken, cb_skip.csr_orig_idx + s, n * sizeof(uint32_t));
+                }
+                n_woken += n;
             } else {
-                memcpy(cb_skip.woken_orig_idx + n_woken, cb_skip.csr_orig_idx + s, n * sizeof(uint32_t));
+                for (uint32_t j = s; j < e; j++) {
+                    uint32_t cid_p1 = cb_skip.csr_comb_id[j];
+                    if (cid_p1 != 0U) {
+                        uint32_t cid = cid_p1 - 1U;
+                        if (cb_skip.comb_woken_gen[cid] == gen) continue;
+                        cb_skip.comb_woken_gen[cid] = gen;
+                        settle_next[n_settle_next++] = cid;
+                        woken_comb++;
+                    }
+                    if (mode == 1) cb_skip.woken_items[n_woken] = cb_skip.csr_items[j];
+                    else cb_skip.woken_orig_idx[n_woken] = cb_skip.csr_orig_idx[j];
+                    n_woken++;
+                }
             }
-            n_woken += n;
         }
     }
 
+    // Step C: Dual-wire items
     const uint32_t n_dual = cb_skip.n_dual;
     for (uint32_t i = 0; i < n_dual; i++) {
         const CbSkipDual *d = &cb_skip.dual_items[i];
         if ((d->rnet[0x28] | d->gnet[0x28]) != 0U) {
+            if (d->comb_id != 0U) {
+                uint32_t cid = d->comb_id - 1U;
+                if (cb_skip.comb_woken_gen[cid] == gen) continue;
+                cb_skip.comb_woken_gen[cid] = gen;
+                settle_next[n_settle_next++] = cid;
+                woken_comb++;
+            }
             if (mode == 1) cb_skip.woken_items[n_woken] = d->item;
             else cb_skip.woken_orig_idx[n_woken] = d->orig_idx;
             n_woken++;
         }
     }
 
+    cb_skip.comb_settle_buf ^= 1U;
+    cb_skip.n_comb_settle = n_settle_next;
     cb_skip.n_woken = n_woken;
     cb_skip.stat_ticks++;
     cb_skip.stat_total_items   += count;
@@ -511,12 +904,15 @@ static void fa_cbm_prepare_core(void *cbm_ptr, uint64_t map_tick, int mode) {
     cb_skip.stat_active_nets   += active_nets;
     cb_skip.stat_total_nets    += n_nets;
     cb_skip.stat_nowire_items  += cb_skip.n_nowire;
+    if (cb_skip.n_comb >= woken_comb) {
+        cb_skip.stat_comb_drained += (cb_skip.n_comb - woken_comb);
+    }
 
     if (mode == 1) {
         cb_skip.active_tick = 1;
     } else if (mode == 2) {
         for (uint32_t i = 0; i < n_woken; i++) {
-            cb_skip.skip_flags[cb_skip.woken_orig_idx[i]] = 0U;
+            cb_skip.skip_flags[cb_skip.woken_orig_idx[i]] = 2U;
         }
         cb_skip.active_tick = 2;
     } else {
@@ -554,23 +950,29 @@ static void fa_cb_skip_format_stats(char *buf, size_t cap) {
     if (!buf || cap == 0) return;
     buf[0] = '\0';
     uint64_t sc = 0, smm = 0;
-    uint32_t mm_off = 0, mm_mt = 0;
+    uint32_t mm_kind = 0, mm_off = 0, mm_mt = 0;
     for (int i = 0; i < 64; i++) {
         sc  += cb_skip_wstats[i].shadow_checked;
         smm += cb_skip_wstats[i].shadow_mismatch;
-        if (cb_skip_wstats[i].shadow_mismatch && !mm_off && !mm_mt) {
-            mm_off = cb_skip_wstats[i].first_mm_off;
-            mm_mt  = cb_skip_wstats[i].first_mm_mt;
+        if (cb_skip_wstats[i].shadow_mismatch && !mm_off && !mm_mt && !mm_kind) {
+            mm_kind = cb_skip_wstats[i].first_mm_kind;
+            mm_off  = cb_skip_wstats[i].first_mm_off;
+            mm_mt   = cb_skip_wstats[i].first_mm_mt;
         }
+    }
+    uint32_t cls_ok = 0;
+    for (int k = 0; k < CB_KIND_COUNT; k++) {
+        if (fa_cb_skip.classes[k].valid) cls_ok++;
     }
     double ticks = cb_skip.stat_ticks ? (double)cb_skip.stat_ticks : 1.0;
     double tot_pct = cb_skip.stat_total_items ? 100.0 / (double)cb_skip.stat_total_items : 0.0;
-    snprintf(buf, cap,
-        "[FA CB SKIP] ticks=%lu rebuilds=%lu inv=%u/%u(fail=%u) nets/t=%.1f act_nets/t=%.2f | "
-        "always/t=%.1f woken/t=%.1f nowire/t=%.1f skip=%.1f%% | shadow=%lu mm=%lu(off=0x%x,mt=%u) | "
-        "rej=[vt=%lu,inact=%lu,flg=%lu,out=%lu,nc=%lu,st=%lu,last=%lu]\n",
+    int off = snprintf(buf, cap,
+        "[FA CB SKIP] ticks=%lu rebuilds=%lu cls=%u/%u es=%u inv=%u/%u(fail=%u) nets/t=%.1f act_nets/t=%.2f | "
+        "always/t=%.1f woken/t=%.1f nowire/t=%.1f skip=%.1f%% | shadow=%lu mm=%lu(k=%u,off=0x%x,mt=%u) | "
+        "rej=[vt=%lu,inact=%lu,flg=%lu,out=%lu,nc=%lu,st=%lu,last=%lu] ins_flg=[logi=%lu,hand=%lu,oth=%lu]\n",
         (unsigned long)cb_skip.stat_ticks,
         (unsigned long)cb_skip.stat_rebuilds,
+        cls_ok, (unsigned)CB_KIND_COUNT, (unsigned)fa_cb_skip.es_valid,
         fa_cb_skip.inval_installed, fa_cb_skip.inval_count, fa_cb_skip.inval_failed,
         (double)cb_skip.stat_total_nets / ticks,
         (double)cb_skip.stat_active_nets / ticks,
@@ -578,11 +980,104 @@ static void fa_cb_skip_format_stats(char *buf, size_t cap) {
         (double)cb_skip.stat_woken_items / ticks,
         (double)cb_skip.stat_nowire_items / ticks,
         (double)cb_skip.stat_skipped_items * tot_pct,
-        (unsigned long)sc, (unsigned long)smm, mm_off, mm_mt,
+        (unsigned long)sc, (unsigned long)smm, mm_kind, mm_off, mm_mt,
         (unsigned long)cb_skip.stat_rej[1], (unsigned long)cb_skip.stat_rej[2],
         (unsigned long)cb_skip.stat_rej[3], (unsigned long)cb_skip.stat_rej[4],
         (unsigned long)cb_skip.stat_rej[5], (unsigned long)cb_skip.stat_rej[6],
-        (unsigned long)cb_skip.stat_rej[7]);
+        (unsigned long)cb_skip.stat_rej[7],
+        (unsigned long)cb_skip.stat_ins_flg_logi,
+        (unsigned long)cb_skip.stat_ins_flg_hand,
+        (unsigned long)cb_skip.stat_ins_flg_other);
+    if (off > 0 && (size_t)off < cap) {
+        int n = snprintf(buf + off, cap - (size_t)off,
+            "[FA CB SKIP ELIG] ins=%lu dec=%lu ari=%lu asm=%lu agt=%lu belt=%lu fur=%lu ac=%lu lamp=%lu drill=%lu disp=%lu logi=%lu | comb_drain/t=%.1f comb_settle/t=%.2f\n",
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_INS],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_DEC],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_ARI],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_ASM],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_AGT],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_BELT],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_FUR],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_AC],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_LAMP],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_DRILL],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_DISP],
+            (unsigned long)cb_skip.stat_elig_by_kind[CB_KIND_LOGI],
+            (double)cb_skip.stat_comb_drained / ticks,
+            (double)cb_skip.stat_comb_settle_wakes / ticks);
+        if (n > 0) off += n;
+    }
+    if (cfg_cb_skip == 2 && off > 0 && (size_t)off < cap) {
+        uint64_t always_cyc = 0, woken_cyc = 0, skipped_cyc = 0;
+        CbSkipDiagCls merged[FA_CB_SKIP_MAX_DIAG];
+        uint32_t mcnt = 0;
+        for (int i = 0; i < 64; i++) {
+            always_cyc  += cb_skip_wstats[i].total_always_cyc;
+            woken_cyc   += cb_skip_wstats[i].total_woken_cyc;
+            skipped_cyc += cb_skip_wstats[i].total_skipped_cyc;
+            for (uint32_t j = 0; j < cb_skip_wstats[i].cls_count; j++) {
+                const CbSkipDiagCls *c = &cb_skip_wstats[i].cls[j];
+                uint32_t k = 0;
+                for (; k < mcnt; k++) {
+                    if (merged[k].fn_addr == c->fn_addr) {
+                        merged[k].count += c->count;
+                        merged[k].cyc   += c->cyc;
+                        break;
+                    }
+                }
+                if (k == mcnt && mcnt < FA_CB_SKIP_MAX_DIAG) {
+                    merged[mcnt++] = *c;
+                }
+            }
+        }
+        uint64_t tot_cyc = always_cyc + woken_cyc + skipped_cyc;
+        double inv_tot_cyc = tot_cyc ? 100.0 / (double)tot_cyc : 0.0;
+        double inv_alw_cyc = always_cyc ? 100.0 / (double)always_cyc : 0.0;
+        int n = snprintf(buf + off, cap - (size_t)off,
+            "[FA CB SKIP CYC] always=%.1f%% woken=%.1f%% skipped=%.1f%%\n",
+            (double)always_cyc * inv_tot_cyc,
+            (double)woken_cyc * inv_tot_cyc,
+            (double)skipped_cyc * inv_tot_cyc);
+        if (n > 0) off += n;
+        for (uint32_t i = 1; i < mcnt; i++) {
+            CbSkipDiagCls key = merged[i];
+            uint32_t j = i;
+            while (j > 0 && merged[j - 1].cyc < key.cyc) {
+                merged[j] = merged[j - 1];
+                j--;
+            }
+            merged[j] = key;
+        }
+        uint32_t show = mcnt < 16U ? mcnt : 16U;
+        if (show > 0 && (size_t)off < cap) {
+            n = snprintf(buf + off, cap - (size_t)off, "[FA CB SKIP ALWAYS]");
+            if (n > 0) off += n;
+            for (uint32_t i = 0; i < show && (size_t)off < cap; i++) {
+                const char *cname = NULL;
+                for (uint32_t s = 0; s < fa_cb_skip.diag_sym_count; s++) {
+                    if (fa_cb_skip.diag_syms[s].fn_addr == merged[i].fn_addr) {
+                        cname = fa_cb_skip.diag_syms[s].name;
+                        break;
+                    }
+                }
+                double c_per_t = (double)merged[i].count / ticks;
+                double pct_alw = (double)merged[i].cyc * inv_alw_cyc;
+                double cyc_it  = merged[i].count ? (double)merged[i].cyc / (double)merged[i].count : 0.0;
+                if (cname) {
+                    n = snprintf(buf + off, cap - (size_t)off, " %s:%.1f/t(%.1f%%,%.0fc)",
+                                 cname, c_per_t, pct_alw, cyc_it);
+                } else {
+                    n = snprintf(buf + off, cap - (size_t)off, " 0x%lx:%.1f/t(%.1f%%,%.0fc)",
+                                 (unsigned long)(merged[i].fn_addr - exe_load_bias), c_per_t, pct_alw, cyc_it);
+                }
+                if (n > 0) off += n;
+            }
+            if ((size_t)off + 1U < cap) {
+                buf[off++] = '\n';
+                buf[off] = '\0';
+            }
+        }
+    }
 }
 
 static void install_cb_skip_detours(void) {
@@ -662,6 +1157,10 @@ void fa_test_cb_skip_setup(uintptr_t ins_vtable, int32_t ins_delta,
                            uint32_t vt_idx, int mode) {
     memset(&cb_skip, 0, sizeof(cb_skip));
     memset(cb_skip_wstats, 0, sizeof(cb_skip_wstats));
+    memset(fa_cb_skip.classes, 0, sizeof(fa_cb_skip.classes));
+    fa_cb_skip.elec_es_vtable = 0;
+    fa_cb_skip.void_es_vtable = 0;
+    fa_cb_skip.es_valid       = 0;
     fa_cbm.ins_vtable = ins_vtable;
     fa_cbm.ins_delta  = ins_delta;
     fa_cbm.begin_off  = begin_off;
@@ -673,16 +1172,33 @@ void fa_test_cb_skip_setup(uintptr_t ins_vtable, int32_t ins_delta,
     fa_cbm.vt_idx     = vt_idx;
     fa_cbm.valid      = 1;
     fa_cbm.ins_valid  = 1;
+    fa_cb_skip.classes[CB_KIND_INS].sec_vtable = ins_vtable;
+    fa_cb_skip.classes[CB_KIND_INS].delta      = ins_delta;
+    fa_cb_skip.classes[CB_KIND_INS].obj_size   = 568U;
+    fa_cb_skip.classes[CB_KIND_INS].valid      = 1;
     cfg_cb_skip       = mode;
     cb_skip_active    = (mode > 0);
 }
+void fa_test_cb_skip_register_class(uint8_t kind, uintptr_t vt, int32_t delta, uint16_t obj_size) {
+    if (kind >= CB_KIND_COUNT) return;
+    fa_cb_skip.classes[kind].sec_vtable = vt;
+    fa_cb_skip.classes[kind].delta      = delta;
+    fa_cb_skip.classes[kind].obj_size   = obj_size;
+    fa_cb_skip.classes[kind].valid      = 1;
+}
+void fa_test_cb_skip_set_es(uintptr_t elec_vt, uintptr_t void_vt) {
+    fa_cb_skip.elec_es_vtable = elec_vt;
+    fa_cb_skip.void_es_vtable = void_vt;
+    fa_cb_skip.es_valid       = 1;
+}
+void fa_test_cb_skip_drain(void) { cb_skip_drain_combinators(); }
 void fa_test_cb_skip_mark_dirty(void) { __atomic_store_n(&cb_skip.dirty, 1U, __ATOMIC_RELEASE); }
 void fa_test_cb_skip_prepare(void *cbm, uint64_t tick, int mode) { fa_cbm_prepare_core(cbm, tick, mode); }
 int  fa_test_cb_skip_classify(const void *p, uint64_t tick) {
+    int kind = -1, rec = 0;
     const uint8_t *r = NULL, *g = NULL;
-    int rec = 0;
     uint64_t last = 0;
-    return cb_skip_classify_item(p, tick, &r, &g, &rec, &last, NULL);
+    return cb_skip_classify_item(p, tick, &kind, &r, &g, NULL, NULL, &rec, &last, NULL);
 }
 uint32_t fa_test_cb_skip_n_always(void) { return cb_skip.n_always; }
 uint32_t fa_test_cb_skip_n_woken(void)  { return cb_skip.n_woken; }

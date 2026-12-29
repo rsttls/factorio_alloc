@@ -111,6 +111,10 @@ static void sym_init(void) {
     fa_dyn.vt_asm = 0;
     fa_dyn.vt_fur = 0;
     fa_dyn.vt_silo = 0;
+    memset(fa_cb_skip.classes, 0, sizeof(fa_cb_skip.classes));
+    fa_cb_skip.elec_es_vtable = 0;
+    fa_cb_skip.void_es_vtable = 0;
+    fa_cb_skip.es_valid = 0;
     for (size_t i = 0; i < nsyms; i++) {
         uint8_t st_type = ELF64_ST_TYPE(syms[i].st_info);
         if (st_type == STT_FUNC &&
@@ -123,6 +127,43 @@ static void sym_init(void) {
             if (strcmp(oname, "_ZTV23InserterControlBehavior") == 0 && syms[i].st_size >= 32U) {
                 fa_cbm_ins_ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
                 fa_cbm_ins_ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV32DeciderCombinatorControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_DEC].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_DEC].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV35ArithmeticCombinatorControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_ARI].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_ARI].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV32AssemblingMachineControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_ASM].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_ASM].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV32AgriculturalTowerControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_AGT].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_AGT].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV28TransportBeltControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_BELT].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_BELT].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV22FurnaceControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_FUR].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_FUR].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV32AsteroidCollectorControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_AC].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_AC].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV19LampControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_LAMP].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_LAMP].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV26MiningDrillControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_DRILL].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_DRILL].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV27DisplayPanelControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_DISP].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_DISP].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV32LogisticContainerControlBehavior") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.classes[CB_KIND_LOGI].ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_cb_skip.classes[CB_KIND_LOGI].ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV20ElectricEnergySource") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.elec_es_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV16VoidEnergySource") == 0 && syms[i].st_size >= 32U) {
+                fa_cb_skip.void_es_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZTV17AssemblingMachine") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_asm = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
                 fa_dyn.vt_asm = fa_craft_ztv_asm;

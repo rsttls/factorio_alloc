@@ -628,7 +628,7 @@ static void on_exit_stats(void) {
         if (ibuf[0]) fa_write_stderr(ibuf, strlen(ibuf));
     }
     if (cfg_stats >= 2 && cfg_cb_skip > 0) {
-        char skbuf[1024];
+        char skbuf[4096];
         fa_cb_skip_format_stats(skbuf, sizeof(skbuf));
         if (skbuf[0]) fa_write_stderr(skbuf, strlen(skbuf));
     }

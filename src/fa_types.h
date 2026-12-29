@@ -523,7 +523,38 @@ typedef struct {
 
 static FaCbmInfo fa_cbm;
 
-#define FA_CB_SKIP_MAX_INVAL 32
+#define FA_CB_SKIP_MAX_INVAL 80
+#define FA_CB_SKIP_MAX_DIAG  64
+
+enum {
+    CB_KIND_INS   = 0,
+    CB_KIND_DEC   = 1,
+    CB_KIND_ARI   = 2,
+    CB_KIND_ASM   = 3,
+    CB_KIND_AGT   = 4,
+    CB_KIND_BELT  = 5,
+    CB_KIND_FUR   = 6,
+    CB_KIND_AC    = 7,
+    CB_KIND_LAMP  = 8,
+    CB_KIND_DRILL = 9,
+    CB_KIND_DISP  = 10,
+    CB_KIND_LOGI  = 11,
+    CB_KIND_COUNT = 12
+};
+
+typedef struct {
+    uintptr_t ztv_addr;
+    size_t    ztv_size;
+    uintptr_t sec_vtable;
+    int32_t   delta;
+    uint16_t  obj_size;
+    uint8_t   valid;
+} FaCbSkipClassInfo;
+
+typedef struct {
+    uintptr_t fn_addr;
+    char      name[40];
+} FaCbSkipDiagSym;
 
 typedef struct {
     int       valid;
@@ -536,6 +567,12 @@ typedef struct {
     uint32_t  inval_count;
     uint32_t  inval_installed;
     uint32_t  inval_failed;
+    FaCbSkipClassInfo classes[CB_KIND_COUNT];
+    uintptr_t elec_es_vtable;
+    uintptr_t void_es_vtable;
+    uint32_t  es_valid;
+    FaCbSkipDiagSym diag_syms[FA_CB_SKIP_MAX_DIAG];
+    uint32_t  diag_sym_count;
 } FaCbSkipInfo;
 
 static FaCbSkipInfo fa_cb_skip;
