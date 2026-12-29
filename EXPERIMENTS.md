@@ -831,6 +831,37 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 29 — `FA_EN_LAZY`: Vanilla-Exact Beacon Steady Fast-Path & Surplus-Power Multi-Tick Lazy `ElectricSourceGroup` — **WIN (`+0.61%` Intel / `+0.41%` AMD vanilla-exact, `+0.70 pp` Intel / `+0.67 pp` AMD on `FA_RELAXED=1`)**
+- **Files:** `src/fa_en_lazy.c`, `src/fa_factorio.c`, `src/fa_sym.c`, `src/fa_types.h`, `src/fa_en.c`, `src/fa_alloc.c`, `factorio_alloc.c`, `tests/cases/en_lazy.c`.
+- **Idea:** With `FA_RELAXED=1` (`FA_CB_SKIP=1` + `FA_EOL_SORT=7`) enabled, `electricNetworkUpdate` became the #1 non-entity critical-path bottleneck inside the 4-way `electricHeatFluidCircuitUpdate` wave (`0.53–0.78 ms` Intel / `0.76–1.07 ms` AMD).
+  - Binary verification showed `Beacon::update()` (`0x270e360`) never modifies `es->energy` (only reads `availableEnergy()` at vtable `+0x28`; its draw is 100% `ElectricSourceGroup::drain`). Thus Beacon groups at steady `energy == bufferSize` can be skipped **100% vanilla-exact** (`FA_EN_LAZY=3`).
+  - `FA_EN_LAZY=1` also implements a surplus-power multi-tick pre-funded `PREFUNDED` path (`M = K + 1`, period `K = FA_EN_LAZY_PERIOD`), and `FA_EN_LAZY=2` runs diagnostic telemetry + bitwise Beacon shadow verification.
+  - All offsets (`mgr_tick_off`, `es_grp_off`, `net_input_off`, `net_usage_off`, `ElectricNetworkInputValues`/`UsageValues`, `PrototypeList<EntityPrototype>::indexToPrototype`, `_ZTV15BeaconPrototype`) and 11 invalidation hooks (`enm_load`, `esg_insert`, `esg_remove`, `esg_rem_net`, `esg_dtor`, `es_set_bsz`, `es_set_avail`, `enet_merge`, `esub_add_conn`, `esub_rem_conn`, `map_save`) are dynamically decoded with zero hardcoded VAs/offsets.
+- **Unit tests & builds:** `make` + `make portable` clean (`-Wall -Wextra -Werror`), `check_prologue.sh` `ok` on both `.so` files, `PASS en_lazy` (including `BEACON_STEADY`, `PREFUNDED` conservation/flush, multi-network exclusion, total-blackout `factor == 0.0` flush, and mid-tick surplus-loss flush), `PASS en_sparse`.
+- **Stage A1 — Intel 4-save shadow verification (`20261229T015750Z-6fe6c744590e`, `1×300`, `FA_EN_LAZY=2 FA_STATS=2`):**
+  - `v=1 bcn_v=1 on=1 hk=11(fail=0)` on all 4 saves; **`8,972 / 8,972`** live Beacon calls verified bitwise with **`mm=0 ud_mm=0`** (`clux 2236/0`, `abucnasty 2366/0`, `8M-ammo 1640/0`, `8M-prom 2730/0`).
+  - `hk_cnt=[ld=1, bsz=34..1103, sv=1]` confirmed all invalidation hooks fire cleanly.
+- **Stage A2a — Intel mode & period ablation (`20261229T020214Z-66682cd36c9b`, `1×600`, `abucnasty` + `8M-ammo`, `--timings all`):**
+  - `run1` (`FA_EN_LAZY=3`, vanilla-exact): **`+0.69%` geomean** (`abucnasty +0.97%`, `8M-ammo +0.41%`), **2/2 exact vanilla checksum match**, `electricNetworkUpdate` `0.799 -> 0.743 ms` (`-7.0%`) / `0.559 -> 0.530 ms` (`-5.2%`).
+  - `run2` (`ctrl_relaxed`): `+14.61%`. `run3` (`lazy1_p8`): `+15.76%`. `run4` (`lazy1_p16`): `+15.56%`. `run5` (`lazy1_p32`): `+15.72%`. `run6` (`lazy1_p16_m16`): `+15.59%`. (Checksums for `run3–run6` matched `run2` identically — gain came from `BEACON_STEADY`.)
+- **Stage A2b / B — Intel (`CB_OPT=1`, `20261229T020840Z-faafcd5d3c8c`) & AMD (`CB_OPT=2`, `20261229T022307Z-cc76a65d7e0d`) 4-save confirmation (`2×1000`, `--timings all`, `32/32` complete each, `0` failures, no glibc on AMD):**
+
+| Host | Run | Config | `clux` UPS (Δ) | `abucnasty` UPS (Δ) | `8M-ammo` UPS (Δ) | `8M-prom` UPS (Δ) | Geomean |
+|---|---|---|---:|---:|---:|---:|---:|
+| Intel | `run0` | `ctrl_strict` (`CB=1`) | `99.61` (`+0.00%`) | `144.28` (`+0.00%`) | `182.07` (`+0.00%`) | `65.62` (`+0.00%`) | `+0.00%` |
+| Intel | `run1` | `+ FA_EN_LAZY=3` (vanilla-exact) | `99.86` (`+0.25%`) | `146.01` (`+1.19%`) | `183.51` (`+0.79%`) | `65.76` (`+0.21%`) | **`+0.61%`** |
+| Intel | `run2` | `prev_relaxed` (`FA_RELAXED=1`) | `104.67` (`+5.08%`) | `166.08` (`+15.11%`) | `211.81` (`+16.33%`) | `69.63` (`+6.12%`) | `+10.54%` |
+| **Intel** | **`run3`** | **`FA_RELAXED=1 + FA_EN_LAZY=3`** | **`105.02` (`+5.43%`)** | **`167.75` (`+16.27%`)** | **`213.88` (`+17.47%`)** | **`69.77` (`+6.32%`)** | **`+11.24%`** |
+| AMD | `run0` | `ctrl_cb2` (`CB=2`) | `64.38` (`+0.00%`) | `97.55` (`+0.00%`) | `122.55` (`+0.00%`) | `42.84` (`+0.00%`) | `+0.00%` |
+| AMD | `run1` | `+ FA_EN_LAZY=3` (vanilla-exact) | `64.61` (`+0.35%`) | `98.07` (`+0.54%`) | `122.81` (`+0.21%`) | `43.07` (`+0.54%`) | **`+0.41%`** |
+| AMD | `run2` | `prev_relaxed` (`FA_RELAXED=1`) | `67.14` (`+4.28%`) | `110.35` (`+13.13%`) | `140.93` (`+15.00%`) | `44.89` (`+4.79%`) | `+9.19%` |
+| **AMD** | **`run3`** | **`FA_RELAXED=1 + FA_EN_LAZY=3`** | **`67.37` (`+4.63%`)** | **`112.51` (`+15.34%`)** | **`139.85` (`+14.12%`)** | **`45.30` (`+5.76%`)** | **`+9.86%`** |
+
+- **Determinism:** **16/16** intra-config `rep 1 == rep 2` on Intel and **16/16** on AMD; **16/16** cross-CPU Intel == AMD checksum equality across all 4 runs × 4 saves; **`run1 == run0`** (vanilla-exact) **4/4** on both hosts; **`run3 == run2`** (`relaxed_bcn == prev_relaxed`) **4/4** on both hosts.
+- **Decision:** **Keep.** `FA_EN_LAZY=3` is a clean, **100% vanilla-exact** win (`+0.61%` Intel / `+0.41%` AMD, `+0.70 pp` / `+0.67 pp` stacked on `FA_RELAXED=1`, up to **`+1.19%` `abucnasty`** / **`+0.79%` `8M-ammo`**).
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
