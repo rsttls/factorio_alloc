@@ -115,6 +115,7 @@ static void sym_init(void) {
     fa_cb_skip.elec_es_vtable = 0;
     fa_cb_skip.void_es_vtable = 0;
     fa_cb_skip.es_valid = 0;
+    fa_en_lazy.beacon_vtable = 0;
     for (size_t i = 0; i < nsyms; i++) {
         uint8_t st_type = ELF64_ST_TYPE(syms[i].st_info);
         if (st_type == STT_FUNC &&
@@ -185,6 +186,8 @@ static void sym_init(void) {
                 fa_dyn.vt_container = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZTV17LogisticContainer") == 0 && syms[i].st_size >= 32U) {
                 fa_dyn.vt_logi_container = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV15BeaconPrototype") == 0 && syms[i].st_size >= 24U) {
+                fa_en_lazy.beacon_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             }
             if (fa_inv.nvtable < 16U &&
                 (strcmp(oname, "_ZTV9Inventory") == 0 ||

@@ -1946,6 +1946,271 @@ static int fa_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_
 }
 
 // ============================================================================
+// FA_EN_LAZY Zero-Hardcoded-Offset Decoder
+// ============================================================================
+
+static int fa_en_lazy_check_hook(uintptr_t addr, size_t len, FaEnLazyHookTarget *dst) {
+    if (!addr || len < 14U) return 0;
+    size_t pl = fa_decode_prologue_len((const uint8_t *)addr, len);
+    if (pl < 14U || fa_prologue_has_internal_target((const uint8_t *)addr, pl, len)) return 0;
+    dst->addr = addr;
+    dst->len  = len;
+    return 1;
+}
+
+static int fa_en_lazy_find_stk_add(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                   uintptr_t start_addr, int want_pd, int32_t *out_disp) {
+    if (start_addr < base_addr || start_addr >= base_addr + len) return 0;
+    size_t pos = (size_t)(start_addr - base_addr);
+    size_t end = pos + 160U;
+    if (end > len) end = len;
+    while (pos < end) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (ins.is_ret) break;
+        if (ins.op_class == 2 && ins.op == 0x58 && ins.mem_base == 5 && ins.has_disp) {
+            if ((want_pd && ins.pfx66 && ins.pfx_rep == 0) ||
+                (!want_pd && ins.pfx_rep == 0xf2)) {
+                *out_disp = ins.disp;
+                return 1;
+            }
+        }
+        pos += ins.len;
+    }
+    return 0;
+}
+
+static int fa_en_lazy_find_stk_movsd(const uint8_t *code, size_t len, uintptr_t base_addr,
+                                     uintptr_t start_addr, int32_t *out_disp) {
+    if (start_addr < base_addr || start_addr >= base_addr + len) return 0;
+    size_t pos = (size_t)(start_addr - base_addr);
+    size_t end = pos + 64U;
+    if (end > len) end = len;
+    while (pos < end) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (ins.is_ret) break;
+        if (ins.pfx_rep == 0xf2 && ins.op_class == 2 && ins.op == 0x10 &&
+            ins.reg == 0U && ins.mem_base == 5 && ins.has_disp) {
+            *out_disp = ins.disp;
+            return 1;
+        }
+        pos += ins.len;
+    }
+    return 0;
+}
+
+static int fa_decode_en_lazy(const uint8_t *enm_code, size_t enm_len, uintptr_t enm_addr,
+                             const uint8_t *prep_code, size_t prep_len,
+                             const uint8_t *rem_code, size_t rem_len,
+                             const uint8_t *setup_code, size_t setup_len, uintptr_t setup_addr,
+                             uintptr_t compute_usage_addr, FaEnLazyInfo *out) {
+    if (!enm_code || enm_len < 0x900U || !prep_code || prep_len < 16U ||
+        !rem_code || rem_len < 16U || !setup_code || setup_len < 48U ||
+        !compute_usage_addr || !out) {
+        return 0;
+    }
+
+    // 1. ElectricNetworkManager::prepare -> mgr_tick_off (mov %rsi, disp(%rdi))
+    int have_tick = 0, have_busy_ok = 0;
+    uint32_t tick_off = 0;
+    for (size_t pos = 0; pos < prep_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(prep_code + pos, prep_len - pos, &ins)) break;
+        if (!have_tick && ins.op_class == 1 && ins.op == 0x89 && (ins.rex & 8U) &&
+            ins.reg == 6U && ins.mem_base == 7 && ins.has_disp && ins.disp >= 0) {
+            tick_off = (uint32_t)ins.disp;
+            have_tick = 1;
+        } else if (ins.op_class == 1 && ins.op == 0x86 && ins.mem_base == 7 &&
+                   ins.has_disp && (uint32_t)ins.disp == fa_en.mgr_busy_off) {
+            have_busy_ok = 1;
+        }
+        pos += ins.len;
+    }
+    if (!have_tick || !have_busy_ok) { out->fail_step = 1; return 0; }
+
+    // 2. ElectricSourceGroup::removeMember -> es_grp_off (cmp %rdi, disp(%rsi))
+    int have_es_grp = 0;
+    uint32_t es_grp_off = 0;
+    size_t rscan = (rem_len < 48U) ? rem_len : 48U;
+    for (size_t pos = 0; pos < rscan; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(rem_code + pos, rem_len - pos, &ins)) break;
+        if (ins.op_class == 1 && ins.op == 0x39 && (ins.rex & 8U) &&
+            ins.reg == 7U && ins.mem_base == 6 && ins.has_disp && ins.disp >= 0) {
+            es_grp_off = (uint32_t)ins.disp;
+            have_es_grp = 1;
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!have_es_grp) { out->fail_step = 2; return 0; }
+
+    // 3. ElectricSourceGroup::setupPrototype -> PrototypeList<EntityPrototype>::indexToPrototype
+    uintptr_t proto_lo = 0, proto_hi = 0;
+    size_t sscan = (setup_len < 96U) ? setup_len : 96U;
+    for (size_t pos = 0; pos < sscan; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(setup_code + pos, setup_len - pos, &ins)) break;
+        if (ins.op_class == 1 && ins.op == 0x8b && (ins.rex & 8U) &&
+            ins.is_rip_rel && ins.has_disp) {
+            uintptr_t tgt = setup_addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+            if (!proto_hi) proto_hi = tgt;
+            else if (tgt + 8U == proto_hi) { proto_lo = tgt; break; }
+            else proto_hi = tgt;
+        }
+        pos += ins.len;
+    }
+    if (!proto_lo) { out->fail_step = 3; return 0; }
+
+    // 4. Locate computeUsage() call in ElectricNetworkManager::update
+    size_t cu_pos = 0;
+    int found_cu = 0;
+    int32_t input_stk = 0, usage_stk = 0;
+    int have_in_stk = 0, have_us_stk = 0;
+    int32_t last_lea_rbp[16];
+    uint8_t last_lea_ok[16];
+    memset(last_lea_ok, 0, sizeof(last_lea_ok));
+    uint32_t min_in_store = 0xFFFFFFFFU;
+    for (size_t pos = 0; pos < enm_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(enm_code + pos, enm_len - pos, &ins)) break;
+        if (ins.op_class == 1 && ins.op == 0x8d && (ins.rex & 8U) &&
+            ins.mem_base == 5 && ins.has_disp) {
+            last_lea_rbp[ins.reg & 15U] = ins.disp;
+            last_lea_ok[ins.reg & 15U] = 1U;
+        }
+        if (pos >= 0x100U && pos < 0x200U && ins.pfx66 && ins.op_class == 2 &&
+            ins.op == 0x11 && ins.mem_base >= 0 && ins.mem_base != 5 &&
+            ins.has_disp && ins.disp >= 0 && ins.disp < 0x100) {
+            if ((uint32_t)ins.disp < min_in_store) min_in_store = (uint32_t)ins.disp;
+        }
+        if (ins.op_class == 1 && ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = enm_addr + pos + ins.len + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == compute_usage_addr) {
+                cu_pos = pos;
+                found_cu = 1;
+                if (last_lea_ok[7]) { usage_stk = last_lea_rbp[7]; have_us_stk = 1; }
+                if (last_lea_ok[6]) { input_stk = last_lea_rbp[6]; have_in_stk = 1; }
+                break;
+            }
+        }
+        pos += ins.len;
+    }
+    if (!found_cu || !have_in_stk || !have_us_stk || min_in_store == 0xFFFFFFFFU) {
+        out->fail_step = 4;
+        return 0;
+    }
+
+    uint32_t min_us_store = 0xFFFFFFFFU;
+    size_t fw_end = cu_pos + 128U;
+    if (fw_end > enm_len) fw_end = enm_len;
+    for (size_t pos = cu_pos; pos < fw_end; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(enm_code + pos, enm_len - pos, &ins)) break;
+        if (ins.pfx66 && ins.op_class == 2 && ins.op == 0x11 &&
+            ins.mem_base >= 0 && ins.mem_base != 5 && ins.has_disp &&
+            ins.disp >= 0 && ins.disp < 0x180) {
+            if ((uint32_t)ins.disp < min_us_store) min_us_store = (uint32_t)ins.disp;
+        }
+        pos += ins.len;
+    }
+    if (min_us_store == 0xFFFFFFFFU || min_us_store <= min_in_store) {
+        out->fail_step = 5;
+        return 0;
+    }
+
+    // 5. Find Phase 1 and Phase 2 jump tables in ElectricNetworkManager::update
+    uintptr_t jt1 = 0, jt2 = 0;
+    for (size_t pos = cu_pos; pos < enm_len && (!jt1 || !jt2); ) {
+        X86Insn ins;
+        if (!x86_decode_insn(enm_code + pos, enm_len - pos, &ins)) break;
+        if (ins.op_class == 1 && ins.op == 0x8d && ins.is_rip_rel && ins.has_disp) {
+            uintptr_t cand = enm_addr + pos + ins.len + (uintptr_t)(intptr_t)ins.disp;
+            // Verify followed within 32B by indirect jmp *%rax (ff e0)
+            size_t lp = pos + ins.len;
+            int has_ijmp = 0;
+            for (int k = 0; k < 6 && lp < enm_len; k++) {
+                X86Insn i2;
+                if (!x86_decode_insn(enm_code + lp, enm_len - lp, &i2)) break;
+                if (i2.op_class == 1 && i2.op == 0xff && i2.mod == 3 && (i2.reg & 7U) == 4U) {
+                    has_ijmp = 1;
+                    break;
+                }
+                lp += i2.len;
+            }
+            if (has_ijmp) {
+                if (!jt1) jt1 = cand;
+                else if (!jt2 && cand != jt1) jt2 = cand;
+            }
+        }
+        pos += ins.len;
+    }
+    if (!jt1 || !jt2) { out->fail_step = 6; return 0; }
+
+    const int32_t *t1 = (const int32_t *)jt1;
+    const int32_t *t2 = (const int32_t *)jt2;
+    int32_t d_p0 = 0, d_p1 = 0, d_p2 = 0, d_p3 = 0, d_p5 = 0, d_p6a = 0, d_p6t = 0;
+    int32_t d_u0 = 0, d_u1 = 0, d_u4 = 0;
+    if (!fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[0], 0, &d_p0) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[1], 0, &d_p1) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[2], 0, &d_p2) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[3], 0, &d_p3) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[5], 0, &d_p5) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[6], 1, &d_p6a) ||
+        !fa_en_lazy_find_stk_add(enm_code, enm_len, enm_addr, jt1 + (uintptr_t)(intptr_t)t1[6], 0, &d_p6t) ||
+        !fa_en_lazy_find_stk_movsd(enm_code, enm_len, enm_addr, jt2 + (uintptr_t)(intptr_t)t2[0], &d_u0) ||
+        !fa_en_lazy_find_stk_movsd(enm_code, enm_len, enm_addr, jt2 + (uintptr_t)(intptr_t)t2[1], &d_u1) ||
+        !fa_en_lazy_find_stk_movsd(enm_code, enm_len, enm_addr, jt2 + (uintptr_t)(intptr_t)t2[4], &d_u4)) {
+        out->fail_step = 7;
+        return 0;
+    }
+
+    int32_t o_acc   = d_p6a - input_stk;
+    int32_t o_pprod = d_p2  - input_stk;
+    int32_t o_sprod = d_p3  - input_stk;
+    int32_t o_tprod = d_p6t - input_stk;
+    int32_t o_sol   = d_p5  - input_stk;
+    int32_t o_pdem  = d_p0  - input_stk;
+    int32_t o_sdem  = d_p1  - input_stk;
+    int32_t o_utp   = d_u4  - usage_stk;
+    int32_t o_upd   = d_u0  - usage_stk;
+    int32_t o_usd   = d_u1  - usage_stk;
+
+    if (o_acc < 0 || o_acc >= 0x48 || (o_acc & 7) ||
+        o_pprod < 0 || o_pprod >= 0x48 || (o_pprod & 7) ||
+        o_sprod < 0 || o_sprod >= 0x48 || (o_sprod & 7) ||
+        o_tprod < 0 || o_tprod >= 0x48 || (o_tprod & 7) ||
+        o_sol   < 0 || o_sol   >= 0x48 || (o_sol   & 7) ||
+        o_pdem  < 0 || o_pdem  >= 0x48 || (o_pdem  & 7) ||
+        o_sdem  < 0 || o_sdem  >= 0x48 || (o_sdem  & 7) ||
+        o_utp   < 0 || o_utp   >= 0x68 || (o_utp   & 7) ||
+        o_upd   < 0 || o_upd   >= 0x68 || (o_upd   & 7) ||
+        o_usd   < 0 || o_usd   >= 0x68 || (o_usd   & 7)) {
+        out->fail_step = 8;
+        return 0;
+    }
+
+    out->mgr_tick_off          = tick_off;
+    out->es_grp_off            = es_grp_off;
+    out->net_input_off         = min_in_store;
+    out->net_usage_off         = min_us_store;
+    out->in_acc_energy_off     = (uint32_t)o_acc;
+    out->in_prim_prod_off      = (uint32_t)o_pprod;
+    out->in_sec_prod_off       = (uint32_t)o_sprod;
+    out->in_tert_prod_off      = (uint32_t)o_tprod;
+    out->in_solar_prod_off     = (uint32_t)o_sol;
+    out->in_prim_dem_off       = (uint32_t)o_pdem;
+    out->in_sec_dem_off        = (uint32_t)o_sdem;
+    out->us_tert_prod_off      = (uint32_t)o_utp;
+    out->us_prim_dem_off       = (uint32_t)o_upd;
+    out->us_sec_dem_off        = (uint32_t)o_usd;
+    out->entity_proto_vec_addr = proto_lo;
+    out->beacon_valid          = (out->beacon_vtable != 0);
+    return 1;
+}
+
+// ============================================================================
 // Safe Pool Memory Helpers (used by FA_REPACK and FA_SCOUT)
 // ============================================================================
 
@@ -3907,6 +4172,11 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_ins_create = NULL;
     const SymEntry *s_ac = NULL;
     const SymEntry *s_ac_add = NULL;
+    const SymEntry *s_enl_prep = NULL, *s_enl_cu = NULL, *s_enl_setup = NULL;
+    const SymEntry *s_enl_load = NULL, *s_enl_ins = NULL, *s_enl_rem = NULL;
+    const SymEntry *s_enl_rnet = NULL, *s_enl_dtor = NULL, *s_enl_bsz = NULL;
+    const SymEntry *s_enl_avail = NULL, *s_enl_merge = NULL, *s_enl_aconn = NULL;
+    const SymEntry *s_enl_rconn = NULL, *s_enl_save = NULL;
     uint32_t eol_cnt = 0;
     int eol_flag = 0;
     uint64_t eol_hot_lo = 0, eol_hot_hi = 0;
@@ -3945,6 +4215,34 @@ static void fa_factorio_discover(void) {
             s_fm = &sym_table[i];
         } else if (!s_enm_upd && strcmp(name, "_ZN22ElectricNetworkManager6updateEj") == 0) {
             s_enm_upd = &sym_table[i];
+        } else if (!s_enl_prep && strcmp(name, "_ZN22ElectricNetworkManager7prepareE7MapTickj") == 0) {
+            s_enl_prep = &sym_table[i];
+        } else if (!s_enl_cu && strcmp(name, "_ZNK26ElectricNetworkInputValues12computeUsageEv") == 0) {
+            s_enl_cu = &sym_table[i];
+        } else if (!s_enl_setup && strcmp(name, "_ZN19ElectricSourceGroup14setupPrototypeEv") == 0) {
+            s_enl_setup = &sym_table[i];
+        } else if (!s_enl_load && strcmp(name, "_ZN22ElectricNetworkManager4loadER15MapDeserialiser") == 0) {
+            s_enl_load = &sym_table[i];
+        } else if (!s_enl_ins && strcmp(name, "_ZN19ElectricSourceGroup12insertMemberEP20ElectricEnergySourceR6Entity") == 0) {
+            s_enl_ins = &sym_table[i];
+        } else if (!s_enl_rem && strcmp(name, "_ZN19ElectricSourceGroup12removeMemberEP20ElectricEnergySourceR6EntityPS1_") == 0) {
+            s_enl_rem = &sym_table[i];
+        } else if (!s_enl_rnet && strcmp(name, "_ZN19ElectricSourceGroup13removeNetworkEP18ElectricSubNetwork") == 0) {
+            s_enl_rnet = &sym_table[i];
+        } else if (!s_enl_dtor && strcmp(name, "_ZN19ElectricSourceGroupD2Ev") == 0) {
+            s_enl_dtor = &sym_table[i];
+        } else if (!s_enl_bsz && strcmp(name, "_ZN20ElectricEnergySource13setBufferSizeEd") == 0) {
+            s_enl_bsz = &sym_table[i];
+        } else if (!s_enl_avail && strcmp(name, "_ZN20ElectricEnergySource18setAvailableEnergyEd") == 0) {
+            s_enl_avail = &sym_table[i];
+        } else if (!s_enl_merge && strcmp(name, "_ZN15ElectricNetwork7mergeToEPS_") == 0) {
+            s_enl_merge = &sym_table[i];
+        } else if (!s_enl_aconn && strcmp(name, "_ZN18ElectricSubNetwork13addConnectionEPS_") == 0) {
+            s_enl_aconn = &sym_table[i];
+        } else if (!s_enl_rconn && strcmp(name, "_ZN18ElectricSubNetwork16removeConnectionEPS_") == 0) {
+            s_enl_rconn = &sym_table[i];
+        } else if (!s_enl_save && strcmp(name, "_ZNK3Map4saveER13MapSerialiserP16ProgressObserver") == 0) {
+            s_enl_save = &sym_table[i];
         } else if (!s_surf_ld && strcmp(name, "_ZN7Surface4loadER15MapDeserialiserPjjP16ProgressObserver") == 0) {
             s_surf_ld = &sym_table[i];
         } else if (!s_surf_up && strcmp(name, "_ZN7Surface6updateEv") == 0) {
@@ -4123,9 +4421,52 @@ static void fa_factorio_discover(void) {
                 fa_en.enm_upd_addr  = enm_addr;
                 fa_en.enm_upd_len   = enm_len;
                 fa_en.enm_upd_valid = 1;
-                if (cfg_en_window > 0 && fa_en.gd_valid) {
+                if ((cfg_en_window > 0 || cfg_en_lazy > 0) && fa_en.gd_valid) {
                     (void)fa_decode_enm_window((const uint8_t *)enm_addr, enm_len,
                                                enm_addr, fa_en.gd_addr, &fa_en);
+                }
+                if (cfg_en_lazy > 0 && fa_en.gd_valid && fa_en.ud_valid && fa_en.win_valid &&
+                    s_enl_prep && s_enl_cu && s_enl_setup && s_enl_rem &&
+                    s_enl_load && s_enl_ins && s_enl_rnet && s_enl_dtor &&
+                    s_enl_bsz && s_enl_avail && s_enl_merge && s_enl_aconn &&
+                    s_enl_rconn && s_enl_save) {
+                    uintptr_t prep_a = exe_load_bias + (uintptr_t)s_enl_prep->start;
+                    size_t prep_l = (size_t)(s_enl_prep->end - s_enl_prep->start);
+                    uintptr_t rem_a = exe_load_bias + (uintptr_t)s_enl_rem->start;
+                    size_t rem_l = (size_t)(s_enl_rem->end - s_enl_rem->start);
+                    uintptr_t setup_a = exe_load_bias + (uintptr_t)s_enl_setup->start;
+                    size_t setup_l = (size_t)(s_enl_setup->end - s_enl_setup->start);
+                    uintptr_t cu_a = exe_load_bias + (uintptr_t)s_enl_cu->start;
+                    if (fa_decode_en_lazy((const uint8_t *)enm_addr, enm_len, enm_addr,
+                                          (const uint8_t *)prep_a, prep_l,
+                                          (const uint8_t *)rem_a, rem_l,
+                                          (const uint8_t *)setup_a, setup_l, setup_a,
+                                          cu_a, &fa_en_lazy)) {
+                        int ok = 1;
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_load->start,
+                                                    (size_t)(s_enl_load->end - s_enl_load->start), &fa_en_lazy.enm_load);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_ins->start,
+                                                    (size_t)(s_enl_ins->end - s_enl_ins->start), &fa_en_lazy.esg_insert);
+                        ok &= fa_en_lazy_check_hook(rem_a, rem_l, &fa_en_lazy.esg_remove);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_rnet->start,
+                                                    (size_t)(s_enl_rnet->end - s_enl_rnet->start), &fa_en_lazy.esg_rem_net);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_dtor->start,
+                                                    (size_t)(s_enl_dtor->end - s_enl_dtor->start), &fa_en_lazy.esg_dtor);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_bsz->start,
+                                                    (size_t)(s_enl_bsz->end - s_enl_bsz->start), &fa_en_lazy.es_set_bsz);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_avail->start,
+                                                    (size_t)(s_enl_avail->end - s_enl_avail->start), &fa_en_lazy.es_set_avail);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_merge->start,
+                                                    (size_t)(s_enl_merge->end - s_enl_merge->start), &fa_en_lazy.enet_merge);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_aconn->start,
+                                                    (size_t)(s_enl_aconn->end - s_enl_aconn->start), &fa_en_lazy.esub_add_conn);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_rconn->start,
+                                                    (size_t)(s_enl_rconn->end - s_enl_rconn->start), &fa_en_lazy.esub_rem_conn);
+                        ok &= fa_en_lazy_check_hook(exe_load_bias + (uintptr_t)s_enl_save->start,
+                                                    (size_t)(s_enl_save->end - s_enl_save->start), &fa_en_lazy.map_save);
+                        if (ok) fa_en_lazy.valid = 1;
+                        else fa_en_lazy.fail_step = 9;
+                    }
                 }
             }
         }

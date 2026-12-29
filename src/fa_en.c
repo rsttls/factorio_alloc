@@ -364,6 +364,10 @@ epilogue_only:
 static int fa_esg_gd_window_try_cur(void *g_ptr, int zero_skip, double *out_sum);
 
 __attribute__((target("avx2"))) static double fa_esg_gd_zskip(void *g) {
+    if (__builtin_expect(en_lazy_active, 0)) {
+        double lsum = 0.0;
+        if (fa_en_lazy_gd(g, &lsum)) return lsum;
+    }
     if (__builtin_expect(en_window_par_active, 0)) {
         double wsum = 0.0;
         if (fa_esg_gd_window_try_cur(g, 1, &wsum)) return wsum;
@@ -371,6 +375,10 @@ __attribute__((target("avx2"))) static double fa_esg_gd_zskip(void *g) {
     return fa_esg_getdemand_impl(g, 1, 0);
 }
 __attribute__((target("avx2"))) static double fa_esg_gd_zskip_pf(void *g) {
+    if (__builtin_expect(en_lazy_active, 0)) {
+        double lsum = 0.0;
+        if (fa_en_lazy_gd(g, &lsum)) return lsum;
+    }
     if (__builtin_expect(en_window_par_active, 0)) {
         double wsum = 0.0;
         if (fa_esg_gd_window_try_cur(g, 1, &wsum)) return wsum;
@@ -378,14 +386,24 @@ __attribute__((target("avx2"))) static double fa_esg_gd_zskip_pf(void *g) {
     return fa_esg_getdemand_impl(g, 1, 1);
 }
 __attribute__((target("avx2"))) static double fa_esg_gd_branchless(void *g) {
+    if (__builtin_expect(en_lazy_active, 0)) {
+        double lsum = 0.0;
+        if (fa_en_lazy_gd(g, &lsum)) return lsum;
+    }
     if (__builtin_expect(en_window_par_active, 0)) {
         double wsum = 0.0;
         if (fa_esg_gd_window_try_cur(g, 0, &wsum)) return wsum;
     }
     return fa_esg_getdemand_impl(g, 0, 0);
 }
-__attribute__((target("avx2"))) static void   fa_esg_ud_nopf(void *g, double f, void *s) { fa_esg_usedemand_impl(g, f, s, 0); }
-__attribute__((target("avx2"))) static void   fa_esg_ud_pf(void *g, double f, void *s)   { fa_esg_usedemand_impl(g, f, s, 1); }
+__attribute__((target("avx2"))) static void   fa_esg_ud_nopf(void *g, double f, void *s) {
+    if (__builtin_expect(en_lazy_active, 0) && fa_en_lazy_ud(g, f, s)) return;
+    fa_esg_usedemand_impl(g, f, s, 0);
+}
+__attribute__((target("avx2"))) static void   fa_esg_ud_pf(void *g, double f, void *s) {
+    if (__builtin_expect(en_lazy_active, 0) && fa_en_lazy_ud(g, f, s)) return;
+    fa_esg_usedemand_impl(g, f, s, 1);
+}
 
 __attribute__((target("avx2")))
 static void fa_esg_useprod_avx2(void *g_ptr, double factor, void *stats_ptr) {
@@ -1457,6 +1475,7 @@ static void fa_en_window_atfork_child(void) {
 }
 
 static int en_win_fill_desc(void *g_ptr, EnWinDesc *out) {
+    if (__builtin_expect(en_lazy_active, 0) && fa_en_lazy_is_handled_for_window(g_ptr)) return 0;
     const uint8_t *g = (const uint8_t *)g_ptr;
     uint8_t vb = *(const uint8_t *)(g + fa_en.var_buf_off);
     if (vb == 1) return 0;
@@ -1921,6 +1940,7 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
     ctx->depth++;
     if (ctx->depth == 1) {
         en_sp_reset_table(ctx);
+        if (__builtin_expect(en_lazy_active, 0)) fa_en_lazy_begin_enm(mgr);
         ctx->win_cur_mgr    = mgr;
         ctx->win_walked     = 0;
         ctx->win_next_net   = NULL;
@@ -1949,6 +1969,7 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
         }
     }
     if (ctx->depth == 1) {
+        if (__builtin_expect(en_lazy_active, 0)) fa_en_lazy_end_enm(mgr);
         if (__builtin_expect(en_window_par_active && en_win_pool != NULL, 0)) {
             if (__atomic_load_n(&en_win_pool->phase_active, __ATOMIC_RELAXED) != 0) {
                 __atomic_store_n(&en_win_pool->phase_active, 0, __ATOMIC_RELEASE);
@@ -2317,6 +2338,10 @@ void fa_esg_ud_sparse_impl(void *g_ptr, double factor, void *stats, int do_pf, i
 }
 
 __attribute__((target("avx2"))) static double fa_esg_gd_sparse(void *g) {
+    if (__builtin_expect(en_lazy_active, 0)) {
+        double lsum = 0.0;
+        if (fa_en_lazy_gd(g, &lsum)) return lsum;
+    }
     if (__builtin_expect(en_window_par_active, 0)) {
         double wsum = 0.0;
         if (fa_esg_gd_window_try(tls_en_sp_ctx, g, cfg_en_opt != 3, &wsum)) {
@@ -2360,6 +2385,12 @@ __attribute__((target("avx2"))) static double fa_esg_gd_sparse(void *g) {
 }
 __attribute__((target("avx2"))) static double fa_esg_gd_sparse_diag(void *g) { return fa_esg_gd_sparse_impl(g, 1, 0, 1); }
 __attribute__((target("avx2"))) static void   fa_esg_ud_sparse_pf(void *g, double f, void *s) {
+    if (__builtin_expect(en_lazy_active, 0)) {
+        if (fa_en_lazy_ud(g, f, s)) {
+            if (tls_en_sp_ctx && tls_en_sp_ctx->depth == 1) en_sp_invalidate(tls_en_sp_ctx, g);
+            return;
+        }
+    }
     if (__builtin_expect(en_window_diag_active, 0)) {
         EnWinDiagCtx *wd = en_win_diag;
         if (wd) {
@@ -2371,7 +2402,13 @@ __attribute__((target("avx2"))) static void   fa_esg_ud_sparse_pf(void *g, doubl
     }
     fa_esg_ud_sparse_impl(g, f, s, 1, 0);
 }
-__attribute__((target("avx2"))) static void   fa_esg_ud_sparse_nopf(void *g, double f, void *s) { fa_esg_ud_sparse_impl(g, f, s, 0, 0); }
+__attribute__((target("avx2"))) static void   fa_esg_ud_sparse_nopf(void *g, double f, void *s) {
+    if (__builtin_expect(en_lazy_active, 0) && fa_en_lazy_ud(g, f, s)) {
+        if (tls_en_sp_ctx && tls_en_sp_ctx->depth == 1) en_sp_invalidate(tls_en_sp_ctx, g);
+        return;
+    }
+    fa_esg_ud_sparse_impl(g, f, s, 0, 0);
+}
 __attribute__((target("avx2"))) static void   fa_esg_ud_sparse_diag(void *g, double f, void *s) { fa_esg_ud_sparse_impl(g, f, s, 0, 1); }
 
 static void fa_en_sparse_format_stats(char *buf, size_t cap) {
@@ -2426,8 +2463,9 @@ static void fa_en_sparse_format_stats(char *buf, size_t cap) {
 }
 
 static void install_en_detours(void) {
-    if (!cfg_target_proc || (cfg_en_opt <= 0 && cfg_en_sparse <= 0 && cfg_en_window <= 0)) return;
+    if (!cfg_target_proc || (cfg_en_opt <= 0 && cfg_en_sparse <= 0 && cfg_en_window <= 0 && cfg_en_lazy <= 0)) return;
     if (!fa_en.gd_valid || !fa_en.ud_valid || !fa_has_avx2()) return;
+    if (cfg_en_lazy > 0) fa_en_lazy_install_hooks();
     en_orig_getdemand = (en_getdemand_fn)fa_build_trampoline(fa_en.gd_addr, fa_en.gd_len);
     en_orig_usedemand = (en_usedemand_fn)fa_build_trampoline(fa_en.ud_addr, fa_en.ud_len);
     if (!en_orig_getdemand || !en_orig_usedemand) return;

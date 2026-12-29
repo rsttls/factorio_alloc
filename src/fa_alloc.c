@@ -90,6 +90,14 @@ static int ensure_init(void) {
         if (cfg_en_window < 0 || cfg_en_window > 5) cfg_en_window = 0;
         if (cfg_en_window_min < 256) cfg_en_window_min = 256;
         if (cfg_en_window_min > 65536) cfg_en_window_min = 65536;
+        cfg_en_lazy        = target_proc ? env_flag("FA_EN_LAZY", 0) : 0;
+        cfg_en_lazy_period = target_proc ? env_flag("FA_EN_LAZY_PERIOD", 16) : 16;
+        cfg_en_lazy_min    = target_proc ? env_flag("FA_EN_LAZY_MIN", 64) : 64;
+        if (cfg_en_lazy < 0 || cfg_en_lazy > 3) cfg_en_lazy = 0;
+        if (cfg_en_lazy_period < 2) cfg_en_lazy_period = 2;
+        if (cfg_en_lazy_period > 64) cfg_en_lazy_period = 64;
+        if (cfg_en_lazy_min < 4) cfg_en_lazy_min = 4;
+        if (cfg_en_lazy_min > 4096) cfg_en_lazy_min = 4096;
         if (cfg_sp_opt < 0 || cfg_sp_opt > 1) cfg_sp_opt = 0;
         if (cfg_cn_opt < 0 || cfg_cn_opt > 1) cfg_cn_opt = 0;
         if (cfg_ln_opt < 0 || cfg_ln_opt > 1) cfg_ln_opt = 0;
@@ -489,6 +497,7 @@ static void atfork_child(void) {
     __atomic_fetch_add(&eol_trace_owner_gen, 1ULL, __ATOMIC_RELEASE);
     scout_started = 0;
     fa_en_window_atfork_child();
+    fa_en_lazy_atfork_child();
     fa_craft_atfork_child();
     fa_eol_dyn_atfork_child();
     eol_sort_atfork_child();
@@ -601,6 +610,11 @@ static void on_exit_stats(void) {
         char wbuf[2048];
         fa_en_window_format_stats(wbuf, sizeof(wbuf));
         if (wbuf[0]) fa_write_stderr(wbuf, strlen(wbuf));
+        if (cfg_en_lazy > 0) {
+            char lbuf[1024];
+            fa_en_lazy_format_stats(lbuf, sizeof(lbuf));
+            if (lbuf[0]) fa_write_stderr(lbuf, strlen(lbuf));
+        }
     }
     if (cfg_stats >= 2 && radar_opt_active && cfg_radar_opt == 2) {
         char rbuf[256];

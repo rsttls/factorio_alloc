@@ -241,6 +241,10 @@ static int            cfg_en_window_min     = 4096;
 static int            en_window_active      = 0;
 static int            en_window_diag_active = 0;
 static int            en_window_par_active  = 0;
+static int            cfg_en_lazy           = 0; // 0=off, 1=full lazy, 2=diag+beacon verify, 3=beacon vanilla-exact
+static int            cfg_en_lazy_period    = 16;
+static int            cfg_en_lazy_min       = 64;
+static int            en_lazy_active        = 0;
 static int            cfg_surf_part    = 0;  // 0=off, 1=all>=64B, 2=classes>=240B, 3=Surface::load only >=64B
 static int            surf_detour_active = 0;
 static __thread __attribute__((tls_model("initial-exec"))) uint8_t tls_surface_tag;
@@ -715,6 +719,57 @@ typedef struct {
 } FaEnInfo;
 
 static FaEnInfo fa_en;
+
+typedef struct {
+    uintptr_t addr;
+    size_t    len;
+} FaEnLazyHookTarget;
+
+typedef struct {
+    uint32_t  mgr_tick_off;
+    uint32_t  es_grp_off;
+    uint32_t  net_input_off;
+    uint32_t  net_usage_off;
+    uint32_t  in_acc_energy_off;
+    uint32_t  in_prim_prod_off;
+    uint32_t  in_sec_prod_off;
+    uint32_t  in_tert_prod_off;
+    uint32_t  in_solar_prod_off;
+    uint32_t  in_prim_dem_off;
+    uint32_t  in_sec_dem_off;
+    uint32_t  us_tert_prod_off;
+    uint32_t  us_prim_dem_off;
+    uint32_t  us_sec_dem_off;
+    uintptr_t entity_proto_vec_addr;
+    uintptr_t beacon_vtable;
+    FaEnLazyHookTarget enm_load;
+    FaEnLazyHookTarget esg_insert;
+    FaEnLazyHookTarget esg_remove;
+    FaEnLazyHookTarget esg_rem_net;
+    FaEnLazyHookTarget esg_dtor;
+    FaEnLazyHookTarget es_set_bsz;
+    FaEnLazyHookTarget es_set_avail;
+    FaEnLazyHookTarget enet_merge;
+    FaEnLazyHookTarget esub_add_conn;
+    FaEnLazyHookTarget esub_rem_conn;
+    FaEnLazyHookTarget map_save;
+    int       valid;
+    int       beacon_valid;
+    int       fail_step;
+    uint32_t  hooks_installed;
+    uint32_t  hooks_failed;
+} FaEnLazyInfo;
+
+static FaEnLazyInfo fa_en_lazy;
+
+static void fa_en_lazy_install_hooks(void);
+static void fa_en_lazy_format_stats(char *buf, size_t cap);
+static void fa_en_lazy_atfork_child(void);
+static void fa_en_lazy_begin_enm(void *mgr);
+static void fa_en_lazy_end_enm(void *mgr);
+static int  fa_en_lazy_is_handled_for_window(void *g);
+static int  fa_en_lazy_gd(void *g, double *out_sum);
+static int  fa_en_lazy_ud(void *g, double factor, void *stats);
 
 typedef struct {
     uintptr_t func_addr;

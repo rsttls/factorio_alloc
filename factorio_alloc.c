@@ -40,6 +40,7 @@
 #include "src/fa_factorio.c"
 #include "src/fa_cb_skip.c"
 #include "src/fa_cb.c"
+#include "src/fa_en_lazy.c"
 #include "src/fa_en.c"
 #include "src/fa_surf.c"
 #include "src/fa_repack.c"
