@@ -46,6 +46,7 @@
 #include "src/fa_repack.c"
 #include "src/fa_scout.c"
 #include "src/fa_phase.c"
+#include "src/fa_craft_mid.c"
 #include "src/fa_eol.c"
 #include "src/fa_eol_trace.c"
 #include "src/fa_eol_dyn.c"

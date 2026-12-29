@@ -4318,6 +4318,473 @@ static int fa_craft_decode_binary(FaCraftInfo *out) {
     return 1;
 }
 
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} FaCraftMidReadRange;
+
+static int fa_cmid_addr_readable(const FaCraftMidReadRange *rr, int nrr, uintptr_t addr, size_t len) {
+    if (len == 0U || addr + len < addr) return 0;
+    for (int i = 0; i < nrr; i++) {
+        if (addr >= rr[i].start && addr + len <= rr[i].end) return 1;
+    }
+    return 0;
+}
+
+static int fa_decode_craft_mid(
+    const FaCraftInfo *craft,
+    int build_id_ok,
+    const uint8_t *upd_code, size_t upd_len, uintptr_t upd_addr,
+    const uint8_t *asm_use_code, size_t asm_use_len, uintptr_t asm_use_addr,
+    const uint8_t *fur_use_code, size_t fur_use_len, uintptr_t fur_use_addr,
+    const uint8_t *try_prod_code, size_t try_prod_len, uintptr_t try_prod_addr,
+    const uint8_t *es_ext_code, size_t es_ext_len, uintptr_t es_ext_addr,
+    const uint8_t *chunk_poll_code, size_t chunk_poll_len, uintptr_t chunk_poll_addr,
+    uintptr_t vptr_asm, size_t ztv_asm_size,
+    uintptr_t vptr_fur, size_t ztv_fur_size,
+    uintptr_t elec_es_vtable, size_t elec_es_ztv_size,
+    uintptr_t recipe_list_obj_addr, size_t recipe_list_obj_size,
+    const FaCraftMidReadRange *rr, int nrr,
+    FaCraftMidInfo *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->build_id_ok = build_id_ok ? 1U : 0U;
+
+    // Step 1: basic preconditions & extents
+    if (!craft || !build_id_ok || !craft->valid || !craft->has_zero_emiss ||
+        !craft->recipe_id_off || !craft->recipe_energy_off ||
+        !upd_code || upd_len < 0x490U || !upd_addr ||
+        !asm_use_code || asm_use_len < 0x18U || !asm_use_addr ||
+        !fur_use_code || fur_use_len < 0x38U || !fur_use_addr ||
+        !try_prod_code || try_prod_len < 0x180U || !try_prod_addr ||
+        !es_ext_code || es_ext_len < 0xc0U || !es_ext_addr ||
+        !chunk_poll_code || chunk_poll_len < 0x60U || !chunk_poll_addr ||
+        !vptr_asm || !vptr_fur || !elec_es_vtable ||
+        ztv_asm_size < (0x10U + 0x13c8U + 8U) ||
+        ztv_fur_size < (0x10U + 0x13c8U + 8U) ||
+        elec_es_ztv_size < (0x10U + 0x48U + 8U) ||
+        !rr || nrr <= 0) {
+        out->fail_step = 1U;
+        return 0;
+    }
+
+    if (!fa_cmid_addr_readable(rr, nrr, vptr_asm + 0x12d8U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_asm + 0x1310U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_asm + 0x1388U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_asm + 0x13c0U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_fur + 0x12d8U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_fur + 0x1310U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_fur + 0x1388U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, vptr_fur + 0x13c0U, 8U) ||
+        !fa_cmid_addr_readable(rr, nrr, elec_es_vtable + 0x48U, 8U)) {
+        out->fail_step = 1U;
+        return 0;
+    }
+
+    // Step 2: exact vtable slot verification (reject RocketSilo/derived classes)
+    if (vptr_asm == vptr_fur ||
+        (craft->vptr_silo && (vptr_asm == craft->vptr_silo || vptr_fur == craft->vptr_silo))) {
+        out->fail_step = 2U;
+        return 0;
+    }
+    if (fa_craft_read_ptr(vptr_asm + 0x12d8U) != upd_addr ||
+        fa_craft_read_ptr(vptr_asm + 0x1310U) != craft->speed_addr ||
+        fa_craft_read_ptr(vptr_asm + 0x1388U) != asm_use_addr ||
+        fa_craft_read_ptr(vptr_asm + 0x13c0U) != craft->anim_addr ||
+        fa_craft_read_ptr(vptr_fur + 0x12d8U) != upd_addr ||
+        fa_craft_read_ptr(vptr_fur + 0x1310U) != craft->speed_addr ||
+        fa_craft_read_ptr(vptr_fur + 0x1388U) != fur_use_addr ||
+        fa_craft_read_ptr(vptr_fur + 0x13c0U) != craft->anim_addr ||
+        fa_craft_read_ptr(elec_es_vtable + 0x48U) != es_ext_addr) {
+        out->fail_step = 2U;
+        return 0;
+    }
+
+    // Step 3: validate AssemblingMachine & Furnace useRecipeOnSource wrappers
+    int asm_es_ok = 0, asm_jmp_ok = 0;
+    for (size_t pos = 0; pos < asm_use_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(asm_use_code + pos, asm_use_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = asm_use_code + pos;
+        uintptr_t pc = asm_use_addr + pos;
+        if (!asm_es_ok && ins.len == 7 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x87) {
+            uint32_t d = 0; memcpy(&d, p + 3, 4);
+            if (d == craft->es_off) asm_es_ok = 1;
+        } else if (ins.len == 5 && p[0] == 0xe9) {
+            uintptr_t tgt = pc + 5U + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == craft->craft_addr) asm_jmp_ok = 1;
+        }
+        pos += ins.len;
+    }
+    int fur_rid_ok = 0, fur_es_ok = 0, fur_jmp_ok = 0;
+    for (size_t pos = 0; pos < fur_use_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(fur_use_code + pos, fur_use_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = fur_use_code + pos;
+        uintptr_t pc = fur_use_addr + pos;
+        if (!fur_rid_ok && ins.len == 8 && p[0] == 0x66 && p[1] == 0x83 && p[2] == 0xbf && p[7] == 0x00) {
+            uint32_t d = 0; memcpy(&d, p + 3, 4);
+            if (d == craft->recipe_id_off) fur_rid_ok = 1;
+        } else if (fur_rid_ok && !fur_es_ok && ins.len == 7 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x87) {
+            uint32_t d = 0; memcpy(&d, p + 3, 4);
+            if (d == craft->es_off) fur_es_ok = 1;
+        } else if (fur_es_ok && ins.len == 5 && p[0] == 0xe9) {
+            uintptr_t tgt = pc + 5U + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == craft->craft_addr) fur_jmp_ok = 1;
+        }
+        pos += ins.len;
+    }
+    if (!asm_es_ok || !asm_jmp_ok || !fur_rid_ok || !fur_es_ok || !fur_jmp_ok) {
+        out->fail_step = 3U;
+        return 0;
+    }
+
+    // Step 4: decode CraftingMachine::update()
+    int got_drop = 0, got_cmf = 0, got_hprod = 0, got_rvec_tail = 0;
+    int got_param = 0, got_item_ing = 0, got_fluid_prod = 0, got_es_skip = 0;
+    int got_mirror_src = 0, got_ent_word = 0, got_sleep = 0;
+    uintptr_t recipe_vec_tail = 0;
+    uint32_t drop_target_off = 0, cm_flags_off = 0, proto_health_prod_off = 0;
+    uint32_t recipe_is_param_off = 0, recipe_item_ing_off = 0, recipe_fluid_prod_off = 0;
+    uint32_t entity_mirror_src_off = 0, entity_word_off = 0, sleep_reason_off = 0;
+
+    for (size_t pos = 0; pos < upd_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(upd_code + pos, upd_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = upd_code + pos;
+        uintptr_t pc = upd_addr + pos;
+        // mov 0x280(%rdi), %r14 : 4c 8b b7 disp32
+        if (!got_drop && ins.len == 7 && p[0] == 0x4c && p[1] == 0x8b && p[2] == 0xb7) {
+            memcpy(&drop_target_off, p + 3, 4);
+            got_drop = 1;
+        }
+        // testb $0x40, 0x28a(%rbx) : f6 83 disp32 40
+        else if (got_drop && !got_cmf && ins.len == 7 && p[0] == 0xf6 && p[1] == 0x83 && p[6] == 0x40) {
+            memcpy(&cm_flags_off, p + 2, 4);
+            got_cmf = 1;
+        }
+        // movss 0x13f8(%r13), %xmm1 : f3 41 0f 10 8d disp32
+        else if (got_cmf && !got_hprod && ins.len == 9 &&
+                 p[0] == 0xf3 && p[1] == 0x41 && p[2] == 0x0f && p[3] == 0x10 && p[4] == 0x8d) {
+            memcpy(&proto_health_prod_off, p + 5, 4);
+            got_hprod = 1;
+        }
+        // mov rip(%rip), %rcx : 48 8b 0d disp32 (after recipe_id load at 0x25fd865)
+        else if (got_hprod && !got_rvec_tail && ins.len == 7 &&
+                 p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x0d && pos >= 0x2a0U && pos <= 0x320U) {
+            int32_t d = 0; memcpy(&d, p + 3, 4);
+            recipe_vec_tail = pc + 7U + (uintptr_t)(intptr_t)d;
+            got_rvec_tail = 1;
+        }
+        // cmpb $0, 0x19a(%r13) : 41 80 bd disp32 00
+        else if (got_rvec_tail && !got_param && ins.len == 8 &&
+                 p[0] == 0x41 && p[1] == 0x80 && p[2] == 0xbd && p[7] == 0x00) {
+            memcpy(&recipe_is_param_off, p + 3, 4);
+            got_param = 1;
+        }
+        // cmpw $0, 0x390(%r13) : 66 41 83 bd disp32 00
+        else if (got_param && !got_item_ing && ins.len == 9 &&
+                 p[0] == 0x66 && p[1] == 0x41 && p[2] == 0x83 && p[3] == 0xbd && p[8] == 0x00) {
+            memcpy(&recipe_item_ing_off, p + 4, 4);
+            got_item_ing = 1;
+        }
+        // cmpl $0, 0x384(%r13) : 41 83 bd disp32 00
+        else if (got_item_ing && !got_fluid_prod && ins.len == 8 &&
+                 p[0] == 0x41 && p[1] == 0x83 && p[2] == 0xbd && p[7] == 0x00) {
+            memcpy(&recipe_fluid_prod_off, p + 3, 4);
+            got_fluid_prod = 1;
+        }
+        // movb $0xb, 0x28b(%rbx) : c6 83 disp32 0b
+        else if (got_fluid_prod && !got_sleep && ins.len == 7 &&
+                 p[0] == 0xc6 && p[1] == 0x83 && p[6] == 0x0b) {
+            memcpy(&sleep_reason_off, p + 2, 4);
+            got_sleep = 1;
+        }
+        // test $0xfb, %al : a8 fb (source update skip)
+        else if (got_fluid_prod && !got_es_skip && ins.len == 2 && p[0] == 0xa8 && p[1] == 0xfb) {
+            got_es_skip = 1;
+        }
+        // testb $0x1, 0xd0(%rbx) : f6 83 disp32 01
+        else if (got_es_skip && !got_mirror_src && ins.len == 7 &&
+                 p[0] == 0xf6 && p[1] == 0x83 && p[6] == 0x01) {
+            memcpy(&entity_mirror_src_off, p + 2, 4);
+            got_mirror_src = 1;
+        }
+        // mov 0x14(%rbx), %eax : 8b 43 disp8
+        else if (got_mirror_src && !got_ent_word && ins.len == 3 && p[0] == 0x8b && p[1] == 0x43) {
+            entity_word_off = (uint32_t)p[2];
+            got_ent_word = 1;
+        }
+        pos += ins.len;
+    }
+    if (!got_drop || !got_cmf || !got_hprod || !got_rvec_tail || !got_param ||
+        !got_item_ing || !got_fluid_prod || !got_es_skip || !got_mirror_src || !got_ent_word) {
+        out->fail_step = 4U;
+        return 0;
+    }
+
+    // Step 5: validate craftWithCurrentRecipe()
+    const uint8_t *cc = (const uint8_t *)craft->craft_addr;
+    size_t clen = craft->craft_len;
+    uintptr_t cbase = craft->craft_addr;
+    uintptr_t recipe_vec_craft = 0;
+    int got_try_call = 0, got_rqual = 0, got_emiss_mul = 0, got_eff_poll = 0, got_eid = 0;
+    int got_cpoll_call = 0, got_sat_add = 0, got_bonus_st = 0;
+    uint32_t recipe_emiss_mul_off = 0, eff_poll_off = 0, proto_entity_id_off = 0;
+    uint32_t bonus_off = 0, recipe_qual_off = 0;
+
+    // Already-patched guard on electric jump-table entry
+    if (!fa_cmid_addr_readable(rr, nrr, craft->jt_addr + 4U, 4U)) {
+        out->fail_step = 5U;
+        return 0;
+    }
+    int32_t jt1 = fa_craft_read_i32(craft->jt_addr + 4U);
+    if (craft->jt_addr + (uintptr_t)(intptr_t)jt1 != craft->electric_entry) {
+        out->fail_step = 5U;
+        return 0;
+    }
+
+    for (size_t pos = 0; pos < clen; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(cc + pos, clen - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = cc + pos;
+        uintptr_t pc = cbase + pos;
+        if (!recipe_vec_craft && ins.len == 7 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x0d && pos < 0x40U) {
+            int32_t d = 0; memcpy(&d, p + 3, 4);
+            recipe_vec_craft = pc + 7U + (uintptr_t)(intptr_t)d;
+        }
+        if (ins.len == 5 && p[0] == 0xe8) {
+            uintptr_t tgt = pc + 5U + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == try_prod_addr) got_try_call = 1;
+            if (tgt == chunk_poll_addr) got_cpoll_call = 1;
+        }
+        // cmp %r12b, 0x28e(%rbx) : 44 38 a3 disp32
+        if (!got_rqual && ins.len == 7 && p[0] == 0x44 && p[1] == 0x38 && p[2] == 0xa3) {
+            memcpy(&recipe_qual_off, p + 3, 4);
+            got_rqual = 1;
+        }
+        // movsd 0x280(%rdx), %xmm3 : f2 0f 10 9a disp32 (in electric arm)
+        if (!got_emiss_mul && pc >= craft->electric_entry && ins.len == 8 &&
+            p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x10 && p[3] == 0x9a) {
+            memcpy(&recipe_emiss_mul_off, p + 4, 4);
+            got_emiss_mul = 1;
+        }
+        // cvtsi2sdl 0x224(%rbx), %xmm4 : f2 0f 2a a3 disp32 (in electric arm)
+        if (got_emiss_mul && !got_eff_poll && ins.len == 8 &&
+            p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x2a && p[3] == 0xa3) {
+            memcpy(&eff_poll_off, p + 4, 4);
+            got_eff_poll = 1;
+        }
+        // movzwl 0x1c8(%rcx), %esi : 0f b7 b1 disp32 (in electric arm)
+        if (got_eff_poll && !got_eid && ins.len == 7 &&
+            p[0] == 0x0f && p[1] == 0xb7 && p[2] == 0xb1) {
+            memcpy(&proto_entity_id_off, p + 3, 4);
+            got_eid = 1;
+        }
+        // cmovo %edx, %eax : 0f 40 c2
+        if (!got_sat_add && ins.len == 3 && p[0] == 0x0f && p[1] == 0x40 && p[2] == 0xc2) {
+            got_sat_add = 1;
+        }
+        // movsd %xmm0, 0x1f8(%rbx) : f2 0f 11 83 disp32 (after sat_add, nonfinishing arm)
+        if (got_sat_add && !got_bonus_st && ins.len == 8 &&
+            p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x11 && p[3] == 0x83) {
+            memcpy(&bonus_off, p + 4, 4);
+            got_bonus_st = 1;
+        }
+        pos += ins.len;
+    }
+    if (!recipe_vec_craft || recipe_vec_craft != recipe_vec_tail ||
+        (recipe_list_obj_addr && (recipe_vec_craft != recipe_list_obj_addr || recipe_list_obj_size != 24U)) ||
+        !got_try_call || !got_emiss_mul || !got_eff_poll || !got_eid ||
+        !got_cpoll_call || !got_sat_add || !got_bonus_st) {
+        out->fail_step = 5U;
+        return 0;
+    }
+
+    // Step 6: validate tryToProduceAndEject() (bonus epsilon 1e-6, deleted flag, recipe ID field)
+    int got_eps = 0, got_del = 0, got_rid_field = 0, got_prog_cmp = 0;
+    double bonus_eps = 0.0;
+    uint32_t entity_deleted_off = 0, recipe_id_field_off = 0;
+    uint8_t entity_deleted_mask = 0;
+    for (size_t pos = 0; pos < try_prod_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(try_prod_code + pos, try_prod_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = try_prod_code + pos;
+        uintptr_t pc = try_prod_addr + pos;
+        uintptr_t ka = 0;
+        if (!got_eps && fa_craft_match_sd_rip(p, ins.len, 0x58, pc, &ka)) {
+            if (fa_cmid_addr_readable(rr, nrr, ka, 8U)) {
+                double v = fa_craft_read_f64(ka);
+                uint64_t vb = 0; memcpy(&vb, &v, 8);
+                if (vb == 0x3eb0c6f7a0b5ed8dULL) { // exact 1e-6
+                    bonus_eps = v;
+                    got_eps = 1;
+                }
+            }
+        }
+        // testb $0x10, 0x6e(%r14) : 41 f6 46 disp8 mask
+        if (!got_del && ins.len == 5 && p[0] == 0x41 && p[1] == 0xf6 && p[2] == 0x46 && p[4] == 0x10) {
+            entity_deleted_off = (uint32_t)p[3];
+            entity_deleted_mask = p[4];
+            got_del = 1;
+        }
+        // cmp 0x1c8(%r15), %ax : 66 41 3b 87 disp32
+        if (!got_rid_field && ins.len == 8 &&
+            p[0] == 0x66 && p[1] == 0x41 && p[2] == 0x3b && p[3] == 0x87) {
+            memcpy(&recipe_id_field_off, p + 4, 4);
+            got_rid_field = 1;
+        }
+        // mov $0x100, %r13w : 66 41 bd 00 01
+        if (!got_prog_cmp && ins.len == 5 &&
+            p[0] == 0x66 && p[1] == 0x41 && p[2] == 0xbd && p[3] == 0x00 && p[4] == 0x01) {
+            got_prog_cmp = 1;
+        }
+        pos += ins.len;
+    }
+    if (!got_eps || !got_del || !got_rid_field || !got_prog_cmp) {
+        out->fail_step = 6U;
+        return 0;
+    }
+
+    // Step 7: validate ElectricEnergySource::extractEnergyAndPollute()
+    int got_es_ld = 0, got_es_st = 0, got_es_owner = 0, got_es_emiss = 0, got_es_call = 0;
+    uint32_t es_owner_ptr_off = 0;
+    for (size_t pos = 0; pos < es_ext_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(es_ext_code + pos, es_ext_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = es_ext_code + pos;
+        uintptr_t pc = es_ext_addr + pos;
+        if (!got_es_ld && ins.len == 5 && p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x10 && p[3] == 0x5f) {
+            if ((uint32_t)p[4] == craft->es_energy_off) got_es_ld = 1;
+        }
+        if (got_es_ld && !got_es_st && ins.len == 5 && p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x11 && p[3] == 0x67) {
+            if ((uint32_t)p[4] == craft->es_energy_off) got_es_st = 1;
+        }
+        if (got_es_st && !got_es_owner && ins.len == 4 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x4f) {
+            es_owner_ptr_off = (uint32_t)p[3];
+            got_es_owner = 1;
+        }
+        if (got_es_st && !got_es_emiss && ins.len == 5 && p[0] == 0xf3 && p[1] == 0x0f && p[2] == 0x10 && p[3] == 0x47) {
+            if ((uint32_t)p[4] == craft->es_emiss_off) got_es_emiss = 1;
+        }
+        if (ins.len == 5 && p[0] == 0xe8) {
+            uintptr_t tgt = pc + 5U + (uintptr_t)(intptr_t)(int32_t)ins.imm;
+            if (tgt == chunk_poll_addr) got_es_call = 1;
+        }
+        pos += ins.len;
+    }
+    if (!got_es_ld || !got_es_st || !got_es_owner || !got_es_emiss || !got_es_call) {
+        out->fail_step = 7U;
+        return 0;
+    }
+
+    // Step 8: validate updateAnimationState() & Chunk::pollute()
+    uint32_t map_off = 0, map_tick_off = 0, anim_tick_off = 0, chunk_poll_off = 0;
+    int got_map = 0, got_mtick = 0, got_atick = 0, got_cp_off = 0;
+    const uint8_t *ac = (const uint8_t *)craft->anim_addr;
+    size_t alen = craft->anim_len;
+    for (size_t pos = 0; pos < alen; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(ac + pos, alen - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = ac + pos;
+        if (!got_map && ins.len == 4 && p[0] == 0x48 && p[1] == 0x8b && p[2] == 0x4f) {
+            map_off = (uint32_t)p[3];
+            got_map = 1;
+        } else if (got_map && !got_mtick && ins.len == 7 && p[0] == 0x4c && p[1] == 0x8b && p[2] == 0xb1) {
+            memcpy(&map_tick_off, p + 3, 4);
+            got_mtick = 1;
+        } else if (got_mtick && !got_atick && ins.len == 7 && p[0] == 0x4c && p[1] == 0x89 && p[2] == 0xb3) {
+            memcpy(&anim_tick_off, p + 3, 4);
+            got_atick = 1;
+        }
+        pos += ins.len;
+    }
+    for (size_t pos = 0; pos < chunk_poll_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(chunk_poll_code + pos, chunk_poll_len - pos, &ins) || ins.len == 0) break;
+        const uint8_t *p = chunk_poll_code + pos;
+        if (!got_cp_off && ins.len == 8 && p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x10 && p[3] == 0x8b) {
+            memcpy(&chunk_poll_off, p + 4, 4);
+            got_cp_off = 1;
+        }
+        pos += ins.len;
+    }
+    if (!got_map || !got_mtick || !got_atick || !got_cp_off) {
+        out->fail_step = 8U;
+        return 0;
+    }
+
+    out->upd_addr              = upd_addr;
+    out->upd_len               = upd_len;
+    out->asm_use_addr          = asm_use_addr;
+    out->asm_use_len           = asm_use_len;
+    out->fur_use_addr          = fur_use_addr;
+    out->fur_use_len           = fur_use_len;
+    out->try_prod_addr         = try_prod_addr;
+    out->try_prod_len          = try_prod_len;
+    out->es_extract_addr       = es_ext_addr;
+    out->es_extract_len        = es_ext_len;
+    out->chunk_pollute_addr    = chunk_poll_addr;
+    out->anim_addr             = craft->anim_addr;
+    out->speed_addr            = craft->speed_addr;
+    out->vptr_asm              = vptr_asm;
+    out->vptr_fur              = vptr_fur;
+    out->vptr_silo             = craft->vptr_silo;
+    out->elec_es_vtable        = elec_es_vtable;
+    out->recipe_vec_addr       = recipe_vec_craft;
+    out->entity_word_off       = entity_word_off;
+    out->proto_off             = craft->proto_off;
+    out->entity_deleted_off    = entity_deleted_off;
+    out->entity_deleted_mask   = entity_deleted_mask;
+    out->map_off               = map_off;
+    out->qual_off              = craft->qual_off;
+    out->unit_num_off          = 0xa0U;
+    out->chunk_off             = craft->chunk_off;
+    out->entity_mirror_src_off = entity_mirror_src_off;
+    out->es_off                = craft->es_off;
+    out->bonus_off             = bonus_off;
+    out->eff_cons_off          = craft->eff_cons_off;
+    out->eff_spd_off           = craft->eff_spd_off;
+    out->eff_prod_off          = craft->eff_prod_off;
+    out->eff_poll_off          = eff_poll_off;
+    out->prog_off              = craft->prog_off;
+    out->drop_target_off       = drop_target_off;
+    out->cm_flags_off          = cm_flags_off;
+    out->sleep_reason_off      = got_sleep ? sleep_reason_off : 0x28bU;
+    out->recipe_id_off         = craft->recipe_id_off;
+    out->recipe_qual_off       = got_rqual ? recipe_qual_off : 0x28eU;
+    out->products_fin_off      = 0x290U;
+    out->cached_prod_off       = craft->cached_prod_off;
+    out->anim_tick_off         = anim_tick_off;
+    out->map_tick_off          = map_tick_off;
+    out->proto_entity_id_off   = proto_entity_id_off;
+    out->proto_eq_flag_off     = craft->proto_eq_flag_off;
+    out->proto_energy_off      = craft->proto_energy_off;
+    out->proto_speed_off       = craft->proto_speed_off;
+    out->proto_health_prod_off = proto_health_prod_off;
+    out->proto_sq_vec_off      = craft->proto_sq_arr_off;
+    out->proto_eq_vec_off      = craft->proto_eq_arr_off;
+    out->recipe_is_param_off   = recipe_is_param_off;
+    out->recipe_id_field_off   = recipe_id_field_off;
+    out->recipe_energy_off     = craft->recipe_energy_off;
+    out->recipe_emiss_mul_off  = recipe_emiss_mul_off;
+    out->recipe_prod_cap_off   = craft->recipe_prod_cap_off;
+    out->recipe_fluid_prod_off = recipe_fluid_prod_off;
+    out->recipe_item_ing_off   = recipe_item_ing_off;
+    out->es_owner_ptr_off      = es_owner_ptr_off;
+    out->es_type_off           = craft->es_type_off;
+    out->es_owner_off          = craft->es_owner_off;
+    out->es_emiss_off          = craft->es_emiss_off;
+    out->es_energy_off         = craft->es_energy_off;
+    out->chunk_surf_off        = craft->chunk_surf_off;
+    out->chunk_poll_off        = chunk_poll_off;
+    out->surf_poll_off         = craft->surf_poll_off;
+    out->bonus_eps             = bonus_eps;
+    out->valid                 = 1U;
+    out->fail_step             = 0U;
+    return 1;
+}
+
 static int fa_decode_entity_pos(const uint8_t *code, size_t len, FaEolPosInfo *out) {
     memset(out, 0, sizeof(*out));
     if (!code || len < 0x30U) { out->fail_step = 1U; return 0; }
@@ -5584,6 +6051,55 @@ static void fa_factorio_discover(void) {
         fa_craft.vptr_silo  = fa_craft_ztv_silo;
         (void)fa_craft_decode_binary(&fa_craft);
     }
+    memset(&fa_craft_mid, 0, sizeof(fa_craft_mid));
+    if (cfg_craft_mid > 0) {
+        if (cfg_craft_opt != 0) {
+            craft_mid_inactive_reason = 6U;
+        } else {
+            const SymEntry *s_cm_asm_use  = fa_sym_find_exact("_ZN15CraftingMachine17useRecipeOnSourceEv");
+            const SymEntry *s_cm_fur_use  = fa_sym_find_exact("_ZN7Furnace17useRecipeOnSourceEv");
+            const SymEntry *s_cm_try_prod = fa_sym_find_exact("_ZN15CraftingMachine20tryToProduceAndEjectERK15RecipePrototype");
+            const SymEntry *s_es_extract  = fa_sym_find_exact("_ZN20ElectricEnergySource23extractEnergyAndPolluteEdR5Chunk2IDI15EntityPrototypetEdb");
+            const SymEntry *s_chunk_poll  = fa_sym_find_exact("_ZN5Chunk7polluteEd2IDI15EntityPrototypetE");
+            const SymEntry *s_cm_upd      = fa_sym_find_exact("_ZN15CraftingMachine6updateEv");
+            if (fa_craft.valid && s_cm_upd && s_cm_asm_use && s_cm_fur_use &&
+                s_cm_try_prod && s_es_extract && s_chunk_poll && fa_cb_skip.elec_es_vtable) {
+                FaCraftMidReadRange rr[8];
+                for (int i = 0; i < exe_r_count && i < 8; i++) {
+                    rr[i].start = exe_r_start[i];
+                    rr[i].end   = exe_r_end[i];
+                }
+                int bid_ok = fa_ins_motion_check_build_id(exe_build_id, exe_build_id_valid);
+                uintptr_t ua = exe_load_bias + (uintptr_t)s_cm_upd->start;
+                size_t    ul = (size_t)(s_cm_upd->end - s_cm_upd->start);
+                uintptr_t aa = exe_load_bias + (uintptr_t)s_cm_asm_use->start;
+                size_t    al = (size_t)(s_cm_asm_use->end - s_cm_asm_use->start);
+                uintptr_t fa = exe_load_bias + (uintptr_t)s_cm_fur_use->start;
+                size_t    fl = (size_t)(s_cm_fur_use->end - s_cm_fur_use->start);
+                uintptr_t ta = exe_load_bias + (uintptr_t)s_cm_try_prod->start;
+                size_t    tl = (size_t)(s_cm_try_prod->end - s_cm_try_prod->start);
+                uintptr_t ea = exe_load_bias + (uintptr_t)s_es_extract->start;
+                size_t    el = (size_t)(s_es_extract->end - s_es_extract->start);
+                uintptr_t pa = exe_load_bias + (uintptr_t)s_chunk_poll->start;
+                size_t    pl = (size_t)(s_chunk_poll->end - s_chunk_poll->start);
+                (void)fa_decode_craft_mid(&fa_craft, bid_ok,
+                                          (const uint8_t *)ua, ul, ua,
+                                          (const uint8_t *)aa, al, aa,
+                                          (const uint8_t *)fa, fl, fa,
+                                          (const uint8_t *)ta, tl, ta,
+                                          (const uint8_t *)ea, el, ea,
+                                          (const uint8_t *)pa, pl, pa,
+                                          fa_craft_ztv_asm, fa_craft_ztv_asm_size,
+                                          fa_craft_ztv_fur, fa_craft_ztv_fur_size,
+                                          fa_cb_skip.elec_es_vtable, fa_elec_es_ztv_size,
+                                          fa_recipe_list_obj_addr, fa_recipe_list_obj_size,
+                                          rr, exe_r_count < 8 ? exe_r_count : 8,
+                                          &fa_craft_mid);
+            } else {
+                fa_craft_mid.fail_step = 1U;
+            }
+        }
+    }
     fa_dyn.valid = 0U;
     fa_dyn.fail_step = 0U;
     if ((cfg_eol_dyn > 0 || cfg_eol_win > 0) && s_dyn_belt && s_dyn_cont && s_dyn_craft) {
@@ -5905,6 +6421,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       fa_craft.valid, craft_opt_active, cfg_craft_opt,
                       (unsigned)fa_craft.fail_step,
                       fa_craft.has_zero_emiss, fa_craft.vptr_silo != 0);
+    }
+    if (cfg_craft_mid > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "cmid:req=%d,mask=0x%x,on=0x%x(reason=%u,v=%u,err=%u)",
+                      cfg_craft_mid, (unsigned)cfg_craft_mid_mask,
+                      (unsigned)craft_mid_active_mask,
+                      (unsigned)craft_mid_inactive_reason,
+                      (unsigned)fa_craft_mid.valid,
+                      (unsigned)fa_craft_mid.fail_step);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

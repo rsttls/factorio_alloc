@@ -102,6 +102,11 @@ static void sym_init(void) {
     fa_craft_ztv_asm = 0;
     fa_craft_ztv_fur = 0;
     fa_craft_ztv_silo = 0;
+    fa_craft_ztv_asm_size = 0;
+    fa_craft_ztv_fur_size = 0;
+    fa_elec_es_ztv_size = 0;
+    fa_recipe_list_obj_addr = 0;
+    fa_recipe_list_obj_size = 0;
     fa_dyn.vt_tbelt = 0;
     fa_dyn.vt_ubelt = 0;
     fa_dyn.vt_splitter = 0;
@@ -163,14 +168,20 @@ static void sym_init(void) {
                 fa_cb_skip.classes[CB_KIND_LOGI].ztv_size = (size_t)syms[i].st_size;
             } else if (strcmp(oname, "_ZTV20ElectricEnergySource") == 0 && syms[i].st_size >= 32U) {
                 fa_cb_skip.elec_es_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_elec_es_ztv_size = (size_t)syms[i].st_size;
             } else if (strcmp(oname, "_ZTV16VoidEnergySource") == 0 && syms[i].st_size >= 32U) {
                 fa_cb_skip.void_es_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZTV17AssemblingMachine") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_asm = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_craft_ztv_asm_size = (size_t)syms[i].st_size;
                 fa_dyn.vt_asm = fa_craft_ztv_asm;
             } else if (strcmp(oname, "_ZTV7Furnace") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_fur = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+                fa_craft_ztv_fur_size = (size_t)syms[i].st_size;
                 fa_dyn.vt_fur = fa_craft_ztv_fur;
+            } else if (strcmp(oname, "_ZN13PrototypeListI15RecipePrototypeE16indexToPrototypeE") == 0 && syms[i].st_size == 24U) {
+                fa_recipe_list_obj_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_recipe_list_obj_size = (size_t)syms[i].st_size;
             } else if (strcmp(oname, "_ZTV10RocketSilo") == 0 && syms[i].st_size >= 32U) {
                 fa_craft_ztv_silo = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
                 fa_dyn.vt_silo = fa_craft_ztv_silo;

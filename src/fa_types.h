@@ -1059,6 +1059,90 @@ static FaCraftInfo fa_craft;
 static uintptr_t fa_craft_ztv_asm = 0;
 static uintptr_t fa_craft_ztv_fur = 0;
 static uintptr_t fa_craft_ztv_silo = 0;
+static size_t    fa_craft_ztv_asm_size = 0;
+static size_t    fa_craft_ztv_fur_size = 0;
+static size_t    fa_elec_es_ztv_size = 0;
+static uintptr_t fa_recipe_list_obj_addr = 0;
+static size_t    fa_recipe_list_obj_size = 0;
+
+static int      cfg_craft_mid = 0; // 0=off, 1=live, 2=shadow, 3=counters, 4=wrapper-only, 5=classify-discard
+static uint32_t cfg_craft_mid_mask = 3U; // bit 0=assembler, bit 1=furnace
+static uint32_t craft_mid_active_mask = 0U;
+static uint8_t  craft_mid_inactive_reason = 0U; // 0=ok/unreq, 1=discover, 2=eol_off, 3=eol_mode_inelig, 4=bridge_fail, 5=mask_empty, 6=craft_opt_conflict
+
+typedef struct {
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uintptr_t asm_use_addr;
+    size_t    asm_use_len;
+    uintptr_t fur_use_addr;
+    size_t    fur_use_len;
+    uintptr_t try_prod_addr;
+    size_t    try_prod_len;
+    uintptr_t es_extract_addr;
+    size_t    es_extract_len;
+    uintptr_t chunk_pollute_addr;
+    uintptr_t anim_addr;
+    uintptr_t speed_addr;
+    uintptr_t vptr_asm;
+    uintptr_t vptr_fur;
+    uintptr_t vptr_silo;
+    uintptr_t elec_es_vtable;
+    uintptr_t recipe_vec_addr;
+    uint32_t  entity_word_off;
+    uint32_t  proto_off;
+    uint32_t  entity_deleted_off;
+    uint8_t   entity_deleted_mask;
+    uint32_t  map_off;
+    uint32_t  qual_off;
+    uint32_t  unit_num_off;
+    uint32_t  chunk_off;
+    uint32_t  entity_mirror_src_off;
+    uint32_t  es_off;
+    uint32_t  bonus_off;
+    uint32_t  eff_cons_off;
+    uint32_t  eff_spd_off;
+    uint32_t  eff_prod_off;
+    uint32_t  eff_poll_off;
+    uint32_t  prog_off;
+    uint32_t  drop_target_off;
+    uint32_t  cm_flags_off;
+    uint32_t  sleep_reason_off;
+    uint32_t  recipe_id_off;
+    uint32_t  recipe_qual_off;
+    uint32_t  products_fin_off;
+    uint32_t  cached_prod_off;
+    uint32_t  anim_tick_off;
+    uint32_t  map_tick_off;
+    uint32_t  proto_entity_id_off;
+    uint32_t  proto_eq_flag_off;
+    uint32_t  proto_energy_off;
+    uint32_t  proto_speed_off;
+    uint32_t  proto_health_prod_off;
+    uint32_t  proto_sq_vec_off;
+    uint32_t  proto_eq_vec_off;
+    uint32_t  recipe_is_param_off;
+    uint32_t  recipe_id_field_off;
+    uint32_t  recipe_energy_off;
+    uint32_t  recipe_emiss_mul_off;
+    uint32_t  recipe_prod_cap_off;
+    uint32_t  recipe_fluid_prod_off;
+    uint32_t  recipe_item_ing_off;
+    uint32_t  es_owner_ptr_off;
+    uint32_t  es_type_off;
+    uint32_t  es_owner_off;
+    uint32_t  es_emiss_off;
+    uint32_t  es_energy_off;
+    uint32_t  chunk_surf_off;
+    uint32_t  chunk_poll_off;
+    uint32_t  surf_poll_off;
+    double    bonus_eps;
+    uint8_t   valid;
+    uint8_t   build_id_ok;
+    uint8_t   fail_step;
+} FaCraftMidInfo;
+
+static FaCraftMidInfo fa_craft_mid;
 
 typedef struct {
     uintptr_t loader_ret_pc;
@@ -1225,6 +1309,8 @@ static void fa_eol_trace_format_stats(char *buf, size_t cap);
 static void install_craft_detour(void);
 static void fa_craft_format_stats(char *buf, size_t cap);
 static void fa_craft_atfork_child(void);
+static void fa_craft_mid_format_stats(char *buf, size_t cap);
+static void fa_craft_mid_atfork_child(void);
 static void install_radar_scan_detour(void);
 static void fa_radar_scan_format_stats(char *buf, size_t cap);
 

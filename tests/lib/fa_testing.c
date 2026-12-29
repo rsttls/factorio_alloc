@@ -799,3 +799,70 @@ FA_TEST_HOOK uint32_t fa_test_ins_motion_walk(int policy, uintptr_t elec_es_vtab
     fa_ins_motion = saved_im;
     return n;
 }
+
+FA_TEST_HOOK int fa_test_craft_mid_inspect_commit(
+    const FaCraftMidInfo *info, uint8_t *m, int cls, int do_commit,
+    uint8_t *out_acc, uint8_t *out_rej, double out_vals[6]) {
+    if (!info || !m) return 0;
+    FaCraftMidDecision d;
+    fa_craft_mid_inspect(info, m, cls, &d);
+    if (out_acc) *out_acc = d.accepted;
+    if (out_rej) *out_rej = d.rej;
+    if (out_vals) {
+        out_vals[0] = d.cost;
+        out_vals[1] = d.speed;
+        out_vals[2] = d.step;
+        out_vals[3] = d.newP;
+        out_vals[4] = d.newB;
+        out_vals[5] = d.expected_energy;
+    }
+    if (do_commit && d.accepted) {
+        fa_craft_mid_commit(info, m, &d, cls, 0);
+    }
+    return (int)d.accepted;
+}
+
+FA_TEST_HOOK uint32_t fa_test_craft_mid_walk(
+    const FaCraftMidInfo *info, int cls, int policy,
+    void *sent, void **iter_ptr, void (*fur_upd)(void *),
+    uint64_t out_counts[8]) {
+    FaCraftMidInfo saved = fa_craft_mid;
+    uintptr_t saved_fur = fa_eol_syms.crafting_upd;
+    memset(&cmid_stats[cls], 0, sizeof(cmid_stats[cls]));
+    cmid_tid = 0;
+    tls_cmid_in_visit = 0;
+    fa_craft_mid = *info;
+    fa_eol_syms.crafting_upd = (uintptr_t)fur_upd;
+
+    uint32_t n = 0;
+    if (cls == CMID_CLS_ASM) {
+        if (policy == CMID_POL_LIVE)        n = fa_eol_assembler_d2_cmid_live_st(sent, iter_ptr);
+        else if (policy == CMID_POL_SHADOW) n = fa_eol_assembler_d2_cmid_shadow(sent, iter_ptr);
+        else if (policy == CMID_POL_COUNT)  n = fa_eol_assembler_d2_cmid_count(sent, iter_ptr);
+        else if (policy == CMID_POL_WRAP)   n = fa_eol_assembler_d2_cmid_wrap(sent, iter_ptr);
+        else                                n = fa_eol_assembler_d2(sent, iter_ptr);
+    } else {
+        if (policy == CMID_POL_LIVE)        n = fa_eol_furnace_d2_cmid_live_st(sent, iter_ptr);
+        else if (policy == CMID_POL_SHADOW) n = fa_eol_furnace_d2_cmid_shadow(sent, iter_ptr);
+        else if (policy == CMID_POL_COUNT)  n = fa_eol_furnace_d2_cmid_count(sent, iter_ptr);
+        else if (policy == CMID_POL_WRAP)   n = fa_eol_furnace_d2_cmid_wrap(sent, iter_ptr);
+        else                                n = fa_eol_furnace_d2(sent, iter_ptr);
+    }
+
+    if (out_counts) {
+        const FaCraftMidClassStats *s = &cmid_stats[cls];
+        out_counts[0] = s->visits;
+        out_counts[1] = s->original;
+        out_counts[2] = s->accepted;
+        out_counts[3] = s->committed;
+        out_counts[4] = s->verified;
+        out_counts[5] = s->mismatches;
+        out_counts[6] = s->unverified;
+        uint64_t rsum = 0;
+        for (int i = 1; i < CMID_REJ_COUNT; i++) rsum += s->rej[i];
+        out_counts[7] = rsum;
+    }
+    fa_craft_mid = saved;
+    fa_eol_syms.crafting_upd = saved_fur;
+    return n;
+}

@@ -969,3 +969,55 @@ Configs: `run0` = `FA_ALL_OPT=1 FA_RELAXED=1`, `run1` = `+ FA_AC_RELAXED=1`, `ru
 
 - **Geomean UPS:** Intel `m1` **-1.04%**, `m4` **-1.05%** | AMD `m1` **+0.07%**, `m4` **+0.10%**.
 - **Verdict: NO-GO / DO NOT ENABLE.** Despite exact correctness and 84–89% visit consumption, `AsteroidCollector` time increased on both Intel (+8.5% to +9.5%) and AMD (+0.65% to +1.72%). Stage C skipped. Likely culprit: high `k0` rate (62–68% of helper calls return `k=0`), stub save/restore + indirect call overhead, and AVX-SSE transition cost on Intel P-cores (even with `vzeroupper`).
+
+
+---
+
+## Exp 31: `FA_CRAFT_MID` Stage 1 — Discovery & Shadow Verification (Idea #4)
+
+- **Date:** 2026-12-29
+- **Branch:** `2.1.28-experiemental` (uncommitted on top of `0002ae9`)
+- **Implementation:**
+  - Zero-hardcoded-VA decoder `fa_decode_craft_mid()` in `src/fa_factorio.c` (validating `CraftingMachine::update`, `AssemblingMachine`/`Furnace` `useRecipeOnSource`, `craftWithCurrentRecipe`, `tryToProduceAndEject` with exact `1e-6` epsilon, `ElectricEnergySource::extractEnergyAndPollute`, `updateAnimationState`, `Chunk::pollute`, exact vtables excluding `RocketSilo`, and `PrototypeList<RecipePrototype>::indexToPrototype`).
+  - Exact scalar SSE2 binary64 kernel `src/fa_craft_mid.c` (`fp-contract=off`), hooked at the depth-2 `EntityOrderList` call sites (`FA_EOL_OPT=2`, `FA_EOL_WIN=0/4`, `FA_EOL_DYN=0`), opt-in (`cfg_craft_mid = 0` by default, NOT in `FA_ALL_OPT` or `FA_RELAXED`).
+  - **Local tests & audit:** Full build matrix passed (`native`, `x86-64` portable, `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `libfa_v3.so`, `libfa_v4.so`), `check_prologue.sh` ok on all 6 `.so`s, `tests/cases/craft_mid.c` passed under `FA_SYM=1/0`, `ubsan`, `clang`; `craft_opt` and `eol_opt` passed; FMA audit `matched=13, fmas=0` on all 4 audited `.so`s.
+- **Session:** Intel `20261229T065042Z-be712e46b442` (`1×1000` ticks, all 4 saves, `FA_STATS=2`, 16/16 complete).
+- **Activation:** `cmid:req=2/3,mask=0x3,on=0x3(reason=0,v=1,err=0)` on every run.
+- **Shadow correctness (`FA_CRAFT_MID=2`, vanilla + relaxed):** **0 mismatches, 0 unverified, 0 other_tid, 0 reentry, 0 unexpected returns** across **~18.56M verified visits**; exact invariant `accepted + sum(first_miss) == visits` held everywhere.
+
+| Save | Class | Visits | Accepted | Quiet acc / Active-poll acc | Top rejection reasons |
+|---|---|---:|---:|---:|---|
+| `dmb_abucnasty` | `asm` | 5,587,474 | 1,529,413 (27.4%) | 332,014 / 1,197,399 | `health=2,608,000`, `ord_due=349,474`, `bonus_due=318,828`, `finishing=312,617`, `mixed=298,047` |
+| `dmb_abucnasty` | `fur` | 956,411 | 280,666 (29.3%) | 24,660 / 256,006 | `dropTarget=512,886` (`dsup=422,107`), `finishing=151,533` |
+| `mrx8024-8M-ammo` | `asm` | 3,890,228 | 1,550,606 (39.9%) | 272,013 / 1,278,593 | `health=1,642,000`, `finishing=347,242`, `bonus_due=153,355` |
+| `mrx8024-8M-ammo` | `fur` | 988,957 | 380,282 (38.5%) | 152 / 380,130 | `finishing=340,623`, `dropTarget=243,704` (`dsup=189,043`) |
+| `clux-5M-prom-106` | `asm` | 4,794,796 | 1,988,972 (41.5%) | 485,295 / 1,503,677 | `health=1,120,000`, `finishing=547,574`, `bonus_due=423,141`, `mixed=299,162` |
+| `clux-5M-prom-106` | `fur` | 598,343 | 215,879 (36.1%) | 27 / 215,852* | `finishing=198,276`, `dropTarget=174,070` (`dsup=153,593`) |
+| `mrx8024-8M-prom` | `asm` | 7,017,775 | 2,777,423 (39.6%) | 899,078 / 1,878,345 | `health=1,642,000`, `finishing=882,231`, `bonus_due=606,851`, `mixed=467,139` |
+| `mrx8024-8M-prom` | `fur` | 1,515,931 | 552,037 (36.4%) | 40,252 / 511,785 | `dropTarget=478,974` (`dsup=414,480`), `finishing=462,669` |
+
+*(Note: `clux` `fur` `ptab` exact active-poll accepted = `194,515`, quiet accepted = `21,364`.)*
+
+- **Key Stage 1 finding:** In addition to active pollution (~78% of accepted visits), two conservative v1 guards excluded large fractions of mid-recipe visits: `rej[9]` (`proto.producing != 0.0f`, **23–47%** of `asm` visits) and `rej[2]` (`dropTarget != NULL` with native suppression bit `0x40`, **44–54%** of `fur` visits).
+
+
+---
+
+## Exp 32: `FA_CRAFT_MID` Stage 2 — Intel & AMD Live Performance (`2×1500`, `FA_STATS=0`)
+
+- **Date:** 2026-12-29
+- **Sessions:** Intel `20261229T065844Z-7d9b3e1df06d` (20/20 complete), AMD `20261229T071048Z-c31a66d7b13a` (20/20 complete).
+- **Configs:** `run0` = `FA_ALL_OPT=1 FA_RELAXED=1`, `run1` = `wrap` (`=4`), `run2` = `asm` (`=1 MASK=1`), `run3` = `fur` (`=1 MASK=2`), `run4` = `both` (`=1 MASK=3`).
+- **Checksums:** **100% match** on both Intel (20/20) and AMD (20/20) (`rep 1 == rep 2`, `variant == base`).
+
+| Host | Save | `base` wu (ms) | `wrap` (UPS %) | `asm` (UPS %) | `fur` (UPS %) | `both` (UPS %) | `base` asm/fur (ms) | `both` asm/fur (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Intel | `dmb_abucnasty` | 5.8405 | -0.09% | -0.37% | -0.04% | -0.41% | 0.4972 / 0.5439 | 0.5190 / 0.5491 |
+| Intel | `mrx8024-8M-prom` | 14.0538 | -0.09% | -0.32% | -0.09% | -0.42% | 0.9435 / 0.7357 | 0.9798 / 0.7437 |
+| AMD | `dmb_abucnasty` | 8.6089 | -0.69% | -1.17% | -1.29% | -0.97% | 0.8343 / 0.7717 | 0.8817 / 0.7778 |
+| AMD | `mrx8024-8M-prom` | 21.8874 | -0.01% | -0.16% | -0.32% | -0.79% | 1.5059 / 1.0042 | 1.5739 / 1.0183 |
+
+- **Geomean UPS vs `base`:**
+  - **Intel:** `wrap` **-0.09%**, `asm` **-0.34%**, `fur` **-0.06%**, `both` **-0.41%**.
+  - **AMD:** `wrap` **-0.35%**, `asm` **-0.67%**, `fur` **-0.81%**, `both` **-0.88%**.
+- **Verdict: NO-GO / DO NOT ENABLE.** Despite exact correctness (0 shadow mismatches across 18.56M visits, 100% checksum match on both hosts), `FA_CRAFT_MID` regressed both `AssemblingMachine` (+4.0–4.5% on Intel, +4.5–5.7% on AMD) and `Furnace` (+1.0–1.1% on Intel, +0.8–1.4% on AMD). Likely root cause: per-visit proof overhead on the 60–73% rejected visits (including `memset`, `stmxcsr`, vector bounds checks) plus calling `ElectricEnergySource::extractEnergyAndPollute` out-of-line instead of vanilla's inlined electric arm. Kept strictly opt-in (`cfg_craft_mid = 0`, NOT in `FA_ALL_OPT` or `FA_RELAXED`).

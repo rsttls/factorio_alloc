@@ -380,7 +380,13 @@ static uint32_t fa_eol_inserter_d3(void *s, void **it)          { return eol_ins
 // ----------------------------------------------------------------------------
 // 2. AssemblingMachine (node_off = 0xb8, vcall vt[0x12d8 / 8])
 // ----------------------------------------------------------------------------
-static inline __attribute__((always_inline)) uint32_t eol_assembler_impl(void *sent, void **iter_ptr, int deep, int use_w) {
+static inline __attribute__((always_inline)) void eol_asm_vcall(void *m) {
+    const uintptr_t *vt = *(const uintptr_t *const *)m;
+    ((eol_ent_upd_fn)vt[0x12d8 / 8])(m);
+}
+
+static inline __attribute__((always_inline)) uint32_t eol_assembler_impl(
+    void *sent, void **iter_ptr, int deep, int use_w, int mid_pol, int mid_stats) {
     if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_ASSEMBLER, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
@@ -440,22 +446,63 @@ static inline __attribute__((always_inline)) uint32_t eol_assembler_impl(void *s
             }
         }
         uint8_t *ent = (uint8_t *)cur - 0xb8;
-        const uintptr_t *vt = *(const uintptr_t *const *)ent;
-        ((eol_ent_upd_fn)vt[0x12d8 / 8])(ent);
+        if (mid_pol == CMID_POL_OFF || mid_pol == CMID_POL_WRAP) {
+            eol_asm_vcall(ent);
+        } else {
+            FaCraftMidDecision d;
+            fa_craft_mid_inspect(&fa_craft_mid, ent, CMID_CLS_ASM, &d);
+            if (mid_pol == CMID_POL_LIVE) {
+                if (d.accepted) {
+                    if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_ASM], &d); cmid_stats[CMID_CLS_ASM].committed++; }
+                    fa_craft_mid_commit(&fa_craft_mid, ent, &d, CMID_CLS_ASM, mid_stats);
+                } else {
+                    if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_ASM], &d); cmid_stats[CMID_CLS_ASM].original++; }
+                    eol_asm_vcall(ent);
+                }
+            } else if (mid_pol == CMID_POL_SHADOW) {
+                fa_craft_mid_shadow_once(&fa_craft_mid, cur, iter_ptr, ent, CMID_CLS_ASM, eol_asm_vcall, &d);
+            } else if (mid_pol == CMID_POL_COUNT) {
+                if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_ASM], &d); cmid_stats[CMID_CLS_ASM].original++; }
+                eol_asm_vcall(ent);
+            } else { /* CMID_POL_DISCARD */
+                volatile uint8_t sink = d.accepted;
+                (void)sink;
+                eol_asm_vcall(ent);
+            }
+        }
         cur = *iter_ptr;
         count++;
     }
     return count;
 }
 
-static uint32_t fa_eol_assembler_d2(void *s, void **it)  { return eol_assembler_impl(s, it, 0, 0); }
-static uint32_t fa_eol_assembler_d2w(void *s, void **it) { return eol_assembler_impl(s, it, 0, 1); }
-static uint32_t fa_eol_assembler_d3(void *s, void **it)  { return eol_assembler_impl(s, it, 1, 0); }
+static uint32_t fa_eol_assembler_d2(void *s, void **it)  { return eol_assembler_impl(s, it, 0, 0, CMID_POL_OFF, 0); }
+static uint32_t fa_eol_assembler_d2w(void *s, void **it) { return eol_assembler_impl(s, it, 0, 1, CMID_POL_OFF, 0); }
+static uint32_t fa_eol_assembler_d3(void *s, void **it)  { return eol_assembler_impl(s, it, 1, 0, CMID_POL_OFF, 0); }
+
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+static uint32_t fa_eol_assembler_d2_cmid_live(void *s, void **it)    { return eol_assembler_impl(s, it, 0, 0, CMID_POL_LIVE, 0); }
+static uint32_t fa_eol_assembler_d2_cmid_live_st(void *s, void **it) { return eol_assembler_impl(s, it, 0, 0, CMID_POL_LIVE, 1); }
+static uint32_t fa_eol_assembler_d2_cmid_shadow(void *s, void **it)  { return eol_assembler_impl(s, it, 0, 0, CMID_POL_SHADOW, 1); }
+static uint32_t fa_eol_assembler_d2_cmid_count(void *s, void **it)   { return eol_assembler_impl(s, it, 0, 0, CMID_POL_COUNT, 1); }
+static uint32_t fa_eol_assembler_d2_cmid_wrap(void *s, void **it)    { return eol_assembler_impl(s, it, 0, 0, CMID_POL_WRAP, 0); }
+static uint32_t fa_eol_assembler_d2_cmid_disc(void *s, void **it)    { return eol_assembler_impl(s, it, 0, 0, CMID_POL_DISCARD, 0); }
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT DEFAULT
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
 
 // ----------------------------------------------------------------------------
 // 3. Furnace (node_off = 0xb8, CraftingMachine::update)
 // ----------------------------------------------------------------------------
-static inline __attribute__((always_inline)) uint32_t eol_furnace_impl(void *sent, void **iter_ptr, int deep, int use_w) {
+static inline __attribute__((always_inline)) uint32_t eol_furnace_impl(
+    void *sent, void **iter_ptr, int deep, int use_w, int mid_pol, int mid_stats) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.crafting_upd;
     if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_FURNACE, 0xb8U);
     void *cur = *(void *const *)sent;
@@ -515,16 +562,58 @@ static inline __attribute__((always_inline)) uint32_t eol_furnace_impl(void *sen
                 }
             }
         }
-        upd((uint8_t *)cur - 0xb8);
+        uint8_t *ent = (uint8_t *)cur - 0xb8;
+        if (mid_pol == CMID_POL_OFF || mid_pol == CMID_POL_WRAP) {
+            upd(ent);
+        } else {
+            FaCraftMidDecision d;
+            fa_craft_mid_inspect(&fa_craft_mid, ent, CMID_CLS_FUR, &d);
+            if (mid_pol == CMID_POL_LIVE) {
+                if (d.accepted) {
+                    if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_FUR], &d); cmid_stats[CMID_CLS_FUR].committed++; }
+                    fa_craft_mid_commit(&fa_craft_mid, ent, &d, CMID_CLS_FUR, mid_stats);
+                } else {
+                    if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_FUR], &d); cmid_stats[CMID_CLS_FUR].original++; }
+                    upd(ent);
+                }
+            } else if (mid_pol == CMID_POL_SHADOW) {
+                fa_craft_mid_shadow_once(&fa_craft_mid, cur, iter_ptr, ent, CMID_CLS_FUR, upd, &d);
+            } else if (mid_pol == CMID_POL_COUNT) {
+                if (mid_stats) { cmid_record_stats_base(&cmid_stats[CMID_CLS_FUR], &d); cmid_stats[CMID_CLS_FUR].original++; }
+                upd(ent);
+            } else { /* CMID_POL_DISCARD */
+                volatile uint8_t sink = d.accepted;
+                (void)sink;
+                upd(ent);
+            }
+        }
         cur = *iter_ptr;
         count++;
     }
     return count;
 }
 
-static uint32_t fa_eol_furnace_d2(void *s, void **it)  { return eol_furnace_impl(s, it, 0, 0); }
-static uint32_t fa_eol_furnace_d2w(void *s, void **it) { return eol_furnace_impl(s, it, 0, 1); }
-static uint32_t fa_eol_furnace_d3(void *s, void **it)  { return eol_furnace_impl(s, it, 1, 0); }
+static uint32_t fa_eol_furnace_d2(void *s, void **it)  { return eol_furnace_impl(s, it, 0, 0, CMID_POL_OFF, 0); }
+static uint32_t fa_eol_furnace_d2w(void *s, void **it) { return eol_furnace_impl(s, it, 0, 1, CMID_POL_OFF, 0); }
+static uint32_t fa_eol_furnace_d3(void *s, void **it)  { return eol_furnace_impl(s, it, 1, 0, CMID_POL_OFF, 0); }
+
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+static uint32_t fa_eol_furnace_d2_cmid_live(void *s, void **it)    { return eol_furnace_impl(s, it, 0, 0, CMID_POL_LIVE, 0); }
+static uint32_t fa_eol_furnace_d2_cmid_live_st(void *s, void **it) { return eol_furnace_impl(s, it, 0, 0, CMID_POL_LIVE, 1); }
+static uint32_t fa_eol_furnace_d2_cmid_shadow(void *s, void **it)  { return eol_furnace_impl(s, it, 0, 0, CMID_POL_SHADOW, 1); }
+static uint32_t fa_eol_furnace_d2_cmid_count(void *s, void **it)   { return eol_furnace_impl(s, it, 0, 0, CMID_POL_COUNT, 1); }
+static uint32_t fa_eol_furnace_d2_cmid_wrap(void *s, void **it)    { return eol_furnace_impl(s, it, 0, 0, CMID_POL_WRAP, 0); }
+static uint32_t fa_eol_furnace_d2_cmid_disc(void *s, void **it)    { return eol_furnace_impl(s, it, 0, 0, CMID_POL_DISCARD, 0); }
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT DEFAULT
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
 
 // ----------------------------------------------------------------------------
 // 4. Lab (node_off = 0xb8, Lab::performResearch + conditional deactivate + ES update)
@@ -1534,10 +1623,52 @@ static void install_eol_opt_detours(void) {
                 void *wfn = eol_win_pick_fn(i);
                 if (wfn) { fn = wfn; eol_win_active = 1; }
             }
+            int try_cmid_cls = -1;
+            if ((i == EOL_IDX_ASSEMBLER || i == EOL_IDX_FURNACE) && cfg_craft_mid > 0) {
+                int cls = (i == EOL_IDX_ASSEMBLER) ? CMID_CLS_ASM : CMID_CLS_FUR;
+                void *expect_d2 = (cls == CMID_CLS_ASM) ? (void *)&fa_eol_assembler_d2
+                                                        : (void *)&fa_eol_furnace_d2;
+                if (cfg_craft_opt != 0) {
+                    craft_mid_inactive_reason = 6U;
+                } else if (cfg_craft_mid_mask == 0U) {
+                    craft_mid_inactive_reason = 5U;
+                } else if (!fa_craft_mid.valid) {
+                    craft_mid_inactive_reason = 1U;
+                } else if (cfg_eol_opt != 2 || cfg_eol_dyn != 0 ||
+                           (cfg_eol_win != 0 && cfg_eol_win != 4) || fn != expect_d2) {
+                    craft_mid_inactive_reason = 3U;
+                } else if (cfg_craft_mid_mask & (1U << cls)) {
+                    const int st = (cfg_stats >= 2);
+                    if (cls == CMID_CLS_ASM) {
+                        switch (cfg_craft_mid) {
+                            case CMID_POL_LIVE:    fn = st ? (void *)&fa_eol_assembler_d2_cmid_live_st : (void *)&fa_eol_assembler_d2_cmid_live; break;
+                            case CMID_POL_SHADOW:  fn = (void *)&fa_eol_assembler_d2_cmid_shadow; break;
+                            case CMID_POL_COUNT:   fn = (void *)&fa_eol_assembler_d2_cmid_count; break;
+                            case CMID_POL_WRAP:    fn = (void *)&fa_eol_assembler_d2_cmid_wrap; break;
+                            case CMID_POL_DISCARD: fn = (void *)&fa_eol_assembler_d2_cmid_disc; break;
+                            default: break;
+                        }
+                    } else {
+                        switch (cfg_craft_mid) {
+                            case CMID_POL_LIVE:    fn = st ? (void *)&fa_eol_furnace_d2_cmid_live_st : (void *)&fa_eol_furnace_d2_cmid_live; break;
+                            case CMID_POL_SHADOW:  fn = (void *)&fa_eol_furnace_d2_cmid_shadow; break;
+                            case CMID_POL_COUNT:   fn = (void *)&fa_eol_furnace_d2_cmid_count; break;
+                            case CMID_POL_WRAP:    fn = (void *)&fa_eol_furnace_d2_cmid_wrap; break;
+                            case CMID_POL_DISCARD: fn = (void *)&fa_eol_furnace_d2_cmid_disc; break;
+                            default: break;
+                        }
+                    }
+                    if (fn != expect_d2) try_cmid_cls = cls;
+                }
+            }
             int installed = install_eol_one_bridge(&br[i], fn);
             if (try_insm) {
                 if (installed) ins_motion_active = 1;
                 else           ins_motion_inactive_reason = 4U;
+            }
+            if (try_cmid_cls >= 0) {
+                if (installed) craft_mid_active_mask |= (1U << try_cmid_cls);
+                else           craft_mid_inactive_reason = 4U;
             }
             ok += installed;
         }
