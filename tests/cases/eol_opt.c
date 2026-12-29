@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,10 +9,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-extern int fa_test_find_eol_bridges(const uint8_t *code, size_t len, uintptr_t base,
-                                    const uintptr_t syms21[21],
-                                    uintptr_t out_entries[19], uintptr_t out_exits[19],
-                                    uint32_t *out_lrobot_flag_off);
+typedef int (*fa_test_find_eol_bridges_fn)(const uint8_t *code, size_t len, uintptr_t base,
+                                            const uintptr_t syms21[21],
+                                            uintptr_t out_entries[19], uintptr_t out_exits[19],
+                                            uint32_t *out_lrobot_flag_off);
 
 static int test_offline_2128(const char *path) {
     int fd = open(path, O_RDONLY);
@@ -103,8 +105,15 @@ static int test_offline_2128(const char *path) {
     size_t file_off = text_sh->sh_offset + (eol_addr - text_sh->sh_addr);
     uintptr_t entries[19] = {0}, exits[19] = {0};
     uint32_t lrobot_flag_off = 0;
-    int n = fa_test_find_eol_bridges(buf + file_off, eol_len, eol_addr, syms21,
-                                     entries, exits, &lrobot_flag_off);
+    fa_test_find_eol_bridges_fn find_fn =
+        (fa_test_find_eol_bridges_fn)dlsym(RTLD_DEFAULT, "fa_test_find_eol_bridges");
+    if (!find_fn) {
+        fprintf(stderr, "FAIL: missing fa_test_find_eol_bridges hook\n");
+        free(buf);
+        return 1;
+    }
+    int n = find_fn(buf + file_off, eol_len, eol_addr, syms21,
+                    entries, exits, &lrobot_flag_off);
     free(buf);
 
     static const char *const kBNames[19] = {

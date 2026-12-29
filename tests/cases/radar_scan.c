@@ -1,4 +1,6 @@
+#define _GNU_SOURCE
 #include <assert.h>
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,10 +42,10 @@ typedef struct {
     uint8_t   fail_step;
 } TestRadarScanInfo;
 
-extern int fa_test_rscan_run_mode(const TestRadarScanInfo *info, int mode,
-                                  const uint8_t *chart, const uint8_t *radar,
-                                  uint64_t packed_center, int32_t radius,
-                                  uint64_t *out_kind, uint64_t *out_pos);
+typedef int (*fa_test_rscan_run_mode_fn)(const TestRadarScanInfo *info, int mode,
+                                          const uint8_t *chart, const uint8_t *radar,
+                                          uint64_t packed_center, int32_t radius,
+                                          uint64_t *out_kind, uint64_t *out_pos);
 
 typedef struct {
     const uint64_t *const *entries;
@@ -183,6 +185,9 @@ int main(void) {
     memcpy(chart + info.chart_req_beg_off, &rb, 8);
     memcpy(chart + info.chart_req_end_off, &re, 8);
 
+    fa_test_rscan_run_mode_fn run_mode =
+        (fa_test_rscan_run_mode_fn)dlsym(RTLD_DEFAULT, "fa_test_rscan_run_mode");
+    assert(run_mode != NULL);
     static const int modes[4] = {1, 3, 4, 5};
     for (int t = 0; t < 2000; t++) {
         int32_t r = (t % 22);
@@ -199,7 +204,7 @@ int main(void) {
         ref_scan(chart, radar, &info, cx, cy, r, &rk, &rp);
         for (int m = 0; m < 4; m++) {
             uint64_t gk = 0, gp = 0;
-            assert(fa_test_rscan_run_mode(&info, modes[m], chart, radar, ref_pack(cx, cy), r, &gk, &gp) == 1);
+            assert(run_mode(&info, modes[m], chart, radar, ref_pack(cx, cy), r, &gk, &gp) == 1);
             assert(gk == rk && gp == rp);
         }
     }
