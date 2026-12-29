@@ -886,3 +886,86 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
   - `20261226T071707Z-7bd904cba4ae` (`8fe2a11`, `FA_HERETIC=2`, 6 threads guard/fast): `incomplete` (only `run0` `clux` `94.97` completed).
   - `20261226T072732Z-fb319edfe9d0` (`688f6a8`, `FA_HERETIC=2`, 6t/4t fast): `incomplete` — manually killed after stalling indefinitely at 200% CPU during loading.
 - **Decision:** Stopped and branch deleted.
+
+---
+
+## Exp 29 — `FA_AC_RELAXED=3` (Idea #3 Phase 1: `AsteroidCollector::update` Discovery & Counter Probe)
+
+- **Date:** 2026-12-29 · **Branch:** `2.1.28-experiemental` (uncommitted on top of `96da217`)
+- **Session:** `20261229T054524Z-b9422778cbd2` (Intel, `1×1000` ticks, all 4 saves, `--timings all --perf none --tests none`)
+- **Config:** `run0` = `FA_ALL_OPT=1 FA_RELAXED=1` vs `run1` = `FA_ALL_OPT=1 FA_RELAXED=1 FA_AC_RELAXED=3 FA_STATS=2`
+- **Discovery & correctness:**
+  - `ac_rel:req=3,on=1(reason=0,v=1,err=0,bv=1,berr=0)` on all 4 saves (note: `AsteroidCollector::update()` has **6** direct calls to `moveToValidEv`, not 4 — 2 early cleanup calls before the arm loop + 4 in selection/cleanup).
+  - **8/8 complete, 0 failed, `Checksum: match`** (`run1 == run0`) on all 4 saves.
+  - **0 self-consistency errors across all 12,749,811 candidate visits:** `unexp_act=0`, `early_exit=0`, `bad_idx=0`, `unexp_er=0`, `reent=0`, `other_tid=0`, `own=0`, `fp=0`, `flong=0`, `cbwe=0`.
+- **Whole-tick / `AsteroidCollector` share (`timings.csv`, `tick >= 100`, `run0` unprobed):**
+
+| Save | `wholeUpdate` (ms) | `AsteroidCollector` (ms) | AC Share |
+|---|---:|---:|---:|
+| `clux-5M-prom-106` | 9.3393 | 1.1195 | **11.99%** |
+| `mrx8024-8M-prom` | 14.0064 | 1.6641 | **11.88%** |
+| `dmb_abucnasty_2026_08_28` | 5.8377 | 0.0816 | 1.40% |
+| `mrx8024-8M-ammo` | 4.4157 | 0.0369 | 0.84% |
+
+- **`[FA AC_SCAN]` cycle breakdown inside `AsteroidCollector::update()` (note: includes probe overhead on hot `visits`):**
+
+| Save | `scans` | `visits` | `scan` % | `mtv_loop` % | `mtv_init`+`clean` % | `harv` % | `settgt` % | `blend` % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | 74,603 | 5,437,894 | **34.3%** | 5.5% | 1.7% | 0.1% | **39.0%** | 1.4% |
+| `mrx8024-8M-prom` | 107,149 | 7,289,487 | **32.6%** | 5.3% | 1.2% | 0.1% | **40.5%** | 1.5% |
+| `dmb_abucnasty` | 11,889 | 18,173 | 3.7% | 0.4% | 1.4% | 0.3% | 15.8% | 0.4% |
+| `mrx8024-8M-ammo` | 1,722 | 4,257 | 2.3% | 0.2% | 0.7% | 0.3% | 53.8% | 1.1% |
+
+- **Scan-length histograms (`init_len` / `visit_len`):**
+  - `clux`: `32+` = **48,425 / 74,603 (64.9%)** of scans, **3,820,375 / 5,437,894 (70.3%)** of visits; `< 4` = only 12,543 scans (16.8%).
+  - `8M-prom`: `32+` = **64,124 / 107,149 (59.8%)** of scans, **5,051,483 / 7,289,487 (69.3%)** of visits; `< 4` = only 12,004 scans (11.2%).
+- **Simulated 4-wide prefix skip rates (non-overlapping cursor, live-verified against native Factorio):**
+
+| Save | `sim1` exact consumed | `sim1` `mtv_skip` | `sim4` same-ID consumed | `sim4` `mtv_skip` | Top `sim1` rejections |
+|---|---:|---:|---:|---:|---|
+| `clux-5M-prom-106` | **4,651,315 (85.5%)** | 4,249,470 | **4,848,728 (89.2%)** | 4,568,891 | `res=488,859`, `nul=15,401`, `fmiss=2` |
+| `mrx8024-8M-prom` | **6,119,357 (83.9%)** | 5,607,570 | **6,389,456 (87.7%)** | 6,044,669 | `res=731,295`, `nul=22,601`, `fmiss=2` |
+| `dmb_abucnasty` | 1,827 (10.1%) | 1,401 | 1,927 (10.6%) | 1,520 | `res=33` |
+| `mrx8024-8M-ammo` | 803 (18.9%) | 497 | 1,027 (24.1%) | 691 | `res=372`, `nul=13`, `fmiss=2` |
+
+- **`AUSLBlendData::applyBlend` stats:**
+  - Only **1.4%–1.5%** of `AsteroidCollector::update()` cycles on `clux`/`8M-prom` (`55,355` / `85,260` calls, all `p2`, 90%+ in `32+` segment bucket; 0 calls from `srch`/`foc`/`set`/`oth`).
+- **Go / No-Go Verdict:**
+  - **Candidate selection AVX2 kernel (Modes 1 & 4): STRONG GO.** Scans are overwhelmingly long (`32+` = ~60–65% of scans, ~70% of visits), **`sim1` exact skips 83.9%–85.5%** of all candidate visits (and `4.25M–5.61M` `moveToValid` calls per 1,000 ticks) with **0 errors**, and `sim4` (same-ID) adds another ~3.7% (`87.7%–89.2%`). With `scan` accounting for ~33–34% of `AsteroidCollector::update()` (even before separating out probe overhead, likely ~20–25%+ real time on ~12% whole-game share), a 4-wide AVX2 no-FMA kernel has clear headroom to clear the +0.6% whole-game UPS bar.
+  - **`AUSLBlendData::applyBlend` (§9): SKIP.** Only ~1.4–1.5% of collector time (~0.17% of `wholeUpdate`).
+  - **Bonus finding:** `setAsteroidChunkTarget` is **39.0%–40.5%** of `AsteroidCollector::update()` on the space saves — worth keeping in mind if we want a follow-up target after the scan kernel.
+
+
+---
+
+## Exp 30: `FA_AC_RELAXED` Phase 2 — Live 4-Wide AVX2 Candidate-Selection Kernel (Modes 1, 2, 4)
+
+- **Date:** 2026-12-29
+- **Branch:** `2.1.28-experiemental` (uncommitted on top of `96da217`)
+- **Implementation:**
+  - Hardened `fa_decode_ac_relaxed()` in `src/fa_factorio.c` (contiguous 32B chunk geometry check, exact 4-instruction Mode 4 winner-store sequence, FP comparison opcode checks).
+  - Implemented baseline-safe runtime CPUID/OSXSAVE/XCR0/AVX2 gating (`fa_acr_has_avx2_os`), exact binary64 non-contracting 4-wide AVX2 no-FMA kernel (`fa_acr_avx2_prefix`), Mode 2 shadow verifier, and single-site live RX bridge (`acr_emit_live_stub` at `0x29466d5` -> `0x2946690`).
+  - **Codegen audit:** `matched=1 fma=0 zmm=0 vzeroupper>=1` on `libfactorio_alloc.so`, `libfactorio_alloc_portable.so` (`x86-64`), `libfa_v3.so`, and `libfa_clang.so`.
+  - **Local tests:** `check_prologue.sh` passed on all 7 `.so`s; `tests/cases/ac_relaxed.c` (ISA matrix, exact-vs-FMA boundary case, 16 masks, Mode 4 stale-mask, 10,000 randomized differential seeds, guard pages, and `test_live_bridge` on aligned/misaligned RSP) passed on `test` (`FA_SYM=1/0`), `ubsan`, and `clang`.
+  - **Bug fixed between Stage A and Stage B:** `acr_emit_live_stub()` initially emitted `\x4b\x8d\x7c\x07\xff` (`lea rdi, [r15+r8-1]`) instead of `\x4d\x8d\x7c\x07\xff` (`lea r15, [r15+rax-1]`), causing $O(N^2)$ re-scans, and used `rel8` instead of `rel32` for stub bypass jumps. Both were fixed and covered by `test_live_bridge`.
+
+### Stage A — Intel Shadow & Correctness (`20261229T060215Z-efa0a3dfe84b`, `1×1000` ticks, all 4 saves)
+
+- **Result:** 16/16 complete, **100% checksum match** across `base`, `shadow_m2` (`FA_AC_RELAXED=2`), `live_m1` (`=1`), and `live_m4` (`=4`).
+- **Shadow verification (`FA_AC_RELAXED=2`):** **0 errors** across all 4 saves (`avx_diff=0`, `bad_state=0`, `bad_win=0`, `unexp_act=0`, `unexp_harv=0`, `unexp_er=0`, `early_exit=0`, `bad_idx=0`):
+  - `clux-5M-prom-106`: `m1` `calls=1,072,983 k0=671,138 cons=4,651,315(85.5%) mtv_skip=4,249,470 verified=401,845`; `m4` `calls=756,632 k0=476,795 cons=4,848,728(89.2%) mtv_skip=4,568,891 verified=279,837`.
+  - `mrx8024-8M-prom`: `m1` `calls=1,513,418 k0=1,001,631 cons=6,119,357(83.9%) mtv_skip=5,607,570 verified=511,787`; `m4` `calls=1,082,224 k0=737,437 cons=6,389,456(87.7%) mtv_skip=6,044,669 verified=344,787`.
+
+### Stage B — Intel & AMD Live Performance (`20261229T061608Z-d10c2c28a7e8`, `2×1500` ticks, `FA_STATS=0`, `tick >= 100`)
+
+Configs: `run0` = `FA_ALL_OPT=1 FA_RELAXED=1`, `run1` = `+ FA_AC_RELAXED=1`, `run2` = `+ FA_AC_RELAXED=4`. Checksums: **24/24 complete, 100% match** (`rep 1 == rep 2`, `run1 == run2 == run0`, `Intel == AMD`).
+
+| Host | Save | `run0` wu (ms) | `run1` m1 (ms / UPS %) | `run2` m4 (ms / UPS %) | `run0` AC (ms) | `run1` AC (%) | `run2` AC (%) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Intel | `clux-5M-prom-106` | 9.3830 | 9.4773 / -0.99% | 9.4793 / -1.02% | 1.1138 | 1.2175 (+9.31%) | 1.2087 (+8.52%) |
+| Intel | `mrx8024-8M-prom` | 14.0362 | 14.1967 / -1.09% | 14.1946 / -1.08% | 1.6536 | 1.8108 (+9.51%) | 1.7985 (+8.77%) |
+| AMD | `clux-5M-prom-106` | 14.6894 | 14.7125 / -0.15% | 14.7071 / -0.13% | 1.6137 | 1.6414 (+1.72%) | 1.6242 (+0.65%) |
+| AMD | `mrx8024-8M-prom` | 21.9837 | 21.9184 / +0.29% | 21.9099 / +0.34% | 2.4277 | 2.4616 (+1.39%) | 2.4493 (+0.89%) |
+
+- **Geomean UPS:** Intel `m1` **-1.04%**, `m4` **-1.05%** | AMD `m1` **+0.07%**, `m4` **+0.10%**.
+- **Verdict: NO-GO / DO NOT ENABLE.** Despite exact correctness and 84–89% visit consumption, `AsteroidCollector` time increased on both Intel (+8.5% to +9.5%) and AMD (+0.65% to +1.72%). Stage C skipped. Likely culprit: high `k0` rate (62–68% of helper calls return `k=0`), stub save/restore + indirect call overhead, and AVX-SSE transition cost on Intel P-cores (even with `vzeroupper`).

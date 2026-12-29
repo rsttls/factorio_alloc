@@ -2611,6 +2611,548 @@ static int fa_decode_esg_useprod(const uint8_t *code, size_t len, uintptr_t addr
 // SpacePlatform::prospectChunksToCollector Auto-Discovery (FA_AC_OPT)
 // ============================================================================
 
+// ============================================================================
+// AsteroidCollector Target Selection Discovery & Counter Decoder (FA_AC_RELAXED)
+// ============================================================================
+
+static int fa_ac_rel_no_interior_branch(const uint8_t *code, size_t len,
+                                        uintptr_t base, uintptr_t site_start,
+                                        uintptr_t site_end) {
+    for (size_t pos = 0; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        if (ins.is_branch && !ins.is_ret && ins.has_imm) {
+            int is_rel = (ins.op_class == 1 &&
+                          ((ins.op >= 0x70 && ins.op <= 0x7f) ||
+                           (ins.op >= 0xe0 && ins.op <= 0xe3) ||
+                           ins.op == 0xeb || ins.op == 0xe8 || ins.op == 0xe9)) ||
+                         (ins.op_class == 2 && ins.op >= 0x80 && ins.op <= 0x8f);
+            if (is_rel) {
+                uintptr_t tgt = base + pos + ins.len + (intptr_t)ins.imm;
+                if (tgt > site_start && tgt < site_end) return 0;
+            }
+        }
+        pos += ins.len;
+    }
+    return 1;
+}
+
+static int fa_ac_rel_entry_safe(const uint8_t *code, size_t len, uintptr_t base) {
+    if (!code || len < 32U) return 0;
+    size_t steal = 0;
+    while (steal < 14U) {
+        X86Insn ins;
+        if (steal >= len || steal >= 48U) return 0;
+        if (!x86_decode_insn(code + steal, len - steal, &ins)) return 0;
+        if (ins.is_branch || ins.is_ret) return 0;
+        if (ins.is_rip_rel && (!ins.has_disp || ins.has_imm)) return 0;
+        steal += ins.len;
+    }
+    for (size_t pos = 0; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) return 0;
+        if (ins.is_branch && !ins.is_ret && ins.has_imm) {
+            int is_rel = (ins.op_class == 1 &&
+                          ((ins.op >= 0x70 && ins.op <= 0x7f) ||
+                           (ins.op >= 0xe0 && ins.op <= 0xe3) ||
+                           ins.op == 0xeb || ins.op == 0xe8 || ins.op == 0xe9)) ||
+                         (ins.op_class == 2 && ins.op >= 0x80 && ins.op <= 0x8f);
+            if (is_rel) {
+                uintptr_t tgt = base + pos + ins.len + (intptr_t)ins.imm;
+                if (tgt > base && tgt < base + steal) return 0;
+            }
+        }
+        pos += ins.len;
+    }
+    return 1;
+}
+
+static int fa_ac_rel_decode_blend(const uint8_t *blend_code, size_t blend_len,
+                                  uintptr_t blend_addr, FaAcRelaxedInfo *out) {
+    out->blend_valid = 0;
+    out->blend_fail_step = 0;
+    if (!blend_code || blend_len < 0x80 || blend_len > 4096U || !blend_addr) {
+        out->blend_fail_step = 1U;
+        return 0;
+    }
+    if (!fa_ac_rel_entry_safe(blend_code, blend_len, blend_addr)) {
+        out->blend_fail_step = 2U;
+        return 0;
+    }
+    int found = 0;
+    for (size_t p = 0; p + 31U <= blend_len && p < 0x60U; p++) {
+        // 48 8b 4f <to_end>   mov rcx, [rdi+to_end]
+        // 48 8b 57 <fr_end>   mov rdx, [rdi+fr_end]
+        // 48 2b 57 <fr_beg>   sub rdx, [rdi+fr_beg]
+        // 48 c1 fa 02         sar rdx, 2
+        // 48 2b 4f <to_beg>   sub rcx, [rdi+to_beg]
+        // 48 c1 f9 02         sar rcx, 2
+        // 48 39 ca            cmp rdx, rcx
+        // 48 0f 47 ca         cmova rcx, rdx
+        if (blend_code[p] == 0x48 && blend_code[p+1] == 0x8b && blend_code[p+2] == 0x4f &&
+            blend_code[p+4] == 0x48 && blend_code[p+5] == 0x8b && blend_code[p+6] == 0x57 &&
+            blend_code[p+8] == 0x48 && blend_code[p+9] == 0x2b && blend_code[p+10] == 0x57 &&
+            blend_code[p+12] == 0x48 && blend_code[p+13] == 0xc1 && blend_code[p+14] == 0xfa && blend_code[p+15] == 0x02 &&
+            blend_code[p+16] == 0x48 && blend_code[p+17] == 0x2b && blend_code[p+18] == 0x4f &&
+            blend_code[p+20] == 0x48 && blend_code[p+21] == 0xc1 && blend_code[p+22] == 0xf9 && blend_code[p+23] == 0x02 &&
+            blend_code[p+24] == 0x48 && blend_code[p+25] == 0x39 && blend_code[p+26] == 0xca &&
+            blend_code[p+27] == 0x48 && blend_code[p+28] == 0x0f && blend_code[p+29] == 0x47 && blend_code[p+30] == 0xca) {
+            out->blend_to_end_off   = blend_code[p+3];
+            out->blend_from_end_off = blend_code[p+7];
+            out->blend_from_beg_off = blend_code[p+11];
+            out->blend_to_beg_off   = blend_code[p+19];
+            found = 1;
+            break;
+        }
+    }
+    if (!found) {
+        out->blend_fail_step = 3U;
+        return 0;
+    }
+    out->blend_addr = blend_addr;
+    out->blend_len  = blend_len;
+    out->blend_valid = 1U;
+    return 1;
+}
+
+static uintptr_t fa_ac_rel_find_single_call(const uint8_t *code, size_t len,
+                                            uintptr_t base, uintptr_t target) {
+    if (!code || !len || !target) return 0;
+    uintptr_t found = 0;
+    for (size_t pos = 0; pos + 5U <= len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins)) break;
+        if (code[pos] == 0xe8 && ins.len == 5U && ins.has_imm) {
+            uintptr_t tgt = base + pos + 5U + (intptr_t)ins.imm;
+            if (tgt == target) {
+                if (found) return 0;
+                found = base + pos + 5U;
+            }
+        }
+        pos += ins.len;
+    }
+    return found;
+}
+
+static int fa_decode_ac_relaxed(const uint8_t *upd_code, size_t upd_len, uintptr_t upd_addr,
+                                const uint8_t *mtv_code, size_t mtv_len, uintptr_t mtv_addr,
+                                const uint8_t *harv_code, size_t harv_len, uintptr_t harv_addr,
+                                const uint8_t *settgt_code, size_t settgt_len, uintptr_t settgt_addr,
+                                const uint8_t *blend_code, size_t blend_len, uintptr_t blend_addr,
+                                const uint8_t *lose_code, size_t lose_len, uintptr_t lose_addr,
+                                const FaAcInfo *ac_corrob,
+                                FaAcRelaxedInfo *out) {
+    memset(out, 0, sizeof(*out));
+    if (!upd_code || upd_len < 0x1000U || upd_len > 0x4000U || !upd_addr ||
+        !mtv_code || mtv_len < 0x180U || mtv_len > 0x1000U || !mtv_addr ||
+        !harv_code || harv_len < 0x40U || harv_len > 0x1000U || !harv_addr ||
+        !settgt_code || settgt_len < 0x80U || settgt_len > 0x8000U || !settgt_addr) {
+        out->fail_step = 1U;
+        return 0;
+    }
+    if (!ac_corrob || !ac_corrob->valid ||
+        ac_corrob->chunk_spd_off != ac_corrob->chunk_pos_off + 16U ||
+        ac_corrob->chunk_pos_off + 32U > 64U) {
+        out->fail_step = 2U;
+        return 0;
+    }
+    if (!fa_ac_rel_entry_safe(upd_code, upd_len, upd_addr) ||
+        !fa_ac_rel_entry_safe(mtv_code, mtv_len, mtv_addr) ||
+        !fa_ac_rel_entry_safe(harv_code, harv_len, harv_addr) ||
+        !fa_ac_rel_entry_safe(settgt_code, settgt_len, settgt_addr)) {
+        out->fail_step = 3U;
+        return 0;
+    }
+
+    // --- Decode moveToValid ---
+    uint32_t prosp_beg = 0, prosp_end = 0, filters_beg = 0, filters_end = 0;
+    uint32_t cb_off = 0, cb_sf_off = 0, c1a = 0, c1b = 0, c2a = 0, c2b = 0;
+    uint32_t ck_res_off = 0, ck_proto_off = 0;
+    int have_magic40 = 0, have_pbeg = 0, have_pend = 0, have_res = 0, have_proto = 0;
+    int have_fbeg = 0, have_fend = 0, have_cb = 0, have_cbsf = 0, have_c1 = 0, have_c2 = 0;
+
+    for (size_t p = 0; p + 12U <= mtv_len; p++) {
+        // mov rsi, [rdi+disp32]
+        if (!have_pbeg && mtv_code[p] == 0x48 && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0xb7) {
+            memcpy(&prosp_beg, mtv_code + p + 3, 4);
+            have_pbeg = 1;
+        }
+        // mov rax, [rdi+disp32]
+        if (!have_pend && have_pbeg && mtv_code[p] == 0x48 && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0x87) {
+            memcpy(&prosp_end, mtv_code + p + 3, 4);
+            have_pend = 1;
+        }
+        // movabs r15, 0xcccccccccccccccd
+        if (!have_magic40 && mtv_code[p] == 0x49 && mtv_code[p+1] == 0xbf) {
+            uint64_t m = 0;
+            memcpy(&m, mtv_code + p + 2, 8);
+            if (m == 0xcccccccccccccccdULL) have_magic40 = 1;
+        }
+        // test byte ptr [rsi+disp8], 1
+        if (!have_res && mtv_code[p] == 0xf6 && mtv_code[p+1] == 0x46 && mtv_code[p+3] == 0x01) {
+            ck_res_off = mtv_code[p+2];
+            have_res = 1;
+        }
+        // mov r8, [r14+disp32] (filters_beg)
+        if (!have_fbeg && have_res && mtv_code[p] == 0x4d && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0x86) {
+            memcpy(&filters_beg, mtv_code + p + 3, 4);
+            have_fbeg = 1;
+        }
+        // mov rdi, [r14+disp32] (filters_end)
+        if (!have_fend && have_fbeg && mtv_code[p] == 0x49 && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0xbe) {
+            memcpy(&filters_end, mtv_code + p + 3, 4);
+            have_fend = 1;
+        }
+        // movzx r9d, word ptr [rsi+disp8] (chunk proto id)
+        if (!have_proto && have_fend && mtv_code[p] == 0x44 && mtv_code[p+1] == 0x0f &&
+            mtv_code[p+2] == 0xb7 && mtv_code[p+3] == 0x4e) {
+            ck_proto_off = mtv_code[p+4];
+            have_proto = 1;
+        }
+        // mov rdi, [r14+disp32] (cb_off, after proto)
+        if (!have_cb && have_proto && mtv_code[p] == 0x49 && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0xbe) {
+            memcpy(&cb_off, mtv_code + p + 3, 4);
+            have_cb = 1;
+        }
+        // cmp byte ptr [rdi+disp32], 1 (cb_set_filters_off)
+        if (!have_cbsf && have_cb && mtv_code[p] == 0x80 && mtv_code[p+1] == 0xbf && mtv_code[p+6] == 0x01) {
+            memcpy(&cb_sf_off, mtv_code + p + 2, 4);
+            have_cbsf = 1;
+        }
+        // mov r8, [rdi+c1b]; cmp r8, [rdi+c1a]
+        if (!have_c1 && have_cbsf && p + 14U <= mtv_len &&
+            mtv_code[p] == 0x4c && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0x87 &&
+            mtv_code[p+7] == 0x4c && mtv_code[p+8] == 0x3b && mtv_code[p+9] == 0x87) {
+            memcpy(&c1b, mtv_code + p + 3, 4);
+            memcpy(&c1a, mtv_code + p + 10, 4);
+            have_c1 = 1;
+        }
+        // mov r8, [rdi+c2a]; cmp [rdi+c2b], r8
+        if (!have_c2 && have_c1 && p + 14U <= mtv_len &&
+            mtv_code[p] == 0x4c && mtv_code[p+1] == 0x8b && mtv_code[p+2] == 0x87 &&
+            mtv_code[p+7] == 0x4c && mtv_code[p+8] == 0x39 && mtv_code[p+9] == 0x87) {
+            memcpy(&c2a, mtv_code + p + 3, 4);
+            memcpy(&c2b, mtv_code + p + 10, 4);
+            have_c2 = 1;
+        }
+    }
+    if (!have_pbeg || !have_pend || !have_magic40 || !have_res || !have_proto ||
+        !have_fbeg || !have_fend || !have_cb || !have_cbsf || !have_c1 || !have_c2) {
+        out->fail_step = 4U;
+        return 0;
+    }
+    if (prosp_end != prosp_beg + 8U || filters_end != filters_beg + 8U ||
+        cb_off != ac_corrob->cb_off || cb_sf_off != ac_corrob->cb_set_filters_off ||
+        filters_beg != ac_corrob->filters_beg_off || filters_end != ac_corrob->filters_end_off) {
+        out->fail_step = 5U;
+        return 0;
+    }
+
+    // --- Scan calls in AsteroidCollector::update() ---
+    uintptr_t mtv_calls[8], harv_calls[4], settgt_calls[4], blend_calls[4];
+    int n_mtv = 0, n_harv = 0, n_settgt = 0, n_blend = 0;
+    for (size_t pos = 0; pos + 5U <= upd_len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(upd_code + pos, upd_len - pos, &ins)) {
+            out->fail_step = 6U;
+            return 0;
+        }
+        if (upd_code[pos] == 0xe8 && ins.len == 5U && ins.has_imm) {
+            uintptr_t tgt = upd_addr + pos + 5U + (intptr_t)ins.imm;
+            uintptr_t site = upd_addr + pos;
+            if (tgt == mtv_addr && n_mtv < 8) mtv_calls[n_mtv++] = site;
+            else if (tgt == harv_addr && n_harv < 4) harv_calls[n_harv++] = site;
+            else if (tgt == settgt_addr && n_settgt < 4) settgt_calls[n_settgt++] = site;
+            else if (tgt == blend_addr && n_blend < 4) blend_calls[n_blend++] = site;
+        }
+        pos += ins.len;
+    }
+    if (n_mtv != 6 || n_harv != 2 || n_settgt != 2 || n_blend != 2) {
+        out->fail_step = 7U;
+        return 0;
+    }
+    uintptr_t mtv_init = mtv_calls[2];
+    uintptr_t mtv_loop = mtv_calls[3];
+    uintptr_t mtv_c0   = mtv_calls[4];
+    uintptr_t mtv_cn   = mtv_calls[5];
+    if (!(mtv_init < mtv_loop && mtv_loop < settgt_calls[0] &&
+          settgt_calls[0] < mtv_c0 && mtv_c0 < mtv_cn &&
+          mtv_cn < settgt_calls[1] &&
+          harv_calls[0] > mtv_loop && harv_calls[1] > harv_calls[0] &&
+          harv_calls[1] < settgt_calls[0] &&
+          blend_calls[0] < mtv_init && blend_calls[1] > mtv_cn)) {
+        out->fail_step = 8U;
+        return 0;
+    }
+
+    // --- Find start_addr between mtv_init and mtv_loop ---
+    uintptr_t start_addr = 0, visit_addr = 0;
+    int32_t slot_best_idx = 0, slot_head = 0;
+    for (uintptr_t a = mtv_init + 5U; a + 24U < mtv_loop; a++) {
+        size_t off = (size_t)(a - upd_addr);
+        // 48 c7 85 <disp32> ff ff ff ff  (mov qword [rbp+slot_best_idx], -1)
+        // 45 31 ff                        (xor r15d, r15d)
+        // 45 31 ed                        (xor r13d, r13d)
+        // 66 0f 29 65 <disp8>             (movapd [rbp+slot_head], xmm4)
+        // eb <rel8>                       (jmp visit_addr)
+        if (upd_code[off] == 0x48 && upd_code[off+1] == 0xc7 && upd_code[off+2] == 0x85 &&
+            upd_code[off+7] == 0xff && upd_code[off+8] == 0xff && upd_code[off+9] == 0xff && upd_code[off+10] == 0xff &&
+            upd_code[off+11] == 0x45 && upd_code[off+12] == 0x31 && upd_code[off+13] == 0xff &&
+            upd_code[off+14] == 0x45 && upd_code[off+15] == 0x31 && upd_code[off+16] == 0xed &&
+            upd_code[off+17] == 0x66 && upd_code[off+18] == 0x0f && upd_code[off+19] == 0x29 && upd_code[off+20] == 0x65 &&
+            upd_code[off+22] == 0xeb) {
+            memcpy(&slot_best_idx, upd_code + off + 3, 4);
+            slot_head = (int8_t)upd_code[off+21];
+            start_addr = a;
+            visit_addr = a + 24U + (int8_t)upd_code[off+23];
+            break;
+        }
+    }
+    if (!start_addr || visit_addr <= mtv_loop + 5U || visit_addr >= harv_calls[0]) {
+        out->fail_step = 9U;
+        return 0;
+    }
+
+    // --- Verify loop_inc_addr and decode exit_addr after mtv_loop ---
+    uintptr_t loop_inc_addr = mtv_loop - 9U;
+    size_t lio = (size_t)(loop_inc_addr - upd_addr);
+    if (upd_code[lio] != 0x49 || upd_code[lio+1] != 0xff || upd_code[lio+2] != 0xc7 ||
+        upd_code[lio+3] != 0x4c || upd_code[lio+4] != 0x89 || upd_code[lio+5] != 0xd7 ||
+        upd_code[lio+6] != 0x4c || upd_code[lio+7] != 0x89 || upd_code[lio+8] != 0xfe) {
+        out->fail_step = 10U;
+        return 0;
+    }
+    int32_t slot_col = 0;
+    uintptr_t exit_addr = 0;
+    {
+        size_t p = (size_t)(mtv_loop + 5U - upd_addr);
+        if (upd_code[p] != 0x4c || upd_code[p+1] != 0x8b || upd_code[p+2] != 0x55) {
+            out->fail_step = 11U;
+            return 0;
+        }
+        slot_col = (int8_t)upd_code[p+3];
+        // Expect jae exit_addr immediately before visit_addr
+        size_t vo = (size_t)(visit_addr - upd_addr);
+        if (vo < 6U || upd_code[vo-6] != 0x0f || upd_code[vo-5] != 0x83) {
+            out->fail_step = 12U;
+            return 0;
+        }
+        int32_t jrel = 0;
+        memcpy(&jrel, upd_code + vo - 4, 4);
+        exit_addr = visit_addr + (intptr_t)jrel;
+    }
+    if (exit_addr <= harv_calls[1] || exit_addr >= settgt_calls[0]) {
+        out->fail_step = 13U;
+        return 0;
+    }
+
+    // --- Verify 14-byte visit_addr triple ---
+    {
+        size_t vo = (size_t)(visit_addr - upd_addr);
+        if (upd_code[vo+0] != 0x4b || upd_code[vo+1] != 0x8d || upd_code[vo+2] != 0x34 || upd_code[vo+3] != 0xbf ||
+            upd_code[vo+4] != 0x48 || upd_code[vo+5] != 0x8b || upd_code[vo+6] != 0x5c || upd_code[vo+7] != 0xf1 || upd_code[vo+8] != 0x08 ||
+            upd_code[vo+9] != 0x66 || upd_code[vo+10] != 0x0f || upd_code[vo+11] != 0x10 || upd_code[vo+12] != 0x4b ||
+            upd_code[vo+13] != (uint8_t)ac_corrob->chunk_pos_off ||
+            upd_code[vo+14] != 0x66 || upd_code[vo+15] != 0x0f || upd_code[vo+16] != 0x10 || upd_code[vo+17] != 0x53 ||
+            upd_code[vo+18] != (uint8_t)ac_corrob->chunk_spd_off) {
+            out->fail_step = 14U;
+            return 0;
+        }
+    }
+
+    // --- Verify exit_addr (9 bytes: test r13, r13; je exit_zero) ---
+    uintptr_t exit_zero = 0;
+    {
+        size_t eo = (size_t)(exit_addr - upd_addr);
+        if (upd_code[eo+0] != 0x4d || upd_code[eo+1] != 0x85 || upd_code[eo+2] != 0xed ||
+            upd_code[eo+3] != 0x0f || upd_code[eo+4] != 0x84) {
+            out->fail_step = 15U;
+            return 0;
+        }
+        int32_t jrel = 0;
+        memcpy(&jrel, upd_code + eo + 5, 4);
+        exit_zero = exit_addr + 9U + (intptr_t)jrel;
+    }
+
+    // --- Decode remaining frame slots between visit_resume and exit_addr ---
+    int32_t slot_min_dist = 0, slot_speed = 0, slot_lo = 0, slot_hi = 0, slot_best_score = 0;
+    int32_t slot_best_xy = 0;
+    uint32_t plat_speed_off = 0, center_off = 0;
+    int have_md = 0, have_ps = 0, have_sp = 0, have_lo = 0, have_hi = 0, have_ct = 0, have_bs = 0;
+    int have_hi_cmp = 0, have_out_cmp = 0, have_in_cmp = 0, have_id_cmp = 0;
+    for (size_t p = (size_t)(visit_addr + 14U - upd_addr); p + 8U <= (size_t)(exit_addr - upd_addr); p++) {
+        if (!have_md && upd_code[p] == 0xf2 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0x5f && upd_code[p+3] == 0x5d) {
+            slot_min_dist = (int8_t)upd_code[p+4];
+            have_md = 1;
+        }
+        if (!have_ps && upd_code[p] == 0x66 && upd_code[p+1] == 0x41 && upd_code[p+2] == 0x0f &&
+            upd_code[p+3] == 0x16 && upd_code[p+4] == 0x84 && upd_code[p+5] == 0x24) {
+            memcpy(&plat_speed_off, upd_code + p + 6, 4);
+            have_ps = 1;
+        }
+        if (!have_sp && upd_code[p] == 0xf2 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0x5e && upd_code[p+3] == 0x9d) {
+            memcpy(&slot_speed, upd_code + p + 4, 4);
+            have_sp = 1;
+        }
+        if (!have_lo && upd_code[p] == 0x66 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0xc2 && upd_code[p+3] == 0x8d && upd_code[p+8] == 0x05) {
+            memcpy(&slot_lo, upd_code + p + 4, 4);
+            have_lo = 1;
+        }
+        if (!have_hi && upd_code[p] == 0x66 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0x28 && upd_code[p+3] == 0x95) {
+            memcpy(&slot_hi, upd_code + p + 4, 4);
+            have_hi = 1;
+            if (p + 13U <= (size_t)(exit_addr - upd_addr) &&
+                upd_code[p+8] == 0x66 && upd_code[p+9] == 0x0f && upd_code[p+10] == 0xc2 &&
+                upd_code[p+11] == 0xd3 && upd_code[p+12] == 0x05) {
+                have_hi_cmp = 1;
+            }
+        }
+        if (!have_ct && upd_code[p] == 0x66 && upd_code[p+1] == 0x41 && upd_code[p+2] == 0x0f && upd_code[p+3] == 0x10 && upd_code[p+4] == 0x8a) {
+            memcpy(&center_off, upd_code + p + 5, 4);
+            have_ct = 1;
+        }
+        if (!have_out_cmp && have_ct && upd_code[p] == 0x66 && upd_code[p+1] == 0x0f &&
+            upd_code[p+2] == 0x2e && upd_code[p+3] == 0xc1 && upd_code[p+4] == 0x73) {
+            have_out_cmp = 1;
+        }
+        if (!have_bs && upd_code[p] == 0xf2 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0x10 && upd_code[p+3] == 0x85) {
+            memcpy(&slot_best_score, upd_code + p + 4, 4);
+            have_bs = 1;
+            if (p + 14U <= (size_t)(exit_addr - upd_addr) &&
+                upd_code[p+8] == 0x66 && upd_code[p+9] == 0x0f && upd_code[p+10] == 0x2e &&
+                upd_code[p+11] == 0xc1 && upd_code[p+12] == 0x0f && upd_code[p+13] == 0x86) {
+                have_in_cmp = 1;
+            }
+        }
+        if (!have_id_cmp && have_in_cmp && upd_code[p] == 0x66 && upd_code[p+1] == 0x41 &&
+            upd_code[p+2] == 0x39 && upd_code[p+3] == 0x45 && upd_code[p+4] == (uint8_t)ck_proto_off) {
+            have_id_cmp = 1;
+        }
+    }
+    if (!have_md || !have_ps || !have_sp || !have_lo || !have_hi || !have_ct || !have_bs) {
+        out->fail_step = 16U;
+        return 0;
+    }
+    if (plat_speed_off != ac_corrob->plat_speed_off || center_off != ac_corrob->center_off) {
+        out->fail_step = 17U;
+        return 0;
+    }
+    if (!have_hi_cmp || !have_out_cmp || !have_in_cmp || !have_id_cmp) {
+        out->fail_step = 20U;
+        return 0;
+    }
+    // Decode and validate exact 4-instruction Mode 4 winner-store block before loop_inc_addr:
+    //   movsd %xmm1, slot_best_score(%rbp)   (f2 0f 11 8d <disp32>)
+    //   mov   %rbx, %r13                     (49 89 dd)
+    //   mov   %r15, slot_best_idx(%rbp)      (4c 89 bd <disp32>)
+    //   movapd %xmm3, slot_best_xy(%rbp)     (66 0f 29 9d <disp32>)
+    int have_bxy = 0;
+    for (size_t p = (size_t)(start_addr - upd_addr); p + 26U <= lio; p++) {
+        if (upd_code[p] == 0xf2 && upd_code[p+1] == 0x0f && upd_code[p+2] == 0x11 && upd_code[p+3] == 0x8d &&
+            upd_code[p+8] == 0x49 && upd_code[p+9] == 0x89 && upd_code[p+10] == 0xdd &&
+            upd_code[p+11] == 0x4c && upd_code[p+12] == 0x89 && upd_code[p+13] == 0xbd &&
+            upd_code[p+18] == 0x66 && upd_code[p+19] == 0x0f && upd_code[p+20] == 0x29 && upd_code[p+21] == 0x9d) {
+            int32_t d_bs = 0, d_bi = 0, d_bxy = 0;
+            memcpy(&d_bs,  upd_code + p + 4,  4);
+            memcpy(&d_bi,  upd_code + p + 14, 4);
+            memcpy(&d_bxy, upd_code + p + 22, 4);
+            if (d_bs == slot_best_score && d_bi == slot_best_idx && d_bxy != 0) {
+                slot_best_xy = d_bxy;
+                have_bxy = 1;
+                break;
+            }
+        }
+    }
+    if (!have_bxy || slot_best_xy == 0) {
+        out->fail_step = 19U;
+        return 0;
+    }
+    // Decode arm stride from `add r14, imm32` before blend_calls[0]
+    uint32_t arm_stride = 0x210U;
+    for (size_t p = (size_t)(blend_calls[0] - upd_addr) - 0x80U; p + 7U < (size_t)(blend_calls[0] - upd_addr); p++) {
+        if (upd_code[p] == 0x49 && upd_code[p+1] == 0x81 && upd_code[p+2] == 0xc6) {
+            memcpy(&arm_stride, upd_code + p + 3, 4);
+            break;
+        }
+    }
+
+    // --- Interior branch safety checks on all 3 mid-function sites ---
+    if (!fa_ac_rel_no_interior_branch(upd_code, upd_len, upd_addr, start_addr, start_addr + 11U) ||
+        !fa_ac_rel_no_interior_branch(upd_code, upd_len, upd_addr, visit_addr, visit_addr + 14U) ||
+        !fa_ac_rel_no_interior_branch(upd_code, upd_len, upd_addr, exit_addr, exit_addr + 9U)) {
+        out->fail_step = 18U;
+        return 0;
+    }
+
+    out->upd_addr     = upd_addr;     out->upd_len     = upd_len;
+    out->mtv_addr     = mtv_addr;     out->mtv_len     = mtv_len;
+    out->harv_addr    = harv_addr;    out->harv_len    = harv_len;
+    out->set_tgt_addr = settgt_addr;  out->set_tgt_len = settgt_len;
+
+    out->start_addr   = start_addr;   out->start_resume = start_addr + 11U; out->start_len = 11U;
+    memcpy(out->start_orig, upd_code + (start_addr - upd_addr), 11U);
+    out->visit_addr   = visit_addr;   out->visit_resume = visit_addr + 14U; out->visit_len = 14U;
+    memcpy(out->visit_orig, upd_code + (visit_addr - upd_addr), 14U);
+    out->exit_addr    = exit_addr;    out->exit_nonzero = exit_addr + 9U;   out->exit_zero = exit_zero; out->exit_len = 9U;
+    memcpy(out->exit_orig, upd_code + (exit_addr - upd_addr), 9U);
+    out->loop_inc_addr = loop_inc_addr;
+
+    out->mtv_ret_early0  = mtv_calls[0] + 5U;
+    out->mtv_ret_earlyN  = mtv_calls[1] + 5U;
+    out->mtv_ret_init    = mtv_init + 5U;
+    out->mtv_ret_loop    = mtv_loop + 5U;
+    out->mtv_ret_clean0  = mtv_c0 + 5U;
+    out->mtv_ret_cleanN  = mtv_cn + 5U;
+    out->harv_ret1       = harv_calls[0] + 5U;
+    out->harv_ret2       = harv_calls[1] + 5U;
+    out->set_tgt_ret_sel   = settgt_calls[0] + 5U;
+    out->set_tgt_ret_retgt = settgt_calls[1] + 5U;
+    out->blend_ret_search  = blend_calls[0] + 5U;
+    out->blend_ret_pass2   = blend_calls[1] + 5U;
+    out->blend_ret_focus   = lose_code ? fa_ac_rel_find_single_call(lose_code, lose_len, lose_addr, blend_addr) : 0;
+    out->blend_ret_setup   = fa_ac_rel_find_single_call(settgt_code, settgt_len, settgt_addr, blend_addr);
+
+    out->slot_col        = slot_col;
+    out->slot_head       = slot_head;
+    out->slot_min_dist   = slot_min_dist;
+    out->slot_best_score = slot_best_score;
+    out->slot_best_idx   = slot_best_idx;
+    out->slot_speed      = slot_speed;
+    out->slot_best_xy    = slot_best_xy;
+    out->slot_lo         = slot_lo;
+    out->slot_hi         = slot_hi;
+
+    out->arms_beg_off        = 0x128U;
+    out->arms_end_off        = 0x130U;
+    out->arm_stride          = arm_stride;
+    out->prosp_beg_off       = prosp_beg;
+    out->prosp_end_off       = prosp_end;
+    out->prosp_cap_off       = prosp_end + 8U;
+    out->prosp_slot_stride   = 40U;
+    out->prosp_target_off    = 8U;
+    out->prosp_owner_off     = 0x20U;
+    out->filters_beg_off     = filters_beg;
+    out->filters_end_off     = filters_end;
+    out->cb_off              = cb_off;
+    out->cb_set_filters_off  = cb_sf_off;
+    out->conn1_a             = c1a;
+    out->conn1_b             = c1b;
+    out->conn2_a             = c2a;
+    out->conn2_b             = c2b;
+    out->center_off          = center_off;
+    out->plat_chunks_beg_off = ac_corrob->chunks_beg_off;
+    out->plat_chunks_end_off = ac_corrob->chunks_end_off;
+    out->plat_speed_off      = plat_speed_off;
+    out->chunk_proto_off     = ck_proto_off;
+    out->chunk_reserved_off  = ck_res_off;
+    out->chunk_pos_off       = ac_corrob->chunk_pos_off;
+    out->chunk_spd_off       = ac_corrob->chunk_spd_off;
+
+    (void)fa_ac_rel_decode_blend(blend_code, blend_len, blend_addr, out);
+    out->valid = 1U;
+    return 1;
+}
+
 static int fa_decode_ac_prospect(const uint8_t *code, size_t len, uintptr_t addr,
                                  uintptr_t add_fn, FaAcInfo *out) {
     if (!code || len < 0x180 || len > 4096U || !add_fn || !out) return 0;
@@ -4638,6 +5180,12 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_znwm = NULL;
     const SymEntry *s_ins_loader = NULL;
     const SymEntry *s_ins_create = NULL;
+    const SymEntry *s_acol_upd = NULL;
+    const SymEntry *s_ac_mtv = NULL;
+    const SymEntry *s_ac_harv = NULL;
+    const SymEntry *s_ac_settgt = NULL;
+    const SymEntry *s_ac_blend = NULL;
+    const SymEntry *s_ac_lose_focus = NULL;
     const SymEntry *s_ac = NULL;
     const SymEntry *s_ac_add = NULL;
     const SymEntry *s_enl_prep = NULL, *s_enl_cu = NULL, *s_enl_setup = NULL;
@@ -4776,6 +5324,17 @@ static void fa_factorio_discover(void) {
             fa_eol_syms.projectile_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
         } else if (!fa_eol_syms.acoll_upd && strcmp(name, "_ZN17AsteroidCollector6updateEv") == 0) {
             fa_eol_syms.acoll_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
+            s_acol_upd = &sym_table[i];
+        } else if (!s_ac_mtv && strcmp(name, "_ZN32ProspectiveAsteroidChunkIterator11moveToValidEv") == 0) {
+            s_ac_mtv = &sym_table[i];
+        } else if (!s_ac_harv && strcmp(name, "_ZNK20AsteroidCollectorArm23canHarvestAsteroidChunkERK22AsteroidChunkPrototype") == 0) {
+            s_ac_harv = &sym_table[i];
+        } else if (!s_ac_settgt && strcmp(name, "_ZN20AsteroidCollectorArm22setAsteroidChunkTargetEP13AsteroidChunk11MapPosition17SimpleBoundingBox") == 0) {
+            s_ac_settgt = &sym_table[i];
+        } else if (!s_ac_blend && strcmp(name, "_ZNK13AUSLBlendData10applyBlendER27AngularUniformSegmentedLine") == 0) {
+            s_ac_blend = &sym_table[i];
+        } else if (!s_ac_lose_focus && strcmp(name, "_ZN20AsteroidCollectorArm22loseFocusWithoutChecksEv") == 0) {
+            s_ac_lose_focus = &sym_table[i];
         } else if (!fa_eol_syms.radar_upd && strcmp(name, "_ZN5Radar6updateEv") == 0) {
             fa_eol_syms.radar_upd = exe_load_bias + (uintptr_t)sym_table[i].start;
             s_radar_upd = &sym_table[i];
@@ -5113,6 +5672,32 @@ static void fa_factorio_discover(void) {
         uintptr_t add_addr = exe_load_bias + (uintptr_t)s_ac_add->start;
         (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
     }
+    if (cfg_ac_relaxed > 0) {
+        memset(&fa_ac_relaxed, 0, sizeof(fa_ac_relaxed));
+        if (s_acol_upd && s_ac_mtv && s_ac_harv && s_ac_settgt && s_ac_blend && fa_ac.valid) {
+            uintptr_t ua = exe_load_bias + (uintptr_t)s_acol_upd->start;
+            size_t    ul = (size_t)(s_acol_upd->end - s_acol_upd->start);
+            uintptr_t ma = exe_load_bias + (uintptr_t)s_ac_mtv->start;
+            size_t    ml = (size_t)(s_ac_mtv->end - s_ac_mtv->start);
+            uintptr_t ha = exe_load_bias + (uintptr_t)s_ac_harv->start;
+            size_t    hl = (size_t)(s_ac_harv->end - s_ac_harv->start);
+            uintptr_t sa = exe_load_bias + (uintptr_t)s_ac_settgt->start;
+            size_t    sl = (size_t)(s_ac_settgt->end - s_ac_settgt->start);
+            uintptr_t ba = exe_load_bias + (uintptr_t)s_ac_blend->start;
+            size_t    bl = (size_t)(s_ac_blend->end - s_ac_blend->start);
+            uintptr_t la = s_ac_lose_focus ? (exe_load_bias + (uintptr_t)s_ac_lose_focus->start) : 0;
+            size_t    ll = s_ac_lose_focus ? (size_t)(s_ac_lose_focus->end - s_ac_lose_focus->start) : 0;
+            (void)fa_decode_ac_relaxed((const uint8_t *)ua, ul, ua,
+                                       (const uint8_t *)ma, ml, ma,
+                                       (const uint8_t *)ha, hl, ha,
+                                       (const uint8_t *)sa, sl, sa,
+                                       (const uint8_t *)ba, bl, ba,
+                                       la ? (const uint8_t *)la : NULL, ll, la,
+                                       &fa_ac, &fa_ac_relaxed);
+        } else {
+            fa_ac_relaxed.fail_step = 99U;
+        }
+    }
     if (cfg_coloc_opt > 0) {
         if (s_ins_loader && !fa_coloc.loader_valid[COLOC_INSERTER]) {
             fa_coloc.loader[COLOC_INSERTER].start = exe_load_bias + (uintptr_t)s_ins_loader->start;
@@ -5140,7 +5725,8 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
          cfg_radar_scan == 0 &&
          cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0 &&
-         cfg_eol_dyn == 0 && cfg_eol_win == 0 && cfg_ins_motion == 0)) {
+         cfg_eol_dyn == 0 && cfg_eol_win == 0 && cfg_ins_motion == 0 &&
+         cfg_ac_relaxed == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -5285,6 +5871,18 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       (unsigned)fa_ins_motion.valid_pickup,
                       (unsigned)fa_ins_motion.fail_step,
                       (unsigned)fa_ins_motion.pickup_fail_step);
+    }
+    if (cfg_ac_relaxed > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "ac_rel:req=%d,on=%d(reason=%u,v=%d,err=%u,bv=%d,berr=%u)",
+                      cfg_ac_relaxed, ac_relaxed_active,
+                      (unsigned)ac_relaxed_inactive_reason,
+                      (int)fa_ac_relaxed.valid,
+                      (unsigned)fa_ac_relaxed.fail_step,
+                      (int)fa_ac_relaxed.blend_valid,
+                      (unsigned)fa_ac_relaxed.blend_fail_step);
     }
     if (cfg_eol_sort > 0) {
         eol_sort_format_stats(buf, cap, &n);
