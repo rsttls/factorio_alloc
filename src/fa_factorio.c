@@ -5975,6 +5975,308 @@ static int fa_decode_tl_schedule(void) {
         &fa_tl_sched);
 }
 
+// ============================================================================
+// FA_AGT_IDLE: Agricultural tower idle search zero-hardcoded-VA decoder
+// ============================================================================
+
+static int fa_agt_decode_buf(
+    int build_id_ok,
+    const uint8_t *upd_code,  size_t upd_len,  uintptr_t upd_addr,
+    const uint8_t *try_code,  size_t try_len,  uintptr_t try_addr,
+    const uint8_t *can_code,  size_t can_len,  uintptr_t can_addr,
+    const uint8_t *surf_code, size_t surf_len, uintptr_t surf_addr,
+    const uint8_t *tile_code, size_t tile_len, uintptr_t tile_addr,
+    const uint8_t *ecol_code, size_t ecol_len, uintptr_t ecol_addr,
+    const uint8_t *ghst_code, size_t ghst_len, uintptr_t ghst_addr,
+    const uint8_t *aabb_code, size_t aabb_len, uintptr_t aabb_addr,
+    uintptr_t dtor_addr,
+    uintptr_t ztv_plant_addr, size_t ztv_plant_size,
+    uintptr_t ztv_tree_addr,  size_t ztv_tree_size,
+    uintptr_t ent_proto_vec,  size_t ent_proto_size,
+    uintptr_t cmask_vec,      size_t cmask_size,
+    const uintptr_t *r_start, const uintptr_t *r_end, int r_count,
+    FaAgtIdleInfo *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->build_id_ok = (uint8_t)(build_id_ok ? 1U : 0U);
+    if (!build_id_ok) { out->fail_step = 2U; return 0; }
+    if (!upd_code || upd_len < 0x360U || !try_code || try_len < 0x800U ||
+        !can_code || can_len < 0x160U || !surf_code || surf_len < 0x140U ||
+        !tile_code || tile_len < 0x190U || !ecol_code || ecol_len < 0x60U ||
+        !ghst_code || ghst_len < 8U || !aabb_code || aabb_len < 0x35U ||
+        !dtor_addr) {
+        out->fail_step = 3U; return 0;
+    }
+
+    // 1. Validate vtables and vector objects
+    if (!ztv_plant_addr || ztv_plant_size < 0xca8U ||
+        !ztv_tree_addr  || ztv_tree_size  < 0xca8U ||
+        !ent_proto_vec  || ent_proto_size != 24U ||
+        !cmask_vec      || cmask_size     != 24U) {
+        out->fail_step = 4U; return 0;
+    }
+    if (!fa_tl_is_in_ranges(ztv_plant_addr, 0xca8U, r_start, r_end, r_count) ||
+        !fa_tl_is_in_ranges(ztv_tree_addr,  0xca8U, r_start, r_end, r_count)) {
+        out->fail_step = 5U; return 0;
+    }
+    uintptr_t vptr_plant = ztv_plant_addr + 0x10U;
+    uintptr_t vptr_tree  = ztv_tree_addr  + 0x10U;
+    uintptr_t p_col = 0, p_gh = 0, t_col = 0, t_gh = 0;
+    memcpy(&p_col, (const void *)(vptr_plant + 0x248U), 8);
+    memcpy(&p_gh,  (const void *)(vptr_plant + 0xc90U), 8);
+    memcpy(&t_col, (const void *)(vptr_tree  + 0x248U), 8);
+    memcpy(&t_gh,  (const void *)(vptr_tree  + 0xc90U), 8);
+    if (p_col != ecol_addr || t_col != ecol_addr ||
+        p_gh  != ghst_addr || t_gh  != ghst_addr) {
+        out->fail_step = 6U; return 0;
+    }
+
+    // 2. Verify Entity::asEntityGhost const returns NULL (push rbp; mov rsp,rbp; xor eax,eax; pop rbp; ret)
+    static const uint8_t k_ghst_ret[8] = { 0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3 };
+    if (memcmp(ghst_code, k_ghst_ret, 8) != 0) {
+        out->fail_step = 7U; return 0;
+    }
+
+    // 3. Verify AgriculturalTower::update prologue and both tryObtainingTask CALL sites
+    static const uint8_t k_upd_pro[6] = { 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57 };
+    if (memcmp(upd_code, k_upd_pro, 6) != 0) {
+        out->fail_step = 8U; return 0;
+    }
+    uintptr_t upd_phase_call = 0, upd_done_call = 0;
+    size_t uoff = 0;
+    while (uoff < upd_len) {
+        X86Insn ins;
+        if (!x86_decode_insn(upd_code + uoff, upd_len - uoff, &ins) || ins.len == 0) break;
+        if (ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = upd_addr + uoff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == try_addr) {
+                if (!upd_phase_call) upd_phase_call = upd_addr + uoff;
+                else if (!upd_done_call) upd_done_call = upd_addr + uoff;
+            }
+        }
+        uoff += ins.len;
+    }
+    if (!upd_phase_call || !upd_done_call) {
+        out->fail_step = 9U; return 0;
+    }
+
+    // 4. Verify tryObtainingTask preheader, loop head, cand CALL, exhaustion, Task::~Task CALL
+    static const uint8_t k_pre[11] = {
+        0x48, 0x8b, 0x45, 0xc8,             // mov -0x38(%rbp), %rax
+        0x41, 0x89, 0xc5,                   // mov %eax, %r13d
+        0x0f, 0x1f, 0x40, 0x00              // nopl 0x0(%rax)
+    };
+    uintptr_t pre_addr = 0;
+    size_t pre_off = 0;
+    for (size_t i = 0; i + sizeof(k_pre) <= try_len; i++) {
+        if (memcmp(try_code + i, k_pre, sizeof(k_pre)) == 0) {
+            // Verify loop head immediately follows: mov -0x38(%rbp), %rax; cmp %eax, %r15d
+            if (i + sizeof(k_pre) + 7 <= try_len &&
+                try_code[i + 11] == 0x48 && try_code[i + 12] == 0x8b &&
+                try_code[i + 13] == 0x45 && try_code[i + 14] == 0xc8 &&
+                try_code[i + 15] == 0x41 && try_code[i + 16] == 0x39 &&
+                try_code[i + 17] == 0xc7) {
+                pre_addr = try_addr + i;
+                pre_off = i;
+                break;
+            }
+        }
+    }
+    if (!pre_addr) {
+        out->fail_step = 10U; return 0;
+    }
+    uintptr_t loop_head = pre_addr + 11U;
+
+    // Scan loop body for cand CALL -> can_addr, backedge -> loop_head, exhaust jmp
+    uintptr_t cand_call = 0, exhaust_addr = 0;
+    size_t loff = pre_off + 11U;
+    size_t lmax = (loff + 0x90U < try_len) ? (loff + 0x90U) : try_len;
+    while (loff < lmax) {
+        X86Insn ins;
+        if (!x86_decode_insn(try_code + loff, try_len - loff, &ins) || ins.len == 0) break;
+        if (ins.op == 0xe8 && ins.has_imm && !cand_call) {
+            uintptr_t tgt = try_addr + loff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == can_addr) cand_call = try_addr + loff;
+        }
+        if (cand_call && (ins.op == 0xe9 || ins.op == 0xeb) && ins.has_imm && !exhaust_addr) {
+            uintptr_t tgt = try_addr + loff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt >= try_addr && tgt < pre_addr) exhaust_addr = tgt;
+        }
+        loff += ins.len;
+    }
+    if (!cand_call || !exhaust_addr) {
+        out->fail_step = 11U; return 0;
+    }
+
+    // Verify Task::~Task CALL at exhaust_addr + 7
+    uintptr_t dtor_call_addr = 0;
+    size_t ex_off = (size_t)(exhaust_addr - try_addr);
+    for (size_t i = ex_off; i < ex_off + 16U && i < try_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(try_code + i, try_len - i, &ins) || ins.len == 0) break;
+        if (ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = try_addr + i + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == dtor_addr) { dtor_call_addr = try_addr + i; break; }
+        }
+        i += ins.len;
+    }
+    if (!dtor_call_addr) {
+        out->fail_step = 12U; return 0;
+    }
+
+    // No-interior-target check across tryObtainingTask for (pre_addr, loop_head)
+    size_t toff = 0;
+    while (toff < try_len) {
+        X86Insn ins;
+        if (!x86_decode_insn(try_code + toff, try_len - toff, &ins) || ins.len == 0) break;
+        if (ins.is_branch && ins.has_imm) {
+            uintptr_t tgt = try_addr + toff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt > pre_addr && tgt < loop_head) {
+                out->fail_step = 13U; return 0;
+            }
+        }
+        toff += ins.len;
+    }
+
+    // 5. Verify canExecutePlantTask: RIP-rel EntityPrototype vector + first collision CALL
+    uintptr_t first_coll_call = 0;
+    int saw_proto_vec = 0;
+    size_t coff = 0;
+    while (coff < can_len) {
+        X86Insn ins;
+        if (!x86_decode_insn(can_code + coff, can_len - coff, &ins) || ins.len == 0) break;
+        if (can_code[coff] == 0x48 && coff + 7 <= can_len &&
+            can_code[coff + 1] == 0x8b && (can_code[coff + 2] & 0xc7) == 0x05) {
+            int32_t disp32 = 0;
+            memcpy(&disp32, can_code + coff + 3, 4);
+            uintptr_t ref = can_addr + coff + 7U + (uintptr_t)(intptr_t)disp32;
+            if (ref == ent_proto_vec) saw_proto_vec = 1;
+        }
+        if (ins.op == 0xe8 && ins.has_imm && !first_coll_call) {
+            uintptr_t tgt = can_addr + coff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == surf_addr) { first_coll_call = can_addr + coff; break; }
+        }
+        coff += ins.len;
+    }
+    if (!saw_proto_vec || !first_coll_call) {
+        out->fail_step = 14U; return 0;
+    }
+
+    // 6. Verify Surface::collideWithEntityPredicate calls getAABB and advancedTileCollidePredicate
+    int saw_aabb = 0, saw_tile = 0;
+    size_t soff = 0;
+    while (soff < surf_len) {
+        X86Insn ins;
+        if (!x86_decode_insn(surf_code + soff, surf_len - soff, &ins) || ins.len == 0) break;
+        if (ins.op == 0xe8 && ins.has_imm) {
+            uintptr_t tgt = surf_addr + soff + ins.len + (uintptr_t)(intptr_t)ins.imm;
+            if (tgt == aabb_addr) saw_aabb = 1;
+            if (tgt == tile_addr) saw_tile = 1;
+        }
+        soff += ins.len;
+    }
+    if (!saw_aabb || !saw_tile) {
+        out->fail_step = 15U; return 0;
+    }
+
+    // 7. Verify advancedTileCollidePredicate references CollisionMaskIndex::indexToCollisionMask
+    int saw_cmask = 0;
+    size_t tioff = 0;
+    while (tioff < tile_len) {
+        X86Insn ins;
+        if (!x86_decode_insn(tile_code + tioff, tile_len - tioff, &ins) || ins.len == 0) break;
+        if (tile_code[tioff] == 0x48 && tioff + 7 <= tile_len &&
+            tile_code[tioff + 1] == 0x8b && (tile_code[tioff + 2] & 0xc7) == 0x05) {
+            int32_t disp32 = 0;
+            memcpy(&disp32, tile_code + tioff + 3, 4);
+            uintptr_t ref = tile_addr + tioff + 7U + (uintptr_t)(intptr_t)disp32;
+            if (ref == cmask_vec) { saw_cmask = 1; break; }
+        }
+        tioff += ins.len;
+    }
+    if (!saw_cmask) {
+        out->fail_step = 16U; return 0;
+    }
+
+    out->upd_addr             = upd_addr;
+    out->upd_len              = upd_len;
+    out->upd_steal            = 6U;
+    out->upd_phase_call_addr  = upd_phase_call;
+    out->upd_done_call_addr   = upd_done_call;
+    out->try_addr             = try_addr;
+    out->try_len              = try_len;
+    out->pre_addr             = pre_addr;
+    out->loop_head_addr       = loop_head;
+    out->cand_call_addr       = cand_call;
+    out->exhaust_addr         = exhaust_addr;
+    out->task_dtor_call_addr  = dtor_call_addr;
+    out->task_dtor_addr       = dtor_addr;
+    out->pre_len              = 7U;
+    memcpy(out->pre_orig, k_pre, 7U);
+    out->can_addr             = can_addr;
+    out->can_len              = can_len;
+    out->first_coll_call_addr = first_coll_call;
+    out->surf_coll_addr       = surf_addr;
+    out->surf_coll_len        = surf_len;
+    out->tile_coll_addr       = tile_addr;
+    out->tile_coll_len        = tile_len;
+    out->ent_collide_addr     = ecol_addr;
+    out->ent_collide_len      = ecol_len;
+    out->as_ghost_addr        = ghst_addr;
+    out->as_ghost_len         = ghst_len;
+    out->get_aabb_addr        = aabb_addr;
+    out->get_aabb_len         = aabb_len;
+    out->vptr_plant           = vptr_plant;
+    out->vptr_tree            = vptr_tree;
+    out->ent_proto_vec        = ent_proto_vec;
+    out->cmask_vec            = cmask_vec;
+    out->valid                = 1U;
+    out->fail_step            = 0U;
+    return 1;
+}
+
+static int fa_decode_agt_idle(void) {
+    static const uint8_t k_bid[20] = {
+        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
+        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
+    };
+    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    const SymEntry *s_upd  = fa_sym_find_exact("_ZN17AgriculturalTower6updateEv");
+    const SymEntry *s_try  = fa_sym_find_exact("_ZN17AgriculturalTower16tryObtainingTaskEv");
+    const SymEntry *s_can  = fa_sym_find_exact("_ZNK17AgriculturalTower19canExecutePlantTaskERKNS_4TaskE");
+    const SymEntry *s_surf = fa_sym_find_exact("_ZNK7Surface26collideWithEntityPredicateERK11BoundingBoxRK13CollisionMaskRKSt8functionIFbPK6EntityEESD_");
+    const SymEntry *s_tile = fa_sym_find_exact("_Z28advancedTileCollidePredicateIK6EntityEPT_PK12AdvancedTileRK11BoundingBoxRK13CollisionMaskRKSt8functionIFbS3_EESH_");
+    const SymEntry *s_ecol = fa_sym_find_exact("_ZNK6Entity7collideERK11BoundingBox");
+    const SymEntry *s_ghst = fa_sym_find_exact("_ZNK6Entity13asEntityGhostEv");
+    const SymEntry *s_aabb = fa_sym_find_exact("_ZNK11BoundingBox7getAABBEv");
+    const SymEntry *s_dtor = fa_sym_find_exact("_ZN17AgriculturalTower4TaskD2Ev");
+    if (!s_upd || !s_try || !s_can || !s_surf || !s_tile ||
+        !s_ecol || !s_ghst || !s_aabb || !s_dtor) {
+        memset(&fa_agt_idle, 0, sizeof(fa_agt_idle));
+        fa_agt_idle.build_id_ok = (uint8_t)(bid_ok ? 1U : 0U);
+        fa_agt_idle.fail_step = 1U;
+        return 0;
+    }
+    return fa_agt_decode_buf(
+        bid_ok,
+        (const uint8_t *)(exe_load_bias + s_upd->start),  (size_t)(s_upd->end  - s_upd->start),  exe_load_bias + s_upd->start,
+        (const uint8_t *)(exe_load_bias + s_try->start),  (size_t)(s_try->end  - s_try->start),  exe_load_bias + s_try->start,
+        (const uint8_t *)(exe_load_bias + s_can->start),  (size_t)(s_can->end  - s_can->start),  exe_load_bias + s_can->start,
+        (const uint8_t *)(exe_load_bias + s_surf->start), (size_t)(s_surf->end - s_surf->start), exe_load_bias + s_surf->start,
+        (const uint8_t *)(exe_load_bias + s_tile->start), (size_t)(s_tile->end - s_tile->start), exe_load_bias + s_tile->start,
+        (const uint8_t *)(exe_load_bias + s_ecol->start), (size_t)(s_ecol->end - s_ecol->start), exe_load_bias + s_ecol->start,
+        (const uint8_t *)(exe_load_bias + s_ghst->start), (size_t)(s_ghst->end - s_ghst->start), exe_load_bias + s_ghst->start,
+        (const uint8_t *)(exe_load_bias + s_aabb->start), (size_t)(s_aabb->end - s_aabb->start), exe_load_bias + s_aabb->start,
+        exe_load_bias + s_dtor->start,
+        fa_agt_ztv_plant_addr, fa_agt_ztv_plant_size,
+        fa_agt_ztv_tree_addr,  fa_agt_ztv_tree_size,
+        fa_agt_ent_proto_list_addr, fa_agt_ent_proto_list_size,
+        fa_agt_cmask_list_addr, fa_agt_cmask_list_size,
+        exe_r_start, exe_r_end, exe_r_count,
+        &fa_agt_idle);
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -6521,6 +6823,9 @@ static void fa_factorio_discover(void) {
     if (cfg_tl_schedule > 0) {
         (void)fa_decode_tl_schedule();
     }
+    if (cfg_agt_idle > 0) {
+        (void)fa_decode_agt_idle();
+    }
     if (cfg_ins_motion > 0) {
         if (!fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
             (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
@@ -6841,6 +7146,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       (unsigned)fa_tl_sched.valid,
                       (unsigned)fa_tl_sched.build_id_ok,
                       (unsigned)fa_tl_sched.fail_step);
+    }
+    if (cfg_agt_idle > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "agt_idle:req=%d,on=%d(reason=%u,v=%u,bid=%u,err=%u)",
+                      cfg_agt_idle, agt_idle_active,
+                      (unsigned)agt_idle_inactive_reason,
+                      (unsigned)fa_agt_idle.valid,
+                      (unsigned)fa_agt_idle.build_id_ok,
+                      (unsigned)fa_agt_idle.fail_step);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

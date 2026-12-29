@@ -1413,4 +1413,62 @@ static void fa_tl_schedule_atfork_child(void);
 static void install_tl_schedule_detour(void);
 static void fa_tl_schedule_format_stats(char *buf, size_t cap);
 
+// Agricultural tower idle searches (FA_AGT_IDLE)
+static int      cfg_agt_idle = 0;               // 0=off, 1=live, 2=shadow, 3=census, 4=identity
+static int      agt_idle_active = 0;
+static uint8_t  agt_idle_inactive_reason = 0U;  // 0=ok/unreq, 1=invalid_mode, 2=discover_fail, 3=install_fail
+
+static uintptr_t fa_agt_ztv_plant_addr = 0;
+static size_t    fa_agt_ztv_plant_size = 0;
+static uintptr_t fa_agt_ztv_tree_addr = 0;
+static size_t    fa_agt_ztv_tree_size = 0;
+static uintptr_t fa_agt_ent_proto_list_addr = 0;
+static size_t    fa_agt_ent_proto_list_size = 0;
+static uintptr_t fa_agt_cmask_list_addr = 0;
+static size_t    fa_agt_cmask_list_size = 0;
+
+typedef struct {
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uint8_t   upd_steal;
+    uintptr_t upd_phase_call_addr;
+    uintptr_t upd_done_call_addr;
+    uintptr_t try_addr;
+    size_t    try_len;
+    uintptr_t pre_addr;
+    uintptr_t loop_head_addr;
+    uintptr_t cand_call_addr;
+    uintptr_t exhaust_addr;
+    uintptr_t task_dtor_call_addr;
+    uintptr_t task_dtor_addr;
+    uint8_t   pre_orig[16];
+    uint8_t   pre_len;
+    uintptr_t can_addr;
+    size_t    can_len;
+    uintptr_t first_coll_call_addr;
+    uintptr_t surf_coll_addr;
+    size_t    surf_coll_len;
+    uintptr_t tile_coll_addr;
+    size_t    tile_coll_len;
+    uintptr_t ent_collide_addr;
+    size_t    ent_collide_len;
+    uintptr_t as_ghost_addr;
+    size_t    as_ghost_len;
+    uintptr_t get_aabb_addr;
+    size_t    get_aabb_len;
+    uintptr_t vptr_plant;
+    uintptr_t vptr_tree;
+    uintptr_t ent_proto_vec;
+    uintptr_t cmask_vec;
+    uint8_t   valid;
+    uint8_t   build_id_ok;
+    uint8_t   fail_step;
+} FaAgtIdleInfo;
+
+static FaAgtIdleInfo fa_agt_idle;
+
+static void fa_agt_idle_atfork_child(void);
+static void install_agt_idle_detour(void);
+static void fa_agt_idle_format_stats(char *buf, size_t cap);
+
 #endif

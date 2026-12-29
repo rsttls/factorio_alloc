@@ -127,6 +127,8 @@ suite_quick() {
     run "craft_mid FA_SYM=0"                  300 libfa_test.so $T FA_SYM=0 -- $B/craft_mid
     run "tl_schedule"                         300 libfa_test.so $T -- $B/tl_schedule
     run "tl_schedule FA_SYM=0"                300 libfa_test.so $T FA_SYM=0 -- $B/tl_schedule
+    run "agt_idle"                            300 libfa_test.so $T -- $B/agt_idle
+    run "agt_idle FA_SYM=0"                   300 libfa_test.so $T FA_SYM=0 -- $B/agt_idle
     run "eol_sort"                            300 libfa_test.so $T -- $B/eol_sort
     run "layout"                     300 libfa_test.so $T -- $B/layout
     run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
@@ -199,6 +201,7 @@ suite_full() {
         run "$lib detours_cb"                     300 $lib $T -- $B/detours_cb
         run "$lib ins_motion"                     300 $lib $T -- $B/ins_motion
         run "$lib tl_schedule"                    300 $lib $T -- $B/tl_schedule
+        run "$lib agt_idle"                       300 $lib $T -- $B/agt_idle
     done
 }
 

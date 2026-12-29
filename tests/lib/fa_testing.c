@@ -866,3 +866,38 @@ FA_TEST_HOOK uint32_t fa_test_craft_mid_walk(
     fa_eol_syms.crafting_upd = saved_fur;
     return n;
 }
+
+#if defined(__x86_64__)
+__attribute__((visibility("default")))
+int fa_test_agt_decode_radius(uint64_t bits, int32_t *out_r) {
+    return fa_agt_decode_radius_i32(bits, out_r);
+}
+
+__attribute__((visibility("default")))
+int fa_test_agt_mask_matches(const uint8_t *xm, const uint8_t *ym) {
+    return fa_agt_mask_matches(xm, ym);
+}
+
+__attribute__((visibility("default")))
+void fa_test_agt_probe(
+    const uint8_t *E, const uint8_t *T, uint64_t N64, uint32_t start32,
+    const FaAgtIdleInfo *info, uint64_t *out_k, uint64_t *out_last_center,
+    uint8_t *out_stop_reason)
+{
+    FaAgtProbeDiag d;
+    FaAgtProbeRet r = fa_agt_probe_pure(E, T, N64, start32, info, &d);
+    if (out_k) *out_k = r.k;
+    if (out_last_center) *out_last_center = r.last_center;
+    if (out_stop_reason) *out_stop_reason = d.stop_reason;
+}
+
+__attribute__((visibility("default")))
+uintptr_t fa_test_agt_emit_preheader_stub(
+    uint8_t *buf, size_t cap,
+    uintptr_t helper_fn,
+    uintptr_t loop_head,
+    uintptr_t exhaust_addr)
+{
+    return fa_agt_emit_preheader_stub(buf, cap, helper_fn, loop_head, exhaust_addr);
+}
+#endif

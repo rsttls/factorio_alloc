@@ -209,6 +209,18 @@ static void sym_init(void) {
             } else if (strcmp(oname, "_ZTVZN20TransportLineManager6updateEjE13ThreadContext") == 0 && syms[i].st_size >= 64U) {
                 fa_tl_ctx_ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
                 fa_tl_ctx_ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV5Plant") == 0 && syms[i].st_size >= 0xca8U) {
+                fa_agt_ztv_plant_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_agt_ztv_plant_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTV4Tree") == 0 && syms[i].st_size >= 0xca8U) {
+                fa_agt_ztv_tree_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_agt_ztv_tree_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZN13PrototypeListI15EntityPrototypeE16indexToPrototypeE") == 0 && syms[i].st_size == 24U) {
+                fa_agt_ent_proto_list_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_agt_ent_proto_list_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZN18CollisionMaskIndex20indexToCollisionMaskE") == 0 && syms[i].st_size == 24U) {
+                fa_agt_cmask_list_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_agt_cmask_list_size = (size_t)syms[i].st_size;
             }
             if (fa_inv.nvtable < 16U &&
                 (strcmp(oname, "_ZTV9Inventory") == 0 ||

@@ -63,4 +63,5 @@
 #include "src/fa_radar_scan.c"
 #include "src/fa_craft.c"
 #include "src/fa_tl_schedule.c"
+#include "src/fa_agt_idle.c"
 #include "src/fa_alloc.c"

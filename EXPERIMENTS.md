@@ -1057,3 +1057,37 @@ Implemented opt-in `FA_TL_SCHEDULE` (`0`=off, `1`=live bounded suffix promotion,
 | **Geomean** | **-0.02%** | **+0.08%** | — | **-0.80%** | **+0.43%** | — |
 
 - **Verdict: PROMISING (keep opt-in for now, strong candidate for `FA_TL_SCHED_WIN`/`THRESH` tuning or `part64`).** Deterministic and cross-host identical (12/12 `Intel == AMD`). Matches the Stage 1 offline prediction closely on `abucnasty` (`-34.0 us` actual vs `-38.5 us` predicted on Intel; `-66.7 us` / `-8.95%` TL and `+0.83%` UPS on AMD). Overall geomean is `+0.08%` Intel / `+0.43%` AMD. Kept strictly opt-in (`cfg_tl_schedule = 0`, NOT in `FA_ALL_OPT` or `FA_RELAXED`) pending user decision on committing, tuning, or widening to `part64`.
+
+## Exp 35 — `FA_AGT_IDLE` Stage 1: Census & Shadow (Intel `20261229T091333Z-706899d4ec03`)
+
+Implemented opt-in `FA_AGT_IDLE` (`0=off`, `1=live`, `2=shadow`, `3=census`, `4=identity`; NOT in `FA_ALL_OPT` or `FA_RELAXED`) with zero-hardcoded-VA decoder (`fa_agt_decode_buf` / `fa_decode_agt_idle`), pure IEEE-754 integer radius decode, exact collision mask matcher, bounded spatial probe (`Plant` & `Tree` vtables only, `max_cells=9`, `max_conns=4`), and preheader stub at `0x296a5c5..0x296a5cc` in `AgriculturalTower::tryObtainingTask`.
+
+- **Local verification:** `make`, `make PORTABLE_ARCH=x86-64 portable`, and all 6 test `.so`s (`libfa_release.so`, `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `libfa_v3.so`, `libfa_v4.so`) + `tests/build/agt_idle` built cleanly with `-Wall -Wextra -Werror`. All 8 `.so`s passed `tests/check_prologue.sh`. `tests/build/agt_idle` passed under `libfa_test.so` (`FA_SYM=1` and `FA_SYM=0`), `libfa_ubsan.so`, and `libfa_clang.so`.
+- **Stage 1 Intel (`1×1000`, all 4 saves, `FA_ALL_OPT=1 FA_RELAXED=1 FA_STATS=2`, `--timings all`):** 8/8 complete, 100% checksum match. Decoder passed on Factorio 2.1.28: `agt_idle:on=1(reason=0,v=1,bid=1,err=0)`.
+- **Shadow verification (mode 2):** **0 mismatches** across all 4 saves (`ver_rej` = 100% of predicted rejections, `ver_cont` = 100% of non-empty continuations).
+
+| Save | `seeds` | `sum_N` | `sum_k` | `cand` | `sum_k/cand` | `first_coll_hit` | `probe_cyc` | `cand_cyc` | `ver_rej` | `mismatch` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| clux | 10,519 | 504,912 | 165,322 | 459,490 | **36.0%** | 93.5% | 27.7M | 91.4M | 165,322 | **0** |
+| abucnasty | 12,421 | 596,208 | 226,989 | 554,370 | **40.9%** | 95.1% | 34.7M | 106.9M | 226,989 | **0** |
+| 8M-ammo | 17,277 | 829,296 | 305,037 | 723,224 | **42.2%** | 99.1% | 48.2M | 131.7M | 305,037 | **0** |
+| 8M-prom | 19,740 | 947,520 | 332,334 | 836,417 | **39.7%** | 97.0% | 54.2M | 156.9M | 332,334 | **0** |
+
+- **Top `unknown_vptr` early stops (preventing longer prefixes):** `UndergroundBelt` (`0x3f2b780`, #1 on all 4 saves), `ElectricPole` (`0x3e83130`), `Inserter` (`0x3eb20c8`), `AgriculturalTower` (`0x3e46448`), `TransportBelt` (`0x3f248d0`), `ResourceEntity` (`0x3ef7ef8`).
+
+## Exp 36 — `FA_AGT_IDLE` Stage 2: Live Benchmarks (Intel `20261229T091802Z-8b4853692e47`)
+
+`2×1500` ticks, `FA_STATS=0`, `--timings all`, all 4 saves, `FA_ALL_OPT=1 FA_RELAXED=1` + `FA_AGT_IDLE=0` (`base`), `4` (`id`), `1` (`live`, v1 `Plant` + `Tree` only).
+
+- **Determinism:** **100% checksum match** — 24/24 Intel (`rep 1 == rep 2`, `live == id == base`).
+
+| Save | `base` UPS | `id` UPS delta | `live` UPS delta | `base` AGT (µs) | `id` AGT (µs) | `live` AGT (µs) | AGT delta | AGT share |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| clux | 105.21 | +0.03% | +0.02% | 110.40 | 111.44 | 110.22 | -0.16% | 1.18% |
+| abucnasty | 168.00 | +0.15% | +0.07% | 87.98 | 88.11 | **86.57** | **-1.60%** | 1.51% |
+| 8M-ammo | 214.76 | -0.00% | +0.02% | 188.59 | 190.00 | **185.67** | **-1.54%** | 4.21% |
+| 8M-prom | 70.15 | +0.02% | +0.01% | 222.05 | 222.50 | **219.84** | **-1.00%** | 1.58% |
+| **Geomean** | — | **+0.05%** | **+0.03%** | — | — | — | — | — |
+
+- **Verdict: CORRECT & CLEAN (keep opt-in, NOT committed).** `FA_AGT_IDLE` v1 (`Plant` + `Tree` only) is 100% deterministic (0 shadow mismatches, 24/24 Intel checksum match) and trims `AgriculturalTower` by `-1.0%` to `-1.6%` (`-1.4` to `-2.9 us/tick`), but whole-game UPS impact is within noise (`+0.03%` geomean) because `unknown_vptr` (`UndergroundBelt`, `ElectricPole`, `Inserter`, `AgriculturalTower`, `TransportBelt`, `ResourceEntity`) stops prefixes early on 70–80% of seeds. Next step (if pursuing further): whitelist verified pure vtables and/or measure AMD.
+
