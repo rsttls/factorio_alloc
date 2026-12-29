@@ -79,6 +79,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks, an update function with any other call, jump or memory access is refused |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
+| `radar_scan` | BMI2 differential checks of scan modes and the persistent radar queue against an independent ring walk. Includes changing pending bits, chart resets and identity, holes, ties, eviction, synthetic hook execution, partial install rejection and shadow mismatch fallback. |
 
 `random_single` and `random_threads` keep every live block in a shadow model
 ordered by address. Each new block is checked against its neighbours, so two
@@ -86,6 +87,16 @@ live blocks that overlap are reported the moment the second one is returned.
 Every block is filled with a seeded pattern over its whole usable size and
 verified before it is freed or reallocated. A failing run prints its seed, for example
 `random_single 123 1000000`, and the same seed reproduces it.
+
+## Optional headless radar check
+
+After building the allocator with `make` from the repository root, run the following command from that directory on a BMI2 CPU with a local Linux 2.1.28 headless installation.
+
+```bash
+./tests/radar_queue.sh /path/to/factorio
+```
+
+Pass the directory containing `bin/x64/factorio` and `data`. An optional second argument selects a different built library. The script runs an isolated offline scenario with three radars, overlapping coverage, an uncharted chunk and a chart reset. It compares every sector event by tick, radar ID and chunk against unmodified Factorio in both shadow and live modes. It checks that the queue was exercised and removes the temporary scenario and logs on exit. No game files are downloaded or distributed.
 
 ## GitHub Actions
 
