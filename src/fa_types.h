@@ -1314,4 +1314,103 @@ static void fa_craft_mid_atfork_child(void);
 static void install_radar_scan_detour(void);
 static void fa_radar_scan_format_stats(char *buf, size_t cap);
 
+// Transport-line group scheduling (FA_TL_SCHEDULE)
+static int      cfg_tl_schedule = 0;       // 0=off, 1=live, 2=shadow/audit/replay, 3=census, 4=two-bank identity
+static uint32_t cfg_tl_sched_win = 256U;   // FA_TL_SCHED_WIN, clamped [1, 256]
+static uint32_t cfg_tl_sched_thresh = 64U; // FA_TL_SCHED_THRESH, clamped [1, 65536]
+static int      tl_schedule_active = 0;
+static uint8_t  tl_schedule_inactive_reason = 0U; // 0=ok/unreq, 1=invalid_mode, 2=discover_fail, 3=install_fail
+
+static uintptr_t fa_tl_mgr_ztv_addr = 0;
+static size_t    fa_tl_mgr_ztv_size = 0;
+static uintptr_t fa_tl_ctx_ztv_addr = 0;
+static size_t    fa_tl_ctx_ztv_size = 0;
+
+typedef struct {
+    uintptr_t prep_addr;
+    size_t    prep_len;
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uintptr_t fin_addr;
+    size_t    fin_len;
+    uintptr_t out_fin_addr;
+    size_t    out_fin_len;
+    uintptr_t dispatch_addr;
+    size_t    dispatch_len;
+    uintptr_t vec_resize_addr;
+    size_t    vec_resize_len;
+    uintptr_t mt_runner_addr;
+    size_t    mt_runner_len;
+    uintptr_t mt_runner_prep_ret;
+    uintptr_t mt_task_addr;
+    size_t    mt_task_len;
+    uintptr_t st_runner_addr;
+    size_t    st_runner_len;
+    uintptr_t vptr_mgr;
+    uintptr_t vptr_ctx;
+    uint8_t   prep_steal;
+    uint8_t   upd_steal;
+    uint8_t   fin_steal;
+    uintptr_t select_addr;
+    uintptr_t select_resume;
+    uint8_t   select_len;
+    uint8_t   select_orig[24];
+    uintptr_t post_addr;
+    uintptr_t post_resume;
+    uint8_t   post_len;
+    uint8_t   post_orig[16];
+    uint32_t  mgr_map_off;
+    uint32_t  mgr_all_cnt_off;
+    uint32_t  mgr_act_beg_off;
+    uint32_t  mgr_act_end_off;
+    uint32_t  mgr_act_cap_off;
+    uint32_t  mgr_common_ctx_off;
+    uint32_t  mgr_req_cnt_off;
+    uint32_t  mgr_remerge_off;
+    uint32_t  mgr_upd_in_prog_off;
+    uint32_t  mgr_out_beg_off;
+    uint32_t  mgr_out_end_off;
+    uint32_t  mgr_out_cap_off;
+    uint32_t  mgr_claim_off;
+    uint32_t  map_tick_off;
+    uint32_t  grp_ctx_off;
+    uint32_t  grp_mgr_off;
+    uint32_t  grp_all_cnt_off;
+    uint32_t  grp_all_sent_off;
+    uint32_t  grp_order_off;
+    uint32_t  grp_dirty_off;
+    uint32_t  grp_act_cnt_off;
+    uint32_t  grp_act_sent_off;
+    uint32_t  grp_cursor_off;
+    uint32_t  line_all_hook_off;
+    uint32_t  line_act_hook_off;
+    uint32_t  line_grp_off;
+    uint32_t  line_out_conn_off;
+    uint32_t  line_in_conn_off;
+    uint32_t  line_out_split_off;
+    uint32_t  line_in_split_off;
+    uint32_t  line_side_beg_off;
+    uint32_t  line_side_end_off;
+    uint32_t  out_stride;
+    uint32_t  out_act_beg_off;
+    uint32_t  out_act_end_off;
+    uint32_t  out_fin_cnt_off;
+    uint32_t  out_pair_beg_off;
+    uint32_t  out_pair_end_off;
+    uint32_t  action_stride;
+    uint32_t  pair_stride;
+    int32_t   slot_ctx_vptr;
+    int32_t   slot_out_ptr;
+    int32_t   slot_mgr_ptr;
+    uint8_t   valid;
+    uint8_t   build_id_ok;
+    uint8_t   fail_step;
+} FaTlScheduleInfo;
+
+static FaTlScheduleInfo fa_tl_sched;
+
+static void fa_tl_schedule_atfork_child(void);
+static void install_tl_schedule_detour(void);
+static void fa_tl_schedule_format_stats(char *buf, size_t cap);
+
 #endif

@@ -107,6 +107,10 @@ static void sym_init(void) {
     fa_elec_es_ztv_size = 0;
     fa_recipe_list_obj_addr = 0;
     fa_recipe_list_obj_size = 0;
+    fa_tl_mgr_ztv_addr = 0;
+    fa_tl_mgr_ztv_size = 0;
+    fa_tl_ctx_ztv_addr = 0;
+    fa_tl_ctx_ztv_size = 0;
     fa_dyn.vt_tbelt = 0;
     fa_dyn.vt_ubelt = 0;
     fa_dyn.vt_splitter = 0;
@@ -199,6 +203,12 @@ static void sym_init(void) {
                 fa_dyn.vt_logi_container = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZTV15BeaconPrototype") == 0 && syms[i].st_size >= 24U) {
                 fa_en_lazy.beacon_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
+            } else if (strcmp(oname, "_ZTV20TransportLineManager") == 0 && syms[i].st_size >= 40U) {
+                fa_tl_mgr_ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_tl_mgr_ztv_size = (size_t)syms[i].st_size;
+            } else if (strcmp(oname, "_ZTVZN20TransportLineManager6updateEjE13ThreadContext") == 0 && syms[i].st_size >= 64U) {
+                fa_tl_ctx_ztv_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_tl_ctx_ztv_size = (size_t)syms[i].st_size;
             }
             if (fa_inv.nvtable < 16U &&
                 (strcmp(oname, "_ZTV9Inventory") == 0 ||

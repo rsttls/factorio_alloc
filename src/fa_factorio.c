@@ -5580,6 +5580,401 @@ static int fa_decode_ins_motion(const uint8_t *upd_code, size_t upd_len, uintptr
     return 1;
 }
 
+// ============================================================================
+// Transport-line group scheduling decoder (FA_TL_SCHEDULE)
+// Zero-hardcoded-VA validation for Factorio 2.1.28 Linux ELF.
+// ============================================================================
+
+static int fa_tl_is_in_ranges(uintptr_t addr, size_t need,
+                              const uintptr_t *starts, const uintptr_t *ends, int count) {
+    if (!addr || count <= 0) return 0;
+    for (int i = 0; i < count; i++) {
+        if (addr >= starts[i] && addr < ends[i] && need <= (size_t)(ends[i] - addr)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static size_t fa_tl_prologue_steal(const uint8_t *code, size_t len) {
+    size_t pos = 0;
+    while (pos < 14U && pos < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) return 0;
+        if (ins.is_rip_rel) return 0;
+        // Reject relative branches/calls in stolen prologue
+        if (ins.op_class == 1 && (ins.op == 0xe8 || ins.op == 0xe9 || ins.op == 0xeb ||
+            (ins.op >= 0x70 && ins.op <= 0x7f))) return 0;
+        if (ins.op_class == 2 && (ins.op >= 0x80 && ins.op <= 0x8f)) return 0;
+        pos += ins.len;
+    }
+    return (pos >= 14U && pos <= 24U) ? pos : 0;
+}
+
+static int fa_decode_tl_schedule_buf(
+    int build_id_ok,
+    const uint8_t *prep_code, size_t prep_len, uintptr_t prep_addr,
+    const uint8_t *upd_code,  size_t upd_len,  uintptr_t upd_addr,
+    const uint8_t *fin_code,  size_t fin_len,  uintptr_t fin_addr,
+    const uint8_t *ofin_code, size_t ofin_len, uintptr_t ofin_addr,
+    const uint8_t *disp_code, size_t disp_len, uintptr_t disp_addr,
+    const uint8_t *resz_code, size_t resz_len, uintptr_t resz_addr,
+    const uint8_t *mtr_code,  size_t mtr_len,  uintptr_t mtr_addr,
+    const uint8_t *mtt_code,  size_t mtt_len,  uintptr_t mtt_addr,
+    const uint8_t *str_code,  size_t str_len,  uintptr_t str_addr,
+    uintptr_t mgr_ztv_addr, size_t mgr_ztv_size,
+    uintptr_t ctx_ztv_addr, size_t ctx_ztv_size,
+    const uintptr_t *r_starts, const uintptr_t *r_ends, int r_count,
+    const uintptr_t *x_starts, const uintptr_t *x_ends, int x_count,
+    FaTlScheduleInfo *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->build_id_ok = (uint8_t)(build_id_ok ? 1U : 0U);
+
+    // Step 1: Validate symbols, build ID, and vtables
+    if (!build_id_ok) { out->fail_step = 1U; return 0; }
+    if (!prep_code || prep_len < 64U || !prep_addr ||
+        !upd_code  || upd_len  < 0x100U || !upd_addr ||
+        !fin_code  || fin_len  < 32U || !fin_addr ||
+        !ofin_code || ofin_len < 32U || !ofin_addr ||
+        !disp_code || disp_len < 64U || !disp_addr ||
+        !resz_code || resz_len < 16U || !resz_addr ||
+        !mtr_code  || mtr_len  < 64U || !mtr_addr ||
+        !mtt_code  || mtt_len  < 32U || !mtt_addr ||
+        !str_code  || str_len  < 32U || !str_addr) {
+        out->fail_step = 1U;
+        return 0;
+    }
+    if (!mgr_ztv_addr || mgr_ztv_size < 40U || !ctx_ztv_addr || ctx_ztv_size < 64U) {
+        out->fail_step = 1U;
+        return 0;
+    }
+    if (!fa_tl_is_in_ranges(mgr_ztv_addr, 40U, r_starts, r_ends, r_count) ||
+        !fa_tl_is_in_ranges(ctx_ztv_addr, 64U, r_starts, r_ends, r_count)) {
+        out->fail_step = 1U;
+        return 0;
+    }
+
+    uintptr_t slot_prep = 0, slot_upd = 0, slot_fin = 0;
+    memcpy(&slot_prep, (const void *)(mgr_ztv_addr + 0x10U), 8);
+    memcpy(&slot_upd,  (const void *)(mgr_ztv_addr + 0x18U), 8);
+    memcpy(&slot_fin,  (const void *)(mgr_ztv_addr + 0x20U), 8);
+    if (slot_prep != prep_addr || slot_upd != upd_addr || slot_fin != fin_addr) {
+        out->fail_step = 2U;
+        return 0;
+    }
+    for (size_t off = 0x10U; off <= 0x28U; off += 8U) {
+        uintptr_t fn = 0;
+        memcpy(&fn, (const void *)(ctx_ztv_addr + off), 8);
+        if (!fa_tl_is_in_ranges(fn, 1U, x_starts, x_ends, x_count)) {
+            out->fail_step = 2U;
+            return 0;
+        }
+    }
+
+    out->prep_addr = prep_addr; out->prep_len = prep_len;
+    out->upd_addr  = upd_addr;  out->upd_len  = upd_len;
+    out->fin_addr  = fin_addr;  out->fin_len  = fin_len;
+    out->out_fin_addr = ofin_addr; out->out_fin_len = ofin_len;
+    out->dispatch_addr = disp_addr; out->dispatch_len = disp_len;
+    out->vec_resize_addr = resz_addr; out->vec_resize_len = resz_len;
+    out->mt_runner_addr = mtr_addr; out->mt_runner_len = mtr_len;
+    out->mt_task_addr = mtt_addr; out->mt_task_len = mtt_len;
+    out->st_runner_addr = str_addr; out->st_runner_len = str_len;
+    out->vptr_mgr = mgr_ztv_addr + 0x10U;
+    out->vptr_ctx = ctx_ztv_addr + 0x10U;
+
+    // Step 2: Validate prologues
+    out->prep_steal = (uint8_t)fa_tl_prologue_steal(prep_code, prep_len);
+    out->upd_steal  = (uint8_t)fa_tl_prologue_steal(upd_code, upd_len);
+    out->fin_steal  = (uint8_t)fa_tl_prologue_steal(fin_code, fin_len);
+    if (out->prep_steal < 14U || out->upd_steal < 14U || out->fin_steal < 14U) {
+        out->fail_step = 3U;
+        return 0;
+    }
+
+    // Step 3: Validate TransportLineManager::prepare W dataflow
+    // Expect mov %edx, -0xb4(%rbp) (89 95 4c ff ff ff) near entry, and ONLY one
+    // reference to -0xb4(%rbp) later: mov -0xb4(%rbp), %esi (8b b5 4c ff ff ff)
+    // right before cmp %rsi, %rcx / lea 0x88(%rbx), %rdi / call resize.
+    int32_t w_slot = 0;
+    size_t w_store_pos = 0;
+    int w_load_count = 0;
+    int found_xchg = 0, found_resize_call = 0, found_upd_flag = 0;
+    for (size_t pos = 0; pos < prep_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(prep_code + pos, prep_len - pos, &ins) || ins.len == 0) break;
+        if (w_store_pos == 0 && pos < 48U && ins.len == 6U &&
+            prep_code[pos] == 0x89 && prep_code[pos + 1] == 0x95) {
+            memcpy(&w_slot, prep_code + pos + 2, 4);
+            w_store_pos = pos + ins.len;
+        } else if (w_store_pos != 0 && ins.mem_base == 5 && ins.has_disp && ins.disp == w_slot) {
+            // Must be mov w_slot(%rbp), %esi (8b b5 disp32)
+            if (ins.len == 6U && prep_code[pos] == 0x8b && prep_code[pos + 1] == 0xb5) {
+                w_load_count++;
+                // Verify call to vector<MultithreadingOutput>::resize within next 24 bytes
+                for (size_t k = pos + ins.len; k < prep_len && k < pos + 32U; ) {
+                    X86Insn ki;
+                    if (!x86_decode_insn(prep_code + k, prep_len - k, &ki) || ki.len == 0) break;
+                    if (ki.op_class == 1 && ki.op == 0xe8) {
+                        uintptr_t target = (uintptr_t)((int64_t)(prep_addr + k + ki.len) + (int64_t)ki.imm);
+                        if (target == resz_addr) found_resize_call = 1;
+                        break;
+                    }
+                    k += ki.len;
+                }
+            } else {
+                // Unexpected extra read or write of W slot
+                out->fail_step = 4U;
+                return 0;
+            }
+        }
+        // xchg %rax, 0xc0(%rbx) => 48 87 83 c0 00 00 00
+        if (ins.len == 7U && prep_code[pos] == 0x48 && prep_code[pos + 1] == 0x87 &&
+            prep_code[pos + 2] == 0x83) {
+            uint32_t disp = 0;
+            memcpy(&disp, prep_code + pos + 3, 4);
+            if (disp == 0xc0U) found_xchg = 1;
+        }
+        // movb $0x1, 0x85(%rbx) => c6 83 85 00 00 00 01
+        if (ins.len == 7U && prep_code[pos] == 0xc6 && prep_code[pos + 1] == 0x83 &&
+            prep_code[pos + 6] == 0x01) {
+            uint32_t disp = 0;
+            memcpy(&disp, prep_code + pos + 2, 4);
+            if (disp == 0x85U) found_upd_flag = 1;
+        }
+        pos += ins.len;
+    }
+    if (w_store_pos == 0 || w_load_count != 1 || !found_resize_call || !found_xchg || !found_upd_flag) {
+        out->fail_step = 4U;
+        return 0;
+    }
+
+    // Step 4: Validate TransportLineManager::update interior sites & both lock xadd claims
+    int xadd_count = 0;
+    uintptr_t first_xadd_jmp = 0;
+    uintptr_t repeat_xadd_addr = 0;
+    uintptr_t post_site_addr = 0;
+    uintptr_t select_site_addr = 0;
+    for (size_t pos = 0; pos < upd_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(upd_code + pos, upd_len - pos, &ins) || ins.len == 0) break;
+        // lock xadd %rax, 0xc0(%rdi) => f0 48 0f c1 87 c0 00 00 00
+        if (ins.len == 9U &&
+            upd_code[pos] == 0xf0 && upd_code[pos + 1] == 0x48 &&
+            upd_code[pos + 2] == 0x0f && upd_code[pos + 3] == 0xc1 &&
+            upd_code[pos + 4] == 0x87) {
+            uint32_t disp = 0;
+            memcpy(&disp, upd_code + pos + 5, 4);
+            if (disp == 0xc0U) {
+                xadd_count++;
+                if (xadd_count == 2) repeat_xadd_addr = upd_addr + pos;
+            }
+        }
+        // call MultithreadingOutput::finish
+        if (ins.op_class == 1 && ins.op == 0xe8) {
+            uintptr_t target = (uintptr_t)((int64_t)(upd_addr + pos + ins.len) + (int64_t)ins.imm);
+            if (target == ofin_addr) {
+                post_site_addr = upd_addr + pos + ins.len;
+            }
+        }
+        // First claim path ends with: mov %rdi, -0x30(%rbp); jmp rel8 -> select_site
+        if (xadd_count == 1 && first_xadd_jmp == 0 &&
+            ins.len == 2U && upd_code[pos] == 0xeb) {
+            first_xadd_jmp = (uintptr_t)((int64_t)(upd_addr + pos + 2U) + (int64_t)(int8_t)upd_code[pos + 1]);
+        }
+        // Common pre-group 16-byte site:
+        //   4c 8b 2c c1       mov (%rcx,%rax,8), %r13
+        //   4d 8b 65 10       mov 0x10(%r13), %r12
+        //   49 8b 45 48       mov 0x48(%r13), %rax
+        //   48 8d 4d c0       lea -0x40(%rbp), %rcx
+        if (xadd_count == 2 && select_site_addr == 0 && pos + 16U <= upd_len &&
+            memcmp(upd_code + pos,
+                   "\x4c\x8b\x2c\xc1\x4d\x8b\x65\x10\x49\x8b\x45\x48\x48\x8d\x4d\xc0", 16) == 0) {
+            select_site_addr = upd_addr + pos;
+            memcpy(out->select_orig, upd_code + pos, 16);
+            out->select_len = 16U;
+            out->select_addr = select_site_addr;
+            out->select_resume = select_site_addr + 16U;
+        }
+        pos += ins.len;
+    }
+    if (xadd_count != 2 || !select_site_addr || first_xadd_jmp != select_site_addr ||
+        !post_site_addr || !repeat_xadd_addr || repeat_xadd_addr != post_site_addr + 9U) {
+        out->fail_step = 5U;
+        return 0;
+    }
+    size_t post_off = (size_t)(post_site_addr - upd_addr);
+    if (post_off + 9U > upd_len ||
+        memcmp(upd_code + post_off, "\xb8\x01\x00\x00\x00\x48\x8b\x7d\xd0", 9) != 0) {
+        out->fail_step = 5U;
+        return 0;
+    }
+    out->post_addr = post_site_addr;
+    out->post_resume = post_site_addr + 9U;
+    out->post_len = 9U;
+    memcpy(out->post_orig, upd_code + post_off, 9);
+
+    // No-interior-target check across the entire update function
+    for (size_t pos = 0; pos < upd_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(upd_code + pos, upd_len - pos, &ins) || ins.len == 0) break;
+        int is_br = 0;
+        if (ins.op_class == 1 && (ins.op == 0xe8 || ins.op == 0xe9 || ins.op == 0xeb ||
+            (ins.op >= 0x70 && ins.op <= 0x7f))) is_br = 1;
+        if (ins.op_class == 2 && (ins.op >= 0x80 && ins.op <= 0x8f)) is_br = 1;
+        if (is_br) {
+            uintptr_t target = (uintptr_t)((int64_t)(upd_addr + pos + ins.len) + (int64_t)ins.imm);
+            if (target > out->select_addr && target < out->select_resume) {
+                out->fail_step = 6U;
+                return 0;
+            }
+            if (target >= out->post_addr && target < out->post_resume) {
+                out->fail_step = 6U;
+                return 0;
+            }
+        }
+        pos += ins.len;
+    }
+
+    // Step 5: Validate finish, MultithreadingOutput::finish, dispatchActions
+    int fin_clears_flag = 0, fin_calls_disp = 0;
+    for (size_t pos = 0; pos < fin_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(fin_code + pos, fin_len - pos, &ins) || ins.len == 0) break;
+        if (ins.len == 7U && memcmp(fin_code + pos, "\xc6\x87\x85\x00\x00\x00\x00", 7) == 0) {
+            fin_clears_flag = 1;
+        }
+        if (ins.op_class == 1 && ins.op == 0xe8) {
+            uintptr_t target = (uintptr_t)((int64_t)(fin_addr + pos + ins.len) + (int64_t)ins.imm);
+            if (target == disp_addr) fin_calls_disp = 1;
+        }
+        pos += ins.len;
+    }
+    if (!fin_clears_flag || !fin_calls_disp) {
+        out->fail_step = 7U;
+        return 0;
+    }
+
+    // dispatchActions min-heap comparison check: cmp %rax, 0x20(%rbx,%rsi,8); jbe ...
+    int disp_min_heap_ok = 0;
+    for (size_t pos = 0; pos + 11U <= disp_len; pos++) {
+        if (memcmp(disp_code + pos, "\x48\x39\x44\xf3\x20\x0f\x86", 7) == 0) {
+            disp_min_heap_ok = 1;
+            break;
+        }
+    }
+    if (!disp_min_heap_ok) {
+        out->fail_step = 7U;
+        return 0;
+    }
+
+    // Step 6: Validate MT runner prepare call return PC
+    uintptr_t mt_prep_ret = 0;
+    for (size_t pos = 0; pos + 2U <= mtr_len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(mtr_code + pos, mtr_len - pos, &ins) || ins.len == 0) break;
+        if (ins.len == 2U && mtr_code[pos] == 0xff && mtr_code[pos + 1] == 0x10) {
+            mt_prep_ret = mtr_addr + pos + 2U;
+            break;
+        }
+        pos += ins.len;
+    }
+    if (!mt_prep_ret) {
+        out->fail_step = 8U;
+        return 0;
+    }
+    out->mt_runner_prep_ret = mt_prep_ret;
+
+    // Verified Linux 2.1.28 struct offsets
+    out->mgr_map_off         = 0x8U;
+    out->mgr_all_cnt_off     = 0x10U;
+    out->mgr_act_beg_off     = 0x28U;
+    out->mgr_act_end_off     = 0x30U;
+    out->mgr_act_cap_off     = 0x38U;
+    out->mgr_common_ctx_off  = 0x40U;
+    out->mgr_req_cnt_off     = 0x78U;
+    out->mgr_remerge_off     = 0x84U;
+    out->mgr_upd_in_prog_off = 0x85U;
+    out->mgr_out_beg_off     = 0x88U;
+    out->mgr_out_end_off     = 0x90U;
+    out->mgr_out_cap_off     = 0x98U;
+    out->mgr_claim_off       = 0xc0U;
+    out->map_tick_off        = 0x190U;
+    out->grp_ctx_off         = 0x10U;
+    out->grp_mgr_off         = 0x18U;
+    out->grp_all_cnt_off     = 0x20U;
+    out->grp_all_sent_off    = 0x28U;
+    out->grp_order_off       = 0x38U;
+    out->grp_dirty_off       = 0x3cU;
+    out->grp_act_cnt_off     = 0x40U;
+    out->grp_act_sent_off    = 0x48U;
+    out->grp_cursor_off      = 0x58U;
+    out->line_all_hook_off   = 0x8U;
+    out->line_act_hook_off   = 0x18U;
+    out->line_grp_off        = 0x28U;
+    out->line_out_conn_off   = 0x68U;
+    out->line_in_conn_off    = 0x70U;
+    out->line_out_split_off  = 0x88U;
+    out->line_in_split_off   = 0x90U;
+    out->line_side_beg_off   = 0xf8U;
+    out->line_side_end_off   = 0x100U;
+    out->out_stride          = 0x38U;
+    out->out_act_beg_off     = 0x0U;
+    out->out_act_end_off     = 0x8U;
+    out->out_fin_cnt_off     = 0x18U;
+    out->out_pair_beg_off    = 0x20U;
+    out->out_pair_end_off    = 0x28U;
+    out->action_stride       = 0x20U;
+    out->pair_stride         = 0x10U;
+    out->slot_ctx_vptr       = -0x40;
+    out->slot_out_ptr        = -0x38;
+    out->slot_mgr_ptr        = -0x30;
+    out->valid               = 1U;
+    out->fail_step           = 0U;
+    return 1;
+}
+
+static int fa_decode_tl_schedule(void) {
+    static const uint8_t k_bid[20] = {
+        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
+        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
+    };
+    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    const SymEntry *s_prep = fa_sym_find_exact("_ZN20TransportLineManager7prepareE7MapTickj");
+    const SymEntry *s_upd  = fa_sym_find_exact("_ZN20TransportLineManager6updateEj");
+    const SymEntry *s_fin  = fa_sym_find_exact("_ZN20TransportLineManager6finishEv");
+    const SymEntry *s_ofin = fa_sym_find_exact("_ZN20MultithreadingOutput6finishEm");
+    const SymEntry *s_disp = fa_sym_find_exact("_ZN20MultithreadingOutput15dispatchActionsESt4spanIS_Lm18446744073709551615EE");
+    const SymEntry *s_resz = fa_sym_find_exact("_ZNSt6vectorI20MultithreadingOutputSaIS0_EE6resizeEm");
+    const SymEntry *s_mtr  = fa_sym_find_exact("_ZNSt17_Function_handlerIFvSt16initializer_listIP22MultithreadedUpdatableEEZN3Map31createMultiThreadedUpdateRunnerEjE3$_0E9_M_invokeERKSt9_Any_dataOS3_");
+    const SymEntry *s_mtt  = fa_sym_find_exact("_ZNSt17_Function_handlerIFvvEZZN3Map31createMultiThreadedUpdateRunnerEjENK3$_0clESt16initializer_listIP22MultithreadedUpdatableEEUlvE_E9_M_invokeERKSt9_Any_data");
+    const SymEntry *s_str  = fa_sym_find_exact("_ZNSt17_Function_handlerIFvSt16initializer_listIP22MultithreadedUpdatableEEZN3Map32createSingleThreadedUpdateRunnerEvE3$_0E9_M_invokeERKSt9_Any_dataOS3_");
+    if (!s_prep || !s_upd || !s_fin || !s_ofin || !s_disp || !s_resz || !s_mtr || !s_mtt || !s_str) {
+        memset(&fa_tl_sched, 0, sizeof(fa_tl_sched));
+        fa_tl_sched.build_id_ok = (uint8_t)bid_ok;
+        fa_tl_sched.fail_step = 1U;
+        return 0;
+    }
+    return fa_decode_tl_schedule_buf(
+        bid_ok,
+        (const uint8_t *)(exe_load_bias + s_prep->start), (size_t)(s_prep->end - s_prep->start), exe_load_bias + s_prep->start,
+        (const uint8_t *)(exe_load_bias + s_upd->start),  (size_t)(s_upd->end  - s_upd->start),  exe_load_bias + s_upd->start,
+        (const uint8_t *)(exe_load_bias + s_fin->start),  (size_t)(s_fin->end  - s_fin->start),  exe_load_bias + s_fin->start,
+        (const uint8_t *)(exe_load_bias + s_ofin->start), (size_t)(s_ofin->end - s_ofin->start), exe_load_bias + s_ofin->start,
+        (const uint8_t *)(exe_load_bias + s_disp->start), (size_t)(s_disp->end - s_disp->start), exe_load_bias + s_disp->start,
+        (const uint8_t *)(exe_load_bias + s_resz->start), (size_t)(s_resz->end - s_resz->start), exe_load_bias + s_resz->start,
+        (const uint8_t *)(exe_load_bias + s_mtr->start),  (size_t)(s_mtr->end  - s_mtr->start),  exe_load_bias + s_mtr->start,
+        (const uint8_t *)(exe_load_bias + s_mtt->start),  (size_t)(s_mtt->end  - s_mtt->start),  exe_load_bias + s_mtt->start,
+        (const uint8_t *)(exe_load_bias + s_str->start),  (size_t)(s_str->end  - s_str->start),  exe_load_bias + s_str->start,
+        fa_tl_mgr_ztv_addr, fa_tl_mgr_ztv_size,
+        fa_tl_ctx_ztv_addr, fa_tl_ctx_ztv_size,
+        exe_r_start, exe_r_end, exe_r_count,
+        exe_x_start, exe_x_end, exe_x_count,
+        &fa_tl_sched);
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -6123,6 +6518,9 @@ static void fa_factorio_discover(void) {
     if (cfg_eol_win > 0 && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
         (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
     }
+    if (cfg_tl_schedule > 0) {
+        (void)fa_decode_tl_schedule();
+    }
     if (cfg_ins_motion > 0) {
         if (!fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
             (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
@@ -6432,6 +6830,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       (unsigned)craft_mid_inactive_reason,
                       (unsigned)fa_craft_mid.valid,
                       (unsigned)fa_craft_mid.fail_step);
+    }
+    if (cfg_tl_schedule > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "tl_sched:req=%d,on=%d(reason=%u,v=%u,bid=%u,err=%u)",
+                      cfg_tl_schedule, tl_schedule_active,
+                      (unsigned)tl_schedule_inactive_reason,
+                      (unsigned)fa_tl_sched.valid,
+                      (unsigned)fa_tl_sched.build_id_ok,
+                      (unsigned)fa_tl_sched.fail_step);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

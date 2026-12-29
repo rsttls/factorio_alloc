@@ -1021,3 +1021,39 @@ Configs: `run0` = `FA_ALL_OPT=1 FA_RELAXED=1`, `run1` = `+ FA_AC_RELAXED=1`, `ru
   - **Intel:** `wrap` **-0.09%**, `asm` **-0.34%**, `fur` **-0.06%**, `both` **-0.41%**.
   - **AMD:** `wrap` **-0.35%**, `asm` **-0.67%**, `fur` **-0.81%**, `both` **-0.88%**.
 - **Verdict: NO-GO / DO NOT ENABLE.** Despite exact correctness (0 shadow mismatches across 18.56M visits, 100% checksum match on both hosts), `FA_CRAFT_MID` regressed both `AssemblingMachine` (+4.0–4.5% on Intel, +4.5–5.7% on AMD) and `Furnace` (+1.0–1.1% on Intel, +0.8–1.4% on AMD). Likely root cause: per-visit proof overhead on the 60–73% rejected visits (including `memset`, `stmxcsr`, vector bounds checks) plus calling `ElectricEnergySource::extractEnergyAndPollute` out-of-line instead of vanilla's inlined electric arm. Kept strictly opt-in (`cfg_craft_mid = 0`, NOT in `FA_ALL_OPT` or `FA_RELAXED`).
+
+
+## Exp 33 — `FA_TL_SCHEDULE` Stage 1: Discovery, Pass A Census, Pass B Shadow/Audit/Replay (Intel `20261229T074319Z-1fe06763a79d`)
+
+Implemented opt-in `FA_TL_SCHEDULE` (`0`=off, `1`=live bounded suffix promotion, `2`=shadow/audit/replay, `3`=Pass A boundary census, `4`=two-bank identity control; NOT in `FA_ALL_OPT` or `FA_RELAXED`) in `src/fa_tl_schedule.c` with zero-hardcoded-VA decoder `fa_decode_tl_schedule_buf()` in `src/fa_factorio.c` and unit tests in `tests/cases/tl_schedule.c`.
+
+- **Local verification:** `make`, `make PORTABLE_ARCH=x86-64 portable`, and all 6 test `.so`s (`libfa_release.so`, `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `libfa_v3.so`, `libfa_v4.so`) built cleanly with `-Wall -Wextra -Werror`. All 8 `.so`s passed `tests/check_prologue.sh`. `tests/build/tl_schedule` passed under `libfa_test.so` (`FA_SYM=1` and `FA_SYM=0`), `libfa_ubsan.so`, and `libfa_clang.so`.
+- **Stage 1 Intel (`1×1000`, all 4 saves, `FA_ALL_OPT=1 FA_RELAXED=1 FA_STATS=2`, `--timings all`):** 8/8 complete, 100% checksum match. Decoder passed on Factorio 2.1.28: `tl_sched:on=1(reason=0,v=1,bid=1,err=0)`.
+- **Independence & Output Audit (Pass B, mode 2):** **0 errors** across all 4 saves (`out_ph=1000`, `bad_tkt=0`, `bad_ord=0`, `bad_act=0`, `cross_dir=0`, `cross_side=0`, `cross_spl=0`, `drop_tr=0`):
+  - `abucnasty`: `lines=353,935`, `links=739,607`
+  - `8M-ammo`: `lines=668,866`, `links=1,150,309`
+  - `clux`: `lines=486,058`, `links=1,148,142`
+  - `8M-prom`: `lines=850,957`, `links=1,451,155`
+
+| Save | `avg_N` | `promoted/1000` | `avg_H` | `avg_plan` | `span` | `exit_spr` | `idle/W` | `obs` (n=16) | `nat_sim` | `b256_64` (hits) | `part64` | `lpt/floor` | `last_h2` | `last_s256` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| abucnasty | 1098.7 | 982 | 1.96 | 4.77 us | 448.4 us | 124.8 us | 108.4 us | 438.6 us | 383.6 us | **345.1 us** (16) | 289.9 us | 268.5 us | 16/16 | 9/16 |
+| 8M-ammo | 548.9 | 817 | 10.66 | 3.86 us | 318.6 us | 55.8 us | 40.8 us | 361.7 us | 324.7 us | 325.5 us (12) | 331.5 us | 267.3 us | 16/16 | 16/16 |
+| clux | 1191.0 | 964 | 6.20 | 5.23 us | 606.1 us | 27.6 us | 20.2 us | 563.3 us | 499.0 us | 488.0 us (16) | 483.8 us | 475.1 us | 16/16 | 14/16 |
+| 8M-prom | 1230.9 | 622 | 4.75 | 5.01 us | 876.4 us | 173.3 us | 146.6 us | 839.9 us | 794.5 us | 798.1 us (9) | 872.9 us | 654.2 us | 0/16 | 0/16 |
+
+## Exp 34 — `FA_TL_SCHEDULE` Stage 2: Live Benchmarks (Intel `20261229T074755Z-d6c69731c8a3`, AMD `20261229T080038Z-ecde03c0b9cc`)
+
+`2×1500` ticks, `FA_STATS=0`, `--timings all`, all 4 saves, `FA_ALL_OPT=1 FA_RELAXED=1` + `FA_TL_SCHEDULE=0` (`base`), `4` (`id`, two-bank identity control), `1` (`live`, bounded suffix promotion `S=min(256, N/2), thresh=64, H<=W`).
+
+- **Determinism:** **100% checksum match** — 24/24 Intel (`rep 1 == rep 2`, `variant == base`), 24/24 AMD (`rep 1 == rep 2`, `variant == base`), **12/12 cross-host (`Intel == AMD`)**.
+
+| Save | Intel `id` UPS | Intel `live` UPS | Intel `live` `TL` ms (delta) | AMD `id` UPS | AMD `live` UPS | AMD `live` `TL` ms (delta) |
+|---|---:|---:|---:|---:|---:|---:|
+| abucnasty | +0.01% | **+0.44%** | **0.4469 (-7.06%, -34.0 us)** | -2.14% | **+0.83%** | **0.6786 (-8.95%, -66.7 us)** |
+| 8M-ammo | -0.04% | -0.04% | 0.3497 (-0.68%, -2.4 us) | -1.36% | **+0.65%** | 0.5757 (-0.26%, -1.5 us) |
+| clux | +0.02% | +0.02% | 0.6456 (+0.34%, +2.2 us) | +0.13% | -0.19% | 1.0032 (+0.93%, +9.3 us) |
+| 8M-prom | -0.08% | -0.10% | 0.8942 (+0.97%, +8.6 us) | +0.20% | +0.43% | 1.2728 (+0.46%, +5.9 us) |
+| **Geomean** | **-0.02%** | **+0.08%** | — | **-0.80%** | **+0.43%** | — |
+
+- **Verdict: PROMISING (keep opt-in for now, strong candidate for `FA_TL_SCHED_WIN`/`THRESH` tuning or `part64`).** Deterministic and cross-host identical (12/12 `Intel == AMD`). Matches the Stage 1 offline prediction closely on `abucnasty` (`-34.0 us` actual vs `-38.5 us` predicted on Intel; `-66.7 us` / `-8.95%` TL and `+0.83%` UPS on AMD). Overall geomean is `+0.08%` Intel / `+0.43%` AMD. Kept strictly opt-in (`cfg_tl_schedule = 0`, NOT in `FA_ALL_OPT` or `FA_RELAXED`) pending user decision on committing, tuning, or widening to `part64`.
