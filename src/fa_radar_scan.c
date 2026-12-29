@@ -736,23 +736,39 @@ static uint8_t *fa_rscan_alloc_near(uintptr_t anchor) {
     return NULL;
 }
 
-static int fa_rscan_patch_site(uintptr_t addr, size_t site_len, uintptr_t target) {
-    if (site_len < 5U || site_len > 16U) return 0;
-    int64_t rel = (int64_t)target - (int64_t)(addr + 5U);
-    if (rel < INT32_MIN || rel > INT32_MAX) return 0;
-    uint8_t patch[16];
-    patch[0] = 0xe9;
-    int32_t r32 = (int32_t)rel;
-    memcpy(patch + 1, &r32, 4);
-    for (size_t i = 5U; i < site_len; i++) patch[i] = 0x90;
+typedef struct {
+    uintptr_t site, target;
+    size_t len;
+} FaRsPatch;
 
-    uintptr_t pg = addr & ~4095ULL;
-    size_t plen = (((addr + site_len) + 4095ULL) & ~4095ULL) - pg;
-    if (mprotect((void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    memcpy((void *)addr, patch, site_len);
-    (void)mprotect((void *)pg, plen, PROT_READ | PROT_EXEC);
-    __builtin___clear_cache((char *)addr, (char *)(addr + site_len));
-    return 1;
+// Constructor only. Make every site writable before publishing any jump.
+// A partial shadow or queue install would leave unmatched hooks in the game.
+static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
+    size_t ready = 0;
+    for (; ready < count; ready++) {
+        const FaRsPatch *p = &sites[ready];
+        int64_t rel = (int64_t)p->target - (int64_t)(p->site + 5U);
+        if (p->len < 5U || p->len > 16U || rel < INT32_MIN || rel > INT32_MAX) break;
+        uintptr_t pg = p->site & ~4095ULL;
+        if (mprotect((void *)pg, p->site - pg + p->len,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) break;
+    }
+    if (ready == count) {
+        for (size_t i = 0; i < count; i++) {
+            const FaRsPatch *p = &sites[i];
+            uint8_t *dst = (uint8_t *)p->site;
+            int32_t rel = (int32_t)((int64_t)p->target - (int64_t)(p->site + 5U));
+            dst[0] = 0xe9;
+            memcpy(dst + 1, &rel, 4);
+            memset(dst + 5, 0x90, p->len - 5U);
+            __builtin___clear_cache((char *)dst, (char *)dst + p->len);
+        }
+    }
+    for (size_t i = 0; i < ready; i++) {
+        uintptr_t pg = sites[i].site & ~4095ULL;
+        (void)mprotect((void *)pg, sites[i].site - pg + sites[i].len, PROT_READ | PROT_EXEC);
+    }
+    return ready == count;
 }
 
 static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
@@ -843,15 +859,14 @@ static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
     }
     __builtin___clear_cache((char *)page, (char *)(page + e.pos));
 
-    if (!fa_rscan_patch_site(info->hook_addr, info->hook_len, hook_stub)) {
+    FaRsPatch sites[] = {
+        {info->hook_addr, hook_stub, info->hook_len},
+        {info->missing_exit, miss_stub, info->miss_len},
+        {info->selected_exit, sel_stub, info->sel_len}
+    };
+    if (!fa_rscan_patch_all(sites, mode == 2 ? 3U : 1U)) {
         munmap(page, 4096U);
         return 0;
-    }
-    if (mode == 2) {
-        if (!fa_rscan_patch_site(info->missing_exit, info->miss_len, miss_stub) ||
-            !fa_rscan_patch_site(info->selected_exit, info->sel_len, sel_stub)) {
-            return 0;
-        }
     }
     rscan_stub_page = page;
     return 1;
