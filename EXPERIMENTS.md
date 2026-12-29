@@ -755,6 +755,43 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 27 — `FA_CB_SKIP`: Event-Driven / Dirty-Network `ControlBehavior` Dispatch & `FA_RELAXED` — **HUGE WIN (`+7.56%–+7.75%` standalone, `+6.70%–+6.86%` vanilla-exact, `+8.47%–+8.99%` with `FA_RELAXED=1`)**
+- **Files:** `src/fa_cb_skip.c`, `src/fa_cb.c`, `src/fa_factorio.c`, `src/fa_types.h`, `src/fa_alloc.c`, `factorio_alloc.c`, `tests/cases/cb_skip.c`.
+- **Idea:** `controlBehaviorUpdate` is the #1 non-entity critical-path phase (`17%–21%` of tick on `abucnasty`/`8M-ammo`, `7%–8%` on `clux`/`8M-prom`). `FA_CB_SKIP` groups quiet-eligible `InserterControlBehavior` objects by their connected `CircuitNetwork*` pointer(s) in a CSR wake table built from raw anonymous `mmap` slabs. When a network's changed-bitmask (`net[0x28]`) is zero, all quiet behaviors on that network are skipped entirely.
+  - All addresses, `ControlBehaviorManager::prepare`, and 28 topology/mutation invalidation hooks (`21/28` installed, all 5 required topology hooks present) are dynamically discovered and patched with W^X ABI-preserving stubs (touching only `%r11`).
+  - Modes: `0`=off, `1`=relaxed two-segment (`always_items` + `woken_items`, zero merge copy), `2`=diagnostic + 568-byte shadow exactness verifier, `3`=vanilla-exact merge (sorts `woken_orig_idx` ascending and merges with `always_orig_idx`).
+  - Umbrella flag: **`FA_RELAXED=1`** enables **`FA_EOL_SORT=7`** + **`FA_CB_SKIP=1`** by default (individual `FA_EOL_SORT`/`FA_CB_SKIP` overrides supported).
+- **Unit tests & builds:** `make` + `make portable` clean (`-Wall -Wextra -Werror`), `check_prologue.sh` `ok` on both `.so` files, `PASS cb_skip` (including `nocirc` `0x1d9==1` and `nowire` `0x20c==1` eligibility, same-net dual-wire dedup, Mode 3 ordering, dirty invalidation).
+- **Stage A1 — Intel 4-save shadow verification (`20261228T234452Z-fa222d1405d3`, `1×300`, `FA_CB_SKIP=2 FA_STATS=2`, stacked on `HT=2 CB=1 EN=1 EOL=2 ENSP=1 RADAR=1 ENW=1 RSCAN=4 EOL_WIN=4`):**
+  - **`61,509,560`** live `InserterControlBehavior::update` calls verified byte-for-byte with **`mm=0`**, `rebuilds=2` on all 4 saves, `last=0`.
+
+| Save | `rebuilds` | `nets/t` | `act_nets/t` | `always/t` | `woken/t` | `skip%` | `shadow` / `mm` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `2` | `1,833.7` | `220.27` | `9,709.0` | `1,331.5` | **`72.1%`** | `8,538,473 / 0` |
+| `dmb_abucnasty_2026_08_28` | `2` | `8,341.0` | `244.37` | `20,468.5` | `886.0` | **`75.7%`** | `20,005,649 / 0` |
+| `mrx8024-8M-ammo` | `2` | `3,089.3` | `76.56` | `14,870.9` | `380.2` | **`78.0%`** | `16,242,267 / 0` |
+| `mrx8024-8M-prom` | `2` | `3,251.2` | `235.31` | `17,072.5` | `950.6` | **`75.6%`** | `16,723,171 / 0` |
+
+- **Stage A2 / B — Intel (`CB_OPT=1`, `20261228T233005Z-04e0f11452bb`) & AMD (`CB_OPT=2`, `20261228T234656Z-a3e243a96a5e`) 4-save confirmation (`2×1000`, `--timings all`, `32/32` complete each, `0` failures, `16/16` intra-config `rep 0 == rep 1` checksum equality on both hosts, `run2` **4/4 exact vanilla checksum match** on both hosts):**
+
+| Host | Run | Config | `clux` UPS (Δ) | `abucnasty` UPS (Δ) | `8M-ammo` UPS (Δ) | `8M-prom` UPS (Δ) | Geomean |
+|---|---|---|---:|---:|---:|---:|---:|
+| Intel | `run0` | `ctrl_strict` (`CB=1`) | `100.01` (`+0.00%`) | `145.00` (`+0.00%`) | `183.63` (`+0.00%`) | `65.87` (`+0.00%`) | `+0.00%` |
+| Intel | `run1` | `+ FA_CB_SKIP=1` | `103.67` (`+3.66%`) | `162.27` (`+11.91%`) | `205.13` (`+11.71%`) | `68.51` (`+4.00%`) | **`+7.75%`** |
+| Intel | `run2` | `+ FA_CB_SKIP=3` (vanilla-exact) | `102.72` (`+2.71%`) | `160.73` (`+10.84%`) | `203.09` (`+10.60%`) | `68.21` (`+3.56%`) | **`+6.86%`** |
+| **Intel** | **`run3`** | **`+ FA_EOL_SORT=7 FA_CB_SKIP=1`** | **`104.38` (`+4.37%`)** | **`165.41` (`+14.07%`)** | **`206.61` (`+12.52%`)** | **`69.38` (`+5.32%`)** | **`+8.99%`** |
+| AMD | `run0` | `ctrl_cb2` (`CB=2`) | `65.03` (`+0.00%`) | `98.37` (`+0.00%`) | `125.21` (`+0.00%`) | `43.24` (`+0.00%`) | `+0.00%` |
+| AMD | `run1` | `+ FA_CB_SKIP=1` | `66.78` (`+2.68%`) | `109.10` (`+10.91%`) | `140.84` (`+12.48%`) | `45.18` (`+4.47%`) | **`+7.56%`** |
+| AMD | `run2` | `+ FA_CB_SKIP=3` (vanilla-exact) | `66.64` (`+2.46%`) | `108.69` (`+10.49%`) | `138.66` (`+10.74%`) | `44.71` (`+3.38%`) | **`+6.70%`** |
+| **AMD** | **`run3`** | **`+ FA_RELAXED=1`** | **`67.42` (`+3.66%`)** | **`112.08` (`+13.94%`)** | **`140.94` (`+12.57%`)** | **`45.02` (`+4.11%`)** | **`+8.47%`** |
+
+- **`controlBehaviorUpdate` reduction (`tick >= 100`, `run0 -> run1`):**
+  - **Intel:** `clux` `0.680 -> 0.352 ms` (`-48.2%`), `abucnasty` `1.401 -> 0.687 ms` (`-51.0%`), `8M-ammo` `0.993 -> 0.439 ms` (`-55.8%`), `8M-prom` `1.230 -> 0.622 ms` (`-49.4%`).
+  - **AMD:** `clux` `1.229 -> 0.686 ms` (`-44.2%`), `abucnasty` `1.943 -> 0.928 ms` (`-52.2%`), `8M-ammo` `1.320 -> 0.517 ms` (`-60.8%`), `8M-prom` `1.978 -> 1.073 ms` (`-45.8%`).
+- **Decision:** **Massive universal win on both Intel and AMD.** `FA_CB_SKIP=3` is even **100% vanilla checksum exact** across all 4 saves on both hosts (`+6.70%–+6.86%` geomean). `FA_RELAXED=1` enables `FA_EOL_SORT=7` + `FA_CB_SKIP=1` (`+8.47%–+8.99%` geomean, 100% self-deterministic).
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
