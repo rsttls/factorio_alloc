@@ -228,6 +228,7 @@ static int            cfg_cb_ins       = 0;  // 0=off, 1=v1 strict, 2=diag+shado
 static int            cb_ins_active    = 0;
 static int            cfg_cb_skip      = 0;  // 0=off, 1=relaxed 2-seg, 2=diag+shadow, 3=vanilla-exact merge
 static int            cb_skip_active   = 0;
+static int            cfg_all_opt      = 0;  // 0=off, 1=enable recommended vanilla-exact opt stack
 static int            cfg_relaxed      = 0;  // 0=off, 1=enable verified self-deterministic relaxed opts
 static uintptr_t      fa_cbm_ins_ztv_addr = 0;
 static size_t         fa_cbm_ins_ztv_size = 0;
@@ -1019,6 +1020,13 @@ static int fa_has_bmi2(void) {
     if (__get_cpuid_max(0, NULL) < 7U) return 0;
     __cpuid_count(7, 0, a, b, c, d);
     return (b & bit_BMI2) != 0;
+}
+
+static int fa_is_amd_cpu(void) {
+    unsigned a, b, c, d;
+    if (!__get_cpuid(0, &a, &b, &c, &d)) return 0;
+    // "AuthenticAMD": ebx="Auth" (0x68747541), edx="enti" (0x69746e65), ecx="cAMD" (0x444d4163)
+    return b == 0x68747541U && d == 0x69746e65U && c == 0x444d4163U;
 }
 
 static inline void fa_prefetch_write(const void *p) {
