@@ -1,0 +1,81 @@
+# Technical internals
+
+[Back to README](../README.md)
+
+This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. All optional optimizations are off by default on `2.1.28-experiemental`; setting [`FA_ALL_OPT=1`](CONFIGURATION.md#optional-features-vanilla-exact) enables the verified `2.1.28` preset (with automatic CPUID-based `FA_CB_OPT=1` on Intel and `FA_CB_OPT=2` on AMD).
+
+## Core allocator
+
+- **Unified virtual pool.** Reserves up to 128 GiB of virtual address space for Factorio, with lazy 1 GiB HugeTLB backing at the front and seamless overflow into 2 MiB THP. Allocations that exceed the pool can use a separate `mmap` fallback.
+- **Call-site promotion and ELF function grouping.** Small numbers of allocations stay in per-class nursery arenas. Frequently allocating sites get dedicated arenas. With `FA_SYM=1` (default), the allocator reads the executable’s ELF `.symtab` and groups promoted sites of the same size class by their enclosing function. This allows related allocations from multiple call sites in a loader or constructor to share an arena. Unresolved callers use individual call sites when symbol grouping is available. If symbols are unavailable or `FA_SYM=0`, grouping uses caller-PC buckets of 256 bytes by default.
+- **C++ wrapper unwinding.** The allocator recognizes supported epilogues of statically linked `operator new`, `operator new[]`, and nothrow forms in the executable to attribute allocations to their callers.
+- **Slabs and spans.** The pool uses 64 KiB allocation quanta and 32-byte page metadata. Small and medium objects use slabs that can grow geometrically up to 2 MiB. Large objects use contiguous page spans. Per-arena min-heaps and next-fit allocation concentrate live objects in active slabs. Empty slabs can be recycled. Freed pages stay in the pool for reuse until the program calls `malloc_trim`, which returns free 2 MiB ranges to the kernel. 1 GiB HugeTLB pages are never returned.
+- **Cache-conscious layout.** 64-byte alignment, odd-cache-line strides and base-offset coloring reduce cache-set conflicts. Worker threads can reuse recently freed objects through per-arena thread-local magazines.
+
+## Huge-page executable remapping (`FA_HUGE_TEXT`)
+
+Huge pages can also reduce instruction and read-only data TLB misses. At startup, the allocator uses the ELF program headers to find complete 2 MiB-aligned portions of the executable's segments. It copies their contents to aligned anonymous mappings, requests THP collapse and remaps them at their original virtual addresses with the appropriate protections.
+
+- `FA_HUGE_TEXT=0` disables remapping.
+- `FA_HUGE_TEXT=1` remaps executable segments.
+- `FA_HUGE_TEXT=2` (default) also remaps read-only load segments and GNU RELRO ranges.
+
+Executable remapping requires kernel support for `MADV_COLLAPSE`. If collapse or remapping fails, the original segment mapping is retained.
+
+## Control behavior prefetching (`FA_CB_OPT`)
+
+This optional accelerator replaces `ControlBehaviorManager::update` with a batched, three-stage AMAC (Asynchronous Memory Access Chaining) prefetch pipeline. The installer uses the executable's ELF `.symtab` to discover the manager and its finish function, and decodes the machine code to recover the relevant field offsets and virtual-table index. Installation requires a recognized layout and a patchable function prologue. Before the installation a small interpreter runs the native function on made-up behavior lists. It has to update every behavior once and in order and to finish each claimed batch, with the same arguments as the replacement and without any other work. A stripped binary or an unrecognized layout leaves the native update function active, and the allocator prints `[FA] warn: FA_CB_OPT has no effect` to stderr at startup.
+
+### Pipeline and dispatch
+
+- **Batching.** Each worker claims up to `FA_CB_BATCH` behaviors (64 by default) at a time with an atomic increment, reducing contention on the shared index. The original finish routine runs for each claim.
+- **Stage 0 (`D1=16`).** Prefetches the behavior at that lookahead distance into the cache.
+- **Stage 1 (`D2=10`).** Reads the behavior's vtable, looks up the pointer adjustment and direct jump target when a supported thunk is recognized, and prefetches its body. The worker reuses the last vtable lookup across adjacent behaviors and keeps a 128-entry thread-local vtable cache.
+- **Stage 2 (`D3=4`).** Prefetches the connected red and green wire networks for behaviors whose wire layout was decoded. A disconnected wire uses the behavior address as the hint target.
+
+Each worker uses a fixed dispatch ring and preserves the order of behaviors within a claimed batch. An unresolved thunk target falls back to virtual dispatch. Batches with at most `D1` items use the regular virtual-dispatch loop.
+
+### Modes
+
+| `FA_CB_OPT` | Behavior |
+| :---: | :--- |
+| `0` | Original Factorio worker. |
+| `1` | Default outside AMD. Batched prefetching using temporal `PREFETCHT0` hints for the behavior body. |
+| `2` | Default on AMD. Batched prefetching using non-temporal `PREFETCHNTA` body reads and temporal pointer and network hints. |
+| `3` | Batching alone, with regular virtual dispatch. |
+
+### Mode 2 state write hints
+
+For a recognized `GenericOnOffControlBehavior` layout, Stage 1 prefetches the behavior base, the decoded wire fields (one hint if they share a cache line), and offsets `+0x100`, `+0x180` and `+0x1c0`. Mode 2 can replace the final body read hint with `PREFETCHW` at the decoded state byte. This is enabled by default with `FA_CB_PREFETCHW=1`.
+
+The installer requires CPU support for PRFCHW and a decoded state offset between `0x1c0` and `0x1ff`, at least 64 bytes after each wire field. If these conditions fail, the worker uses the read hint. Set `FA_CB_PREFETCHW=0` to disable the write hint. The installer selects the worker once, so the update loop does not repeatedly test the setting.
+
+Prefetch effectiveness depends on the CPU and the distribution of behaviors in the save. The batch-only mode provides a baseline for measuring the effect of prefetching separately from batching.
+
+## Electric networks
+
+The energy hooks require AVX2 and matching `ElectricSourceGroup::getDemand` and `useDemand` implementations. The preset requests three related optimizations.
+
+- `FA_EN_OPT=1` processes four values at a time, skips zero-demand blocks and avoids redundant stores. Partial-power calculations keep multiplication and addition separate to preserve Factorio's rounding.
+- `FA_EN_SPARSE=1` records changed blocks during demand calculation. At full power, eligible groups can update just those blocks. If more than 25% of the blocks change, the default threshold sends the group through the dense path.
+- `FA_EN_WINDOW=1` divides demand calculations between the calling thread and one helper. A window needs at least two eligible groups with non-overlapping buffers and at least 4,096 sources in total by default. Work is assigned largest group first. Results are consumed in game traversal order.
+
+Sparse replay and parallel windows also need the network manager hook. Parallel windows require a recognized network layout. See [diagnostics](TROUBLESHOOTING.md#compatibility-and-diagnostics) to distinguish installation from actual use.
+
+## Entity updates
+
+With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends must align with instruction boundaries. A direct branch from elsewhere in the function into the loop interior rules out replacing that loop. Each recognized loop prefetches upcoming list nodes and entity data while updates stay on the main thread. The Lab loop also checks energy and handles deactivation. Unrecognized loops keep their native implementation. A positive `FA_EOL_MASK` selects individual lists using the [documented bit positions](CONFIGURATION.md#optional-features).
+
+With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
+
+## Radar
+
+- `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.
+
+## Experimental `2.1.28-experiemental` additions
+
+- **`FA_CB_SKIP`** (requires `FA_CB_OPT > 0`): Groups quiet-eligible `ControlBehavior` objects across 12 subclasses by connected `CircuitNetwork*` in a CSR wake table, skipping behaviors whose network changed-bitmask is zero and draining idle combinator energy in parallel 256-item chunks. Mode `3` performs a vanilla-exact sorted merge; mode `1` uses a self-deterministic two-segment wake pass.
+- **`FA_EN_LAZY`**: Provides a vanilla-exact `BEACON_STEADY` fast-path (mode `3`) that caches exact left-to-right IEEE-754 steady demand for Beacon groups, plus an experimental surplus-power multi-tick `PREFUNDED` path (mode `1`).
+- **`FA_EOL_SORT`**: Periodically re-links hot `EntityOrderList` doubly-linked lists in place to improve spatial/memory locality without moving entities. Address-independent modes (`4`, `7`, `8`, `9`) are self-deterministic across Intel and AMD CPUs.
+
+See [EXPERIMENTS.md](../EXPERIMENTS.md) for benchmarks and detailed design notes.

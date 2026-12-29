@@ -1,0 +1,134 @@
+# Configuration reference
+
+[Back to README](../README.md)
+
+## Environment variables
+
+All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Factorio simulation checksums.
+
+### Pool and lifecycle
+
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_POOL_GB` | `0` | Number of 1 GiB HugeTLB pages to use (up to 128). `0` detects the free reservation automatically. `-1` forces the THP fallback. |
+| `FA_LAZY` | `1` | Commit each 1 GiB slice on demand. `0` commits the reservation up front. |
+| `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
+| `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
+| `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
+| `FA_STATS` | `0` | `1` prints pool usage, flags and the top 25 arenas on exit. `2` shows up to 128 arenas with a peak of at least four pool pages and per-module diagnostics. |
+
+### Allocation layout
+
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `FA_UNWRAP` | `1` | Recognize static C++ allocation wrapper epilogues. |
+| `FA_SYM` | `1` | Group promoted allocations by enclosing ELF function and size class. `0` selects caller-PC bucketing. |
+| `FA_PROMOTE` | `32` | Allocations at a site before promotion to a dedicated arena (`0` disables). |
+| `FA_PC_SHIFT` | `8` | Caller-PC bucket width in bits (`8` gives 256-byte buckets) when `FA_SYM=0` or symbols are unavailable. |
+| `FA_GEOM_SLAB` | `2` | Geometric slab growth (`0` fixed, `1` up to 1 MiB, `2` up to 2 MiB). |
+| `FA_FULL_RECYCLE` | `1` | Reclaim fully emptied dedicated slabs (`0` keeps one cached slab). |
+| `FA_RECYCLE_HYST` | `1` | Keep the sole initial slab of small scratch arenas to avoid allocation and recycling churn. |
+| `FA_WTLS` | `1` | Per-arena thread-local magazines on worker threads for objects up to 8256 bytes. |
+| `FA_NEXT_FIT` | `1` | Fill the previous slab in slot order (`0` starts with the lowest slab and free slot). |
+| `FA_ALIGN64` | `1` | 64-byte alignment for size classes at least 240 bytes (`2` starts at 192 bytes, `0` disables). |
+| `FA_ODD64` | `1` | Odd-64-byte strides for classes at least 512 bytes (`2` starts at 256 bytes, `0` keeps power-of-two coloring only). |
+| `FA_COLOR` | `1` | Add a cache line to selected power-of-two slots. `FA_ODD64` covers the same slots, so this only matters with `FA_ODD64=0`. |
+| `FA_SLACK_COLOR` | `1` | Stagger slab and span bases within natural tail slack. |
+| `FA_COLOR_KB` | `4` | Reserve coloring slack in KiB (`0`–`60`) for slabs at least 512 KiB. |
+| `FA_EVEN_COLOR` | `1` | Apply reserved coloring slack to even-64-byte and small (up to 160-byte) classes. |
+| `FA_A48` | `0` | Round the 48-byte class up to 64 bytes when enabled. |
+| `FA_A600` | `1` | Round the 577–608-byte class to 640 or 704 bytes depending on `FA_ODD64`. `0` uses 608-byte slots. |
+| `FA_ALLOW_8B` | `0` | Pack allocations of 1–8 bytes into 8-byte slots when enabled. |
+| `FA_TIGHT` | `0` | Use 2128-byte and 4640-byte slots for the 2120-byte and 4640-byte classes when enabled. |
+
+### Optional features (vanilla-exact)
+
+| Variable | Default | Vanilla checksum | Description |
+| :--- | :---: | :---: | :--- |
+| `FA_ALL_OPT` | `0` | Yes | Set to `1` to enable the verified `2.1.28` preset: `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`. `FA_OPT_ALL` is an alias; a nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
+| `FA_HUGE_TEXT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
+| `FA_CB_OPT` | `0` (`2` AMD / `1` Intel w/ `FA_ALL_OPT`) | Yes | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
+| `FA_CB_PREFETCHW` | `1` | Yes | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
+| `FA_CB_BATCH` | `64` | Yes | Maximum behaviors claimed at a time (clamped to `8`–`128`). |
+| `FA_CB_D1` | `16` | Yes | Stage 0 lookahead distance in behaviors. |
+| `FA_CB_D2` | `10` | Yes | Stage 1 lookahead distance in behaviors. |
+| `FA_CB_D3` | `4` | Yes | Stage 2 lookahead distance in behaviors. |
+| `FA_EN_OPT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | AVX2 `ElectricSourceGroup::getDemand`/`useDemand` detours (`0` off, `1` zero-skip + condstore, `2` +prefetch, `3` branchless + condstore, `4` +production). |
+| `FA_EN_SPARSE` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Sparse full-power energy replay scoped to `ElectricNetworkManager::update` (`0` off, `1` replay + prefetch, `2` diagnostic verify, `3` replay no-prefetch). |
+| `FA_EN_SPARSE_THRESH` | `25` | Yes | Max percentage of changed 4-wide blocks for sparse replay (clamped to `1`–`100`). |
+| `FA_EN_WINDOW` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Parallel `getDemand` calculation (`0` off, `1` two threads, `2` diagnostics only, `3` two threads with serial verification, `4` three threads, `5` four threads). |
+| `FA_EN_WINDOW_MIN` | `4096` | Yes | Minimum total source count for a parallel window of at least two eligible groups (clamped to `256`–`65536`). |
+| `FA_EOL_OPT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Synchronous main-thread `EntityOrderList::update` AMAC prefetcher (`0` off, `1` 6-list, `2` 8-list, `3` 8-list deep, `4` 16-list, `5` 19-list, `6` 19-list + `PREFETCHW`). |
+| `FA_EOL_WIN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | Sliding-window and state-gated 2-hop EOL prefetcher used with `FA_EOL_OPT=1` or `2` (`0` off, `1` inserter K=4, `2` inserter K=6, `3` K=4 + state-gated 1-hop, `4` K=4 + state-gated 2-hop, `5` all-8 K=4 + inserter mode 4, `6` all-8 K=4, `7` diagnostic). |
+| `FA_EOL_MASK` | `0` | Yes | Bitmask override for `FA_EOL_OPT` (decimal or `0x` hex). Zero uses the mode's default lists. Bits 0–7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
+| `FA_RADAR_OPT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
+| `FA_RADAR_SCAN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+
+The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
+
+The four energy options (`FA_EN_OPT`, `FA_EN_SPARSE`, `FA_EN_WINDOW`, and `FA_EN_LAZY`) share AVX2 demand hooks. If the CPU or OS lacks AVX2 support, all four stay inactive even when explicitly requested. On supported CPUs, `FA_EN_SPARSE`, `FA_EN_WINDOW`, and `FA_EN_LAZY` can each install these hooks even with `FA_EN_OPT=0`. To disable all energy changes while keeping the other `FA_ALL_OPT=1` settings, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0 FA_EN_LAZY=0`.
+
+## Self-determinism and relaxed optimizations
+
+Standard falloc optimizations preserve **vanilla-exact determinism**: every tick produces the exact same simulation checksum as unmodded Factorio.
+
+**Self-determinism** relaxes compatibility with vanilla checksums while keeping **strict run-to-run consistency** (repeated runs on the same save produce identical checksums) and, for address-independent modes, **cross-CPU consistency** (Intel == AMD). Gameplay, visuals, and 60 FPS behavior remain equivalent, making these modes well suited for singleplayer play. In multiplayer, all clients and the server must use the same falloc build and flags.
+
+| Variable | Default | Vanilla checksum | Self-deterministic | Description |
+| :--- | :---: | :---: | :---: | :--- |
+| `FA_RELAXED` | `0` | No | Yes (Intel == AMD) | Enables the verified self-deterministic relaxed preset (`FA_EOL_SORT=7`, `FA_CB_SKIP=1`). Individual flags override. |
+| `FA_CB_SKIP` | `0` (`1` w/ `FA_RELAXED`) | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No\* | Yes (Intel == AMD) | Event-driven dirty-network `ControlBehavior` dispatch across 12 classes + parallel idle combinator drain. Requires `FA_CB_OPT > 0`. Modes: `0` off, `1` relaxed two-segment (`always_items` + `woken_items`, zero merge copy), `2` diagnostic + full-object shadow exactness verifier (runs full vanilla), `3` vanilla-exact sorted merge (verified exact on 4/4 saves on Intel & AMD). |
+| `FA_EOL_SORT` | `0` (`7` w/ `FA_RELAXED`) | No | Modes 4, 7, 8, 9: Yes (address-independent, Intel == AMD)<br>Modes 1, 2, 3, 5, 6: Address-dependent | Periodic staggered `EntityOrderList` re-linking. Modes: `0` off, `1` Inserter by node address, `2` all 8 hot lists by node address, `3` Inserter by target + node address (other 7 by address), `4` all 8 by 2D Morton (`pos.x, pos.y`), `5` all 8 by Chunk Morton + node address, `6` diagnostic (mode 2 + timing/inversion counters), `7` row-major `(cx, cy) + unitNumber` (skips Projectile & Radar), `8` `unitNumber` only (skips Projectile & Radar), `9` row-major `(cy, cx) + unitNumber` (skips Projectile & Radar). |
+| `FA_EOL_SORT_PERIOD` | `64` | — | Yes | Ticks between staggered sorts per list (clamped to `1`–`4096`). |
+| `FA_EN_LAZY` | `0` | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No | Yes | `ElectricSourceGroup` lazy fast-path. Modes: `0` off, `1` `BEACON_STEADY` + surplus-power multi-tick `PREFUNDED`, `2` diagnostic + live bitwise Beacon shadow verifier, `3` vanilla-exact `BEACON_STEADY` only (verified exact on 4/4 saves on Intel & AMD). |
+| `FA_EN_LAZY_PERIOD` | `16` | — | Yes | Multi-tick period `K` for `FA_EN_LAZY=1` (clamped to `2`–`64`). |
+| `FA_EN_LAZY_MIN` | `64` | — | Yes | Minimum source count for a group to enter `FA_EN_LAZY` (clamped to `4`–`4096`). |
+
+\* `FA_CB_SKIP=1` may coincidentally match vanilla checksums on some saves, but can diverge when wake order affects execution order. Use `FA_CB_SKIP=3` when vanilla checksum compatibility is required.
+
+### Recommended presets
+
+- **Vanilla-exact `2.1.28` preset:** `FA_ALL_OPT=1` (auto-selects `FA_CB_OPT=1` on Intel, `FA_CB_OPT=2` on AMD).
+- **Maximum vanilla-exact stack (`2.1.28-experiemental`):** `FA_ALL_OPT=1 FA_CB_SKIP=3 FA_EN_LAZY=3`.
+- **Maximum verified self-deterministic stack:** `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3` (run-to-run and Intel == AMD identical).
+
+### Experimental R&D flags
+
+The following flags are kept on `2.1.28-experiemental` for ablation and historical experiments documented in [EXPERIMENTS.md](../EXPERIMENTS.md). All are off by default and preserve vanilla simulation checksums.
+
+| Variable | Default | Vanilla checksum | Description |
+| :--- | :---: | :---: | :--- |
+| `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
+| `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |
+| `FA_EOL_DYN` | `0` | Yes | Dynamic lazy-scout prefetch table + `FA_EOL_OPT` hook (`0`–`5`, Exp 24). |
+| `FA_EOL_DYN_PERIOD` | `128` | Yes | Ticks between lazy scout rebuilds for `FA_EOL_DYN` (clamped to `4`–`4096`). |
+| `FA_EOL_DYN_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_EOL_DYN` scout thread. |
+| `FA_CRAFT_OPT` | `0` | Yes | CraftingMachine full-power fast path & 1-entry setup cache (`0`–`4`, Exp 21). |
+| `FA_PHASE_OPT` | `0` | Yes | Dedicated phased 704-byte Inserter arena (`0`, `1`/0B, `2`/16B, `3`/32B, `4`/48B, Exp 17). |
+| `FA_PHASE_EOL_PF` | `0` | Yes | Also prefetch `e2+0x2a0` in Inserter EOL when `FA_PHASE_OPT` is active. |
+| `FA_PHASE_DIAG` | `0` | Yes | Sample Inserter EOL layout/distances (`0`–`1`). |
+| `FA_COLOC_OPT` | `0` | Yes | Constructor-scoped vertical `[Parent | Child]` entity co-location (`0`–`3`, Exp 14). |
+| `FA_AC_OPT` | `0` | Yes | `SpacePlatform::prospectChunksToCollector` AVX2 4-wide detour (`0`–`2`, Exp 13). |
+| `FA_SP_OPT` | `0` | Yes | `SpacePlatform::update()` AsteroidChunk 2-wide AVX2 bridge (`0`–`1`, Exp 11). |
+| `FA_CN_OPT` | `0` | Yes | `CircuitNetwork::nextTick` + `SignalMapping::operator+=` AVX2 (`0`–`1`, Exp 11). |
+| `FA_LN_OPT` | `0` | Yes | `LogisticNetwork::isInNetworkArea` AVX2 (`0`–`1`, Exp 11). |
+| `FA_SURF_PART` | `0` | Yes | Surface/SpacePlatform-partitioned arenas (`0`–`3`, Exp 6). |
+| `FA_PACK_21` | `0` | Yes | Factorio 2.1.28 tight size-class packing (`0`–`3`, Exp 9). |
+| `FA_CHURN_ISO` | `0` | Yes | Churn-arena isolation in Zone-1 (`0`–`2`, Exp 9). |
+| `FA_REPACK` | `0` | Yes | Online repacking of empty POD `Inventory::data` buffers (`0`–`2`, Exp 7). |
+| `FA_SCOUT` | `0` | Yes | Surgical entity prefetcher thread (`0`–`5`, Exp 8). |
+| `FA_SCOUT_LEAD_KB` | `0` | Yes | Optional prefetch lead distance in KiB for `FA_SCOUT`. |
+| `FA_SCOUT_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_SCOUT` thread. |
+
+### Process detection
+
+The allocator checks whether the executable name starts with `factorio`. It does not check the game version. Use the [main branch](https://github.com/rsttls/factorio_alloc/tree/main) for other Factorio versions. The game hooks need matching ELF symbols and machine code even with `FA_SYM=0`.
+
+### Other Linux programs
+
+By default, non-Factorio programs use a 4 GiB pool with the THP fallback. They can allocate beyond the pool through the OS fallback. For allocator testing, the following command forces target initialization with the THP fallback.
+
+```bash
+FA_FORCE_INIT=1 FA_POOL_GB=-1 \
+  LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so your_program
+```
