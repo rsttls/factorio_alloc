@@ -5138,7 +5138,7 @@ static int fa_ins_motion_read_u32(const FaInsReadRange *rr, int nrr, uintptr_t a
     return 1;
 }
 
-static int fa_ins_motion_check_build_id(const uint8_t bid[20], int bid_valid) {
+static int fa_build_id_2128(const uint8_t bid[20], int bid_valid) {
     static const uint8_t want[20] = {
         0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
         0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd
@@ -7048,7 +7048,7 @@ static void fa_factorio_discover(void) {
                     rr[i].start = exe_r_start[i];
                     rr[i].end   = exe_r_end[i];
                 }
-                int bid_ok = fa_ins_motion_check_build_id(exe_build_id, exe_build_id_valid);
+                int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid);
                 uintptr_t ua = exe_load_bias + (uintptr_t)s_cm_upd->start;
                 size_t    ul = (size_t)(s_cm_upd->end - s_cm_upd->start);
                 uintptr_t aa = exe_load_bias + (uintptr_t)s_cm_asm_use->start;
@@ -7127,7 +7127,7 @@ static void fa_factorio_discover(void) {
                 rr[i].start = exe_r_start[i];
                 rr[i].end   = exe_r_end[i];
             }
-            int bid_ok = fa_ins_motion_check_build_id(exe_build_id, exe_build_id_valid);
+            int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid);
             (void)fa_decode_ins_motion((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, fa_eol_syms.inserter_upd,
                                        (const uint8_t *)mv_addr, mv_len, mv_addr,
                                        (const uint8_t *)tf_addr, tf_len, tf_addr,

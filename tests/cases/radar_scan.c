@@ -138,6 +138,16 @@ static void ref_scan(const uint8_t *chart, const uint8_t *radar,
     *out_pos = ref_pack(bx, by);
 }
 
+static uint64_t check_queue(fa_test_rscan_run_mode_fn run, const TestRadarScanInfo *info,
+                            const uint8_t *chart, const uint8_t *radar,
+                            int cx, int cy, int r, int mode) {
+    uint64_t rk, rp, gk, gp;
+    ref_scan(chart, radar, info, cx, cy, r, &rk, &rp);
+    assert(run(info, mode, chart, radar, ref_pack(cx, cy), r, &gk, &gp));
+    assert(gk == rk && gp == rp);
+    return rp;
+}
+
 int main(void) {
     if (!__builtin_cpu_supports("bmi2")) {
         puts("SKIP radar_scan (requires BMI2)");
@@ -191,7 +201,10 @@ int main(void) {
 
     fa_test_rscan_run_mode_fn run_mode =
         (fa_test_rscan_run_mode_fn)dlsym(RTLD_DEFAULT, "fa_test_rscan_run_mode");
-    assert(run_mode != NULL);
+    void (*invalidate)(void) = dlsym(RTLD_DEFAULT, "fa_test_rq_invalidate");
+    int (*coverage)(void) = dlsym(RTLD_DEFAULT, "fa_test_rq_coverage");
+    int (*probes)(void) = dlsym(RTLD_DEFAULT, "fa_test_rq_probes");
+    assert(run_mode && invalidate && coverage && probes && probes());
     static const int modes[4] = {1, 3, 4, 5};
     for (int t = 0; t < 2000; t++) {
         int32_t r = (t % 22);
@@ -212,6 +225,99 @@ int main(void) {
             assert(gk == rk && gp == rp);
         }
     }
+
+    // Persist the same cache through many searches. Refresh winners, mutate
+    // unrelated cells, toggle requests, and occasionally simulate chart resets.
+    memset(bits, 0, sizeof(bits));
+    for (int i = 0; i < W * W; i++) {
+        ticks[i] = xrand() % 3;
+        ptrs[i] = &ticks[i];
+    }
+    invalidate();
+    for (int t = 0; t < 6000; t++) {
+        int32_t r = (t & 1) ? 14 : 19;
+        int32_t cx = (t % 3) - 1, cy = -2;
+        if (t % 397 == 0) {
+            invalidate();
+            for (int i = 0; i < W * W; i++) ticks[i] = xrand() % 16;
+        }
+        if (t % 97 == 0) memset(bits, 0xff, sizeof(bits));
+        if (t % 97 == 1) memset(bits, 0, sizeof(bits));
+        for (int j = 0; j < 17; j++) {
+            int x = (int)(xrand() % 39) - 19, y = (int)(xrand() % 39) - 19;
+            uint64_t z = ref_morton(x, y);
+            bits[z >> 6] ^= 1ULL << (z & 63U);
+            ticks[(x+H)*W + y+H] += xrand() % 8;
+        }
+        uint64_t pos = check_queue(run_mode, &info, chart, radar, cx, cy, r, 6 + (t % 5 == 0));
+        int x = (int32_t)pos, y = (int32_t)(pos >> 32);
+        if (t & 4) {
+            uint64_t z = ref_morton(x, y);
+            bits[z >> 6] |= 1ULL << (z & 63U);
+        } else {
+            ticks[(x+H)*W + y+H] += 500;
+        }
+    }
+
+    // Exercise eviction, all-pending, all-max, an unqueued hole away from
+    // the old root, a pending hole, and reusing a Chart address after reset.
+    memset(bits, 0, sizeof(bits));
+    for (int x = -10; x <= 10; x++)
+        for (int y = -10; y <= 10; y++)
+            check_queue(run_mode, &info, chart, radar, x, y, 4, 6);
+    invalidate();
+    memset(ticks, 0xff, sizeof(ticks));
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    memset(bits, 0xff, sizeof(bits));
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    memset(bits, 0, sizeof(bits));
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    invalidate();
+    int cell = (H+8)*W + H+7;
+    ptrs[cell] = NULL;
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    uint64_t z = ref_morton(8, 7);
+    bits[z >> 6] = 1ULL << (z & 63U);
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    ptrs[cell] = &ticks[cell];
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6);
+    invalidate();
+    bits[z >> 6] = 0;
+    ticks[cell] = 0;
+    assert(check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6) == ref_pack(8, 7));
+    check_queue(run_mode, &info, chart, radar, 30, 30, 19, 6);
+    // Two forces can have different charts for the same surface and center.
+    // The second chart also relocates its request bitmap between calls.
+    static uint8_t other[sizeof(chart)];
+    static TestCol other_cols[W];
+    static const uint64_t *other_ptrs[W * W];
+    static uint64_t other_ticks[W * W], other_bits[4096];
+    memcpy(other, chart, sizeof(other));
+    memcpy(other_cols, cols, sizeof(cols));
+    for (int i = 0; i < W * W; i++) other_ptrs[i] = &other_ticks[i];
+    for (int i = 0; i < W; i++) other_cols[i].entries = other_ptrs + W*i;
+    pcols = other_cols;
+    memcpy(other + info.chart_cols_off, &pcols, 8);
+    assert(check_queue(run_mode, &info, other, radar, -2, 1, 19, 6) == ref_pack(-2, 1));
+    rb = other_bits;
+    re = rb + 4096;
+    memcpy(other + info.chart_req_beg_off, &rb, 8);
+    memcpy(other + info.chart_req_end_off, &re, 8);
+    z = ref_morton(-2, 1);
+    other_bits[z >> 6] = 1ULL << (z & 63U);
+    assert(check_queue(run_mode, &info, other, radar, -2, 1, 19, 6) == ref_pack(-3, 0));
+    assert(check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6) == ref_pack(8, 7));
+    assert(coverage());
+
+    // Deliberately omit a required invalidation on a hidden decrease.
+    // Shadow must return the correct result and retire the queue. A second
+    // hidden decrease in live mode must then also return the scan result.
+    ticks[cell] = 20;
+    check_queue(run_mode, &info, chart, radar, -2, 1, 19, 7);
+    ticks[H*W + H] = 5;
+    assert(check_queue(run_mode, &info, chart, radar, -2, 1, 19, 7) == ref_pack(0, 0));
+    ticks[H*W + H + 1] = 2;
+    assert(check_queue(run_mode, &info, chart, radar, -2, 1, 19, 6) == ref_pack(0, 1));
 
     printf("PASS radar_scan\n");
     return 0;

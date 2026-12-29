@@ -81,7 +81,9 @@ static int ensure_init(void) {
         if (cfg_ac_relaxed < 0 || cfg_ac_relaxed > 5) cfg_ac_relaxed = 0;
         cfg_coloc_opt    = target_proc ? env_flag("FA_COLOC_OPT", 0) : 0;
         cfg_radar_opt    = target_proc ? env_flag("FA_RADAR_OPT", cfg_all_opt ? 1 : 0) : 0;
-        cfg_radar_scan   = target_proc ? env_flag("FA_RADAR_SCAN", cfg_all_opt ? 4 : 0) : 0;
+        cfg_radar_queue  = target_proc ? env_flag("FA_RADAR_QUEUE", 0) : 0;
+        if (cfg_radar_queue < 0 || cfg_radar_queue > 2) cfg_radar_queue = 0;
+        cfg_radar_scan   = target_proc ? env_flag("FA_RADAR_SCAN", (cfg_all_opt || cfg_radar_queue) ? 4 : 0) : 0;
         cfg_craft_opt    = target_proc ? env_flag("FA_CRAFT_OPT", 0) : 0;
         cfg_craft_mid    = target_proc ? env_flag("FA_CRAFT_MID", 0) : 0;
         if (cfg_craft_mid < 0 || cfg_craft_mid > 5) cfg_craft_mid = 0;
@@ -708,6 +710,7 @@ static void on_exit_stats(void) {
         fa_radar_format_stats(rbuf, sizeof(rbuf));
         if (rbuf[0]) fa_write_stderr(rbuf, strlen(rbuf));
     }
+    if (cfg_stats >= 2 && cfg_radar_queue) fa_rq_print_stats();
     if (cfg_stats >= 2 && radar_scan_active && cfg_radar_scan == 2) {
         char rsbuf[2048];
         fa_radar_scan_format_stats(rsbuf, sizeof(rsbuf));
@@ -784,7 +787,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ac_rel=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) craft=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ac_rel=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) craft=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -819,7 +822,7 @@ static void on_exit_stats(void) {
         cfg_cn_opt, cn_opt_active,
         cfg_ln_opt, ln_opt_active,
         cfg_radar_opt, radar_opt_active,
-        cfg_radar_scan, radar_scan_active,
+        cfg_radar_scan, radar_scan_active, cfg_radar_queue, radar_queue_active,
         cfg_craft_opt, craft_opt_active,
         cfg_craft_mid, (unsigned)craft_mid_active_mask,
         cfg_phase_opt, phase_opt_active, (unsigned)phase_opt_bytes, cfg_phase_eol_pf,

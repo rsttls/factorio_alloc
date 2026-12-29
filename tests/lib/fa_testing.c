@@ -688,7 +688,7 @@ FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_of
 }
 
 FA_TEST_HOOK int fa_test_ins_motion_build_id(const uint8_t bid[20], int valid) {
-    return fa_ins_motion_check_build_id(bid, valid);
+    return fa_build_id_2128(bid, valid);
 }
 
 FA_TEST_HOOK int fa_test_ins_motion_pickup_oracle(int32_t pos_x, int32_t pos_y,
@@ -960,3 +960,57 @@ void fa_test_sphase_pool_shutdown(void) {
     fa_surface_phase_shutdown();
 }
 #endif
+
+// Exercise the real trampoline emitter against synthetic code. The store
+// takes (old tick address, synthetic Map) and must preserve normal writes.
+FA_TEST_HOOK int fa_test_rq_probes(void) {
+    uint8_t *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 0;
+    int ok = 0;
+    const uint8_t entry[] = {
+        0x55,0x48,0x89,0xe5,0x41,0x57, 0x41,0x5f,0x5d,0xc3
+    };
+    const uint8_t store[] = {
+        0x41,0x56,0x49,0x89,0xfe,0x48,0x89,0xf0,0x48,0x81,0xec,0x98,0,0,0,
+        0x48,0x8b,0x80,0x90,1,0,0,0x49,0x89,0x06,
+        0x48,0x81,0xc4,0x98,0,0,0,0x41,0x5e,0xc3
+    };
+    memcpy(page, entry, sizeof(entry));
+    memcpy(page + 32, store, sizeof(store));
+    FaRsEmit e = {page + 128, 4096 - 128, 0, 0};
+    FaRsPatch patches[2];
+    if (rq_emit_probe(&e, patches, (uintptr_t)page, 1) ||
+        !rq_emit_probe(&e, patches, (uintptr_t)page, 0) ||
+        !rq_emit_probe(&e, patches + 1, (uintptr_t)page + 32 + 15, 1)) goto done;
+    // Bad second patch must leave the first one untouched.
+    patches[1].len = 4;
+    if (fa_rscan_patch_all(patches, 2) || memcmp(page, entry, sizeof(entry))) goto done;
+    patches[1].len = 10;
+    if (!fa_rscan_patch_all(patches, 2)) goto done;
+    uint64_t gen = __atomic_load_n(&rq_generation, __ATOMIC_RELAXED);
+    ((void (*)(void))page)();
+    if (__atomic_load_n(&rq_generation, __ATOMIC_RELAXED) != gen + 1) goto done;
+    uint64_t cell = 0, map[51] = {0};
+    void (*write_tick)(uint64_t *, uint64_t *) = (void *)(page + 32);
+    map[50] = UINT64_MAX;
+    write_tick(&cell, map);
+    write_tick(&cell, map);
+    if (cell != UINT64_MAX || __atomic_load_n(&rq_generation, __ATOMIC_RELAXED) != gen + 1) goto done;
+    map[50] = 3;
+    write_tick(&cell, map);
+    ok = cell == 3 && __atomic_load_n(&rq_generation, __ATOMIC_RELAXED) == gen + 2;
+done:
+    munmap(page, 4096);
+    return ok;
+}
+
+FA_TEST_HOOK void fa_test_rq_invalidate(void) {
+    __atomic_add_fetch(&rq_generation, 1, __ATOMIC_RELAXED);
+}
+
+FA_TEST_HOOK int fa_test_rq_coverage(void) {
+    return rq_stats.builds && rq_stats.hits && rq_stats.evictions && rq_stats.holes &&
+           rq_stats.refreshes && rq_stats.parked && rq_stats.restored && rq_stats.checks &&
+           rq_stats.rejected && !rq_stats.mismatches && !rq_stats.unexpected && !rq_disabled;
+}

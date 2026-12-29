@@ -16,6 +16,8 @@
 // Self-contained: no dependency on fa_craft.c or fa_radar.c internals.
 // ============================================================================
 
+static int radar_queue_active;
+
 #if defined(__x86_64__)
 #include <immintrin.h>
 
@@ -771,7 +773,9 @@ static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
     return ready == count;
 }
 
-static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
+#include "fa_radar_queue.c"
+
+static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode, int queue) {
     if (!info || !info->valid || mode < 1 || mode > 5) return 0;
     fa_rscan_init_tables();
 
@@ -817,7 +821,8 @@ static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
         rs_bytes(&e, info->sel_orig, info->sel_len);
         rs_jmp_abs(&e, info->sel_resume);
     } else {
-        uintptr_t fn = (mode == 1) ? (uintptr_t)&fa_rscan_ordered_live
+        uintptr_t fn = queue ? (uintptr_t)&fa_rq_live
+                     : (mode == 1) ? (uintptr_t)&fa_rscan_ordered_live
                      : (mode == 3) ? (uintptr_t)&fa_rscan_ordered_pf_live
                      : (mode == 4) ? (uintptr_t)&fa_rscan_columns_live
                                    : (uintptr_t)&fa_rscan_columns_pf_live;
@@ -853,18 +858,26 @@ static int fa_rscan_install_mode(const FaRadarScanInfo *info, int mode) {
         rs_jmp_abs(&e, info->missing_exit);
     }
 
+    FaRsPatch sites[3 + FA_RQ_NPROBES] = {
+        {info->hook_addr, hook_stub, info->hook_len},
+        {info->missing_exit, miss_stub, info->miss_len},
+        {info->selected_exit, sel_stub, info->sel_len}
+    };
+    size_t count = mode == 2 ? 3U : 1U;
+    if (queue) {
+        if (!rq_prepare_probes(&e, sites + count)) {
+            munmap(page, 4096U);
+            return 0;
+        }
+        count += FA_RQ_NPROBES;
+    }
     if (e.oom || mprotect(page, 4096U, PROT_READ | PROT_EXEC) != 0) {
         munmap(page, 4096U);
         return 0;
     }
     __builtin___clear_cache((char *)page, (char *)(page + e.pos));
 
-    FaRsPatch sites[] = {
-        {info->hook_addr, hook_stub, info->hook_len},
-        {info->missing_exit, miss_stub, info->miss_len},
-        {info->selected_exit, sel_stub, info->sel_len}
-    };
-    if (!fa_rscan_patch_all(sites, mode == 2 ? 3U : 1U)) {
+    if (!fa_rscan_patch_all(sites, count)) {
         munmap(page, 4096U);
         return 0;
     }
@@ -882,7 +895,20 @@ static void install_radar_scan_detour(void) {
     rscan_hist_pos = 0;
     rscan_hist_valid = 0;
     rscan_mism_printed = 0;
-    if (fa_rscan_install_mode(&fa_radar_scan, cfg_radar_scan)) {
+    if (cfg_radar_queue && cfg_radar_scan == 4) {
+        void *mem = mmap(NULL, sizeof(FaRqCache), PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem != MAP_FAILED) {
+            rq_cache = mem;
+            if (fa_rscan_install_mode(&fa_radar_scan, 4, 1)) {
+                radar_queue_active = radar_scan_active = 1;
+                return;
+            }
+            rq_cache = NULL;
+            munmap(mem, sizeof(FaRqCache));
+        }
+    }
+    if (fa_rscan_install_mode(&fa_radar_scan, cfg_radar_scan, 0)) {
         radar_scan_active = 1;
     }
 }
@@ -905,7 +931,12 @@ int fa_test_rscan_run_mode(const FaRadarScanInfo *info, int mode,
     else if (mode == 3) res = fa_rscan_ordered_pf_live(chart, radar, packed_center, radius);
     else if (mode == 4) res = fa_rscan_columns_live(chart, radar, packed_center, radius);
     else if (mode == 5) res = fa_rscan_columns_pf_live(chart, radar, packed_center, radius);
-    else return 0;
+    else if (mode == 6 || mode == 7) {
+        static FaRqCache test_cache;
+        rq_cache = &test_cache;
+        cfg_radar_queue = mode - 5;
+        res = fa_rq_live(chart, radar, packed_center, radius);
+    } else return 0;
     if (out_kind) *out_kind = res.kind;
     if (out_pos) *out_pos = res.pos;
     return 1;
@@ -915,5 +946,6 @@ int fa_test_rscan_run_mode(const FaRadarScanInfo *info, int mode,
 static void fa_radar_scan_format_stats(char *buf, size_t cap) {
     if (cap) buf[0] = '\0';
 }
+static void fa_rq_print_stats(void) {}
 static void install_radar_scan_detour(void) {}
 #endif
