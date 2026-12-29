@@ -129,6 +129,8 @@ suite_quick() {
     run "tl_schedule FA_SYM=0"                300 libfa_test.so $T FA_SYM=0 -- $B/tl_schedule
     run "agt_idle"                            300 libfa_test.so $T -- $B/agt_idle
     run "agt_idle FA_SYM=0"                   300 libfa_test.so $T FA_SYM=0 -- $B/agt_idle
+    run "surface_phase"                       300 libfa_test.so $T -- $B/surface_phase
+    run "surface_phase FA_SYM=0"              300 libfa_test.so $T FA_SYM=0 -- $B/surface_phase
     run "eol_sort"                            300 libfa_test.so $T -- $B/eol_sort
     run "layout"                     300 libfa_test.so $T -- $B/layout
     run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
@@ -202,6 +204,7 @@ suite_full() {
         run "$lib ins_motion"                     300 $lib $T -- $B/ins_motion
         run "$lib tl_schedule"                    300 $lib $T -- $B/tl_schedule
         run "$lib agt_idle"                       300 $lib $T -- $B/agt_idle
+        run "$lib surface_phase"                  300 $lib $T -- $B/surface_phase
     done
 }
 

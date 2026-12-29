@@ -900,4 +900,63 @@ uintptr_t fa_test_agt_emit_preheader_stub(
 {
     return fa_agt_emit_preheader_stub(buf, cap, helper_fn, loop_head, exhaust_addr);
 }
+
+__attribute__((visibility("default")))
+int fa_test_sphase_eligible(const uint8_t *surf, uint32_t plat_off, uint32_t poll_off) {
+    return fa_sphase_surface_eligible(surf, plat_off, poll_off);
+}
+
+__attribute__((visibility("default")))
+void fa_test_sphase_slot_prepare(uint8_t *entry, uint8_t is_periodic, FaSphCbEmplaceFn cb) {
+    fa_sphase_slot_prepare(entry, is_periodic, cb);
+}
+
+__attribute__((visibility("default")))
+void fa_test_sphase_slot_finish(uint8_t *entry, uint64_t elapsed_ns, uint32_t count) {
+    fa_sphase_slot_finish(entry, elapsed_ns, count);
+}
+
+__attribute__((visibility("default")))
+size_t fa_test_sphase_emit_ac_p1_hook(uint8_t *buf, size_t cap, volatile uint8_t *flag_ptr,
+                                      const uint8_t *orig_bytes, uint8_t orig_len,
+                                      uintptr_t cont_addr, uintptr_t epilogue_addr) {
+    return fa_sphase_emit_ac_p1_hook(buf, cap, flag_ptr, orig_bytes, orig_len, cont_addr, epilogue_addr);
+}
+
+__attribute__((visibility("default")))
+size_t fa_test_sphase_emit_ac_p2_stub(uint8_t *buf, size_t cap, uint32_t frame_size,
+                                      const uint8_t *orig_bytes, uint8_t orig_len,
+                                      uintptr_t cont_addr) {
+    return fa_sphase_emit_ac_p2_stub(buf, cap, frame_size, orig_bytes, orig_len, cont_addr);
+}
+
+__attribute__((visibility("default")))
+void fa_test_sphase_sort_order(const uint32_t *counts, const uint32_t *surf_idxs,
+                               uint32_t n, uint32_t *out_order) {
+    fa_sphase_sort_order(counts, surf_idxs, n, out_order);
+}
+
+__attribute__((visibility("default")))
+uint32_t fa_test_sphase_pick_cpus(int main_cpu, uint32_t max_w,
+                                  int *out_cpus, uint32_t *out_same_l3_phys) {
+    return fa_sphase_pick_worker_cpus(main_cpu, max_w, out_cpus, out_same_l3_phys);
+}
+
+__attribute__((visibility("default")))
+int fa_test_sphase_pool_run(uint32_t n_threads, uint32_t n_tasks,
+                            FaSphTaskFn fn, void *ctx) {
+    if (n_threads <= 1U) {
+        for (uint32_t i = 0; i < n_tasks; i++) fn(ctx, i, 0U);
+        return 1;
+    }
+    FaSphPool *p = fa_sphase_ensure_pool(n_threads);
+    if (!p) return 0;
+    fa_sphase_pool_dispatch(p, n_tasks, fn, ctx, 0);
+    return 1;
+}
+
+__attribute__((visibility("default")))
+void fa_test_sphase_pool_shutdown(void) {
+    fa_surface_phase_shutdown();
+}
 #endif

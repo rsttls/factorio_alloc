@@ -1471,4 +1471,64 @@ static void fa_agt_idle_atfork_child(void);
 static void install_agt_idle_detour(void);
 static void fa_agt_idle_format_stats(char *buf, size_t cap);
 
+// SpacePlatform tail phase scheduler (FA_SURFACE_PHASE — Stage A, FA_SURFACE_AC — Stage B)
+static int      cfg_surface_phase = 0;               // 0=off, 1=defer+split, 2=defer+unsplit, 3=inline+split
+static int      cfg_surface_ac = 0;                  // 0=off, 1=parallel per-platform AC Phase 1
+static int      cfg_surface_threads = 0;             // 0=auto, 1..8=total threads incl. main
+static int      cfg_surface_ac_min_ents = 32;        // deterministic min total collectors for parallel dispatch
+static int      surface_phase_active = 0;
+static int      surface_ac_active = 0;
+static uint8_t  surface_phase_inactive_reason = 0U;  // 0=ok/unreq, 1=invalid_mode, 2=discover_fail, 3=install_fail
+
+typedef struct {
+    uintptr_t map_upd_addr;
+    size_t    map_upd_len;
+    uintptr_t map_loop_addr;
+    uintptr_t map_loop_exit_addr;
+    uint32_t  map_surfaces_beg_off;
+    uint32_t  map_surfaces_end_off;
+    uintptr_t surf_upd_addr;
+    uint8_t   map_loop_orig[16];
+    uint8_t   map_loop_len;
+
+    uintptr_t eol_slot63_addr;
+    uintptr_t eol_slot64_addr;
+    uintptr_t eol_slot66_addr;
+    uint32_t  eol_slot63_off;
+    uint32_t  eol_slot64_off;
+    uint32_t  eol_slot65_off;
+    uint32_t  eol_node_off;
+    uintptr_t cb_emplace_back_addr;
+    uint8_t   eol_slot63_orig[16];
+    uint8_t   eol_slot63_len;
+
+    uintptr_t ac_upd_addr;
+    size_t    ac_upd_len;
+    uintptr_t ac_p2_addr;
+    uintptr_t ac_p2_next_addr;
+    uintptr_t ac_epilogue_addr;
+    uint32_t  ac_frame_size;
+    uint8_t   ac_prologue_bytes[20];
+    uint8_t   ac_p2_orig[8];
+    uint8_t   ac_p2_len;
+
+    uintptr_t asteroid_upd_addr;
+    uintptr_t thruster_upd_addr;
+    uint32_t  surf_plat_off;
+    uint32_t  surf_poll_off;
+    uintptr_t vptr_elec_es;
+    uintptr_t vptr_void_es;
+
+    uint8_t   valid;
+    uint8_t   build_id_ok;
+    uint8_t   fail_step;
+} FaSurfacePhaseInfo;
+
+static FaSurfacePhaseInfo fa_surface_phase;
+
+static void fa_surface_phase_atfork_child(void);
+static void fa_surface_phase_shutdown(void);
+static void install_surface_phase_detour(void);
+static void fa_surface_phase_format_stats(char *buf, size_t cap);
+
 #endif

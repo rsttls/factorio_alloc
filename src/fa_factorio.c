@@ -6277,6 +6277,288 @@ static int fa_decode_agt_idle(void) {
         &fa_agt_idle);
 }
 
+static int fa_sphase_no_interior_branch(const uint8_t *code, size_t len, uintptr_t base,
+                                        uintptr_t range_lo, uintptr_t range_hi) {
+    size_t off = 0U;
+    while (off < len) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + off, len - off, &ins) || ins.len == 0U) return 0;
+        if (ins.is_branch && ins.has_imm) {
+            uintptr_t ip = base + off;
+            uintptr_t tgt = (uintptr_t)((intptr_t)(ip + ins.len) + (intptr_t)ins.imm);
+            if ((ip < range_lo || ip >= range_hi) && (tgt > range_lo && tgt < range_hi)) {
+                return 0;
+            }
+        }
+        off += ins.len;
+    }
+    return 1;
+}
+
+static int fa_decode_surface_phase(void) {
+    static const uint8_t k_bid[20] = {
+        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
+        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
+    };
+    memset(&fa_surface_phase, 0, sizeof(fa_surface_phase));
+    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    fa_surface_phase.build_id_ok = (uint8_t)(bid_ok ? 1U : 0U);
+    if (!bid_ok) { fa_surface_phase.fail_step = 1U; return 0; }
+
+    const SymEntry *s_map  = fa_sym_find_exact("_ZN3Map14updateEntitiesEb");
+    const SymEntry *s_surf = fa_sym_find_exact("_ZN7Surface6updateEv");
+    const SymEntry *s_ac   = fa_sym_find_exact("_ZN17AsteroidCollector6updateEv");
+    const SymEntry *s_ast  = fa_sym_find_exact("_ZN8Asteroid6updateEv");
+    const SymEntry *s_thr  = fa_sym_find_exact("_ZN8Thruster6updateEv");
+    const SymEntry *s_prsp = fa_sym_find_exact("_ZN13SpacePlatform25prospectChunksToCollectorER17AsteroidCollector");
+    const SymEntry *s_es   = fa_sym_find_exact("_ZN20ElectricEnergySource23extractEnergyAndPolluteEdR5Chunk2IDI15EntityPrototypetEdb");
+    if (!s_map || !s_surf || !s_ac || !s_ast || !s_thr || !s_prsp || !s_es ||
+        !fa_eol.valid || !fa_eol.addr || fa_eol.func_len == 0U ||
+        !fa_cb_skip.elec_es_vtable || !fa_cb_skip.void_es_vtable) {
+        fa_surface_phase.fail_step = 2U;
+        return 0;
+    }
+
+    uintptr_t map_addr  = exe_load_bias + (uintptr_t)s_map->start;
+    size_t    map_len   = (size_t)(s_map->end - s_map->start);
+    uintptr_t surf_addr = exe_load_bias + (uintptr_t)s_surf->start;
+    uintptr_t ac_addr   = exe_load_bias + (uintptr_t)s_ac->start;
+    size_t    ac_len    = (size_t)(s_ac->end - s_ac->start);
+    uintptr_t ast_addr  = exe_load_bias + (uintptr_t)s_ast->start;
+    uintptr_t thr_addr  = exe_load_bias + (uintptr_t)s_thr->start;
+    uintptr_t prsp_addr = exe_load_bias + (uintptr_t)s_prsp->start;
+    uintptr_t es_addr   = exe_load_bias + (uintptr_t)s_es->start;
+    size_t    es_len    = (size_t)(s_es->end - s_es->start);
+
+    // 1. Decode Map::updateEntities surface loop around call Surface::update()
+    const uint8_t *mc = (const uint8_t *)map_addr;
+    uintptr_t map_call = 0, map_loop = 0, map_exit = 0;
+    uint32_t beg_off = 0, end_off = 0;
+    for (size_t off = 0; off + 5U <= map_len; off++) {
+        if (mc[off] == 0xe8) {
+            int32_t rel = 0;
+            memcpy(&rel, mc + off + 1U, 4);
+            uintptr_t tgt = (uintptr_t)((intptr_t)(map_addr + off + 5U) + (intptr_t)rel);
+            if (tgt == surf_addr) {
+                map_call = map_addr + off;
+                break;
+            }
+        }
+    }
+    if (!map_call || map_call < map_addr + 0x48U || map_call + 7U > map_addr + map_len) {
+        fa_surface_phase.fail_step = 3U;
+        return 0;
+    }
+    // Look backwards for: mov disp32(%rcx), %rbx (48 8b 99 disp32); mov disp32(%rcx), %rax (48 8b 81 disp32)
+    for (uintptr_t p = map_call - 14U; p >= map_addr && map_call - p <= 0x60U; p--) {
+        const uint8_t *q = (const uint8_t *)p;
+        if (q[0] == 0x48 && q[1] == 0x8b && q[2] == 0x99 &&
+            q[7] == 0x48 && q[8] == 0x8b && q[9] == 0x81) {
+            memcpy(&end_off, q + 3U, 4);
+            memcpy(&beg_off, q + 10U, 4);
+            if (end_off == beg_off + 8U) {
+                map_loop = p;
+                break;
+            }
+        }
+    }
+    // Expect jmp rel8 right after call Surface::update() (eb dd)
+    if (!map_loop || ((const uint8_t *)map_call)[5] != 0xeb) {
+        fa_surface_phase.fail_step = 4U;
+        return 0;
+    }
+    map_exit = map_call + 7U;
+    if (!fa_sphase_no_interior_branch(mc, map_len, map_addr, map_loop, map_exit)) {
+        fa_surface_phase.fail_step = 5U;
+        return 0;
+    }
+
+    // 2. Decode EntityOrderList::update slots 63 (AsteroidCollector), 64 (Asteroid), 65 (Thruster)
+    const uint8_t *ec = (const uint8_t *)fa_eol.addr;
+    size_t elen = fa_eol.func_len;
+    uintptr_t ac_call = 0, ast_call = 0, thr_call = 0;
+    for (size_t off = 0; off + 5U <= elen; off++) {
+        if (ec[off] == 0xe8) {
+            int32_t rel = 0;
+            memcpy(&rel, ec + off + 1U, 4);
+            uintptr_t tgt = (uintptr_t)((intptr_t)(fa_eol.addr + off + 5U) + (intptr_t)rel);
+            if (tgt == ac_addr && !ac_call) ac_call = fa_eol.addr + off;
+            else if (tgt == ast_addr && !ast_call) ast_call = fa_eol.addr + off;
+            else if (tgt == thr_addr && !thr_call) thr_call = fa_eol.addr + off;
+        }
+    }
+    if (!ac_call || !ast_call || !thr_call || !(ac_call < ast_call && ast_call < thr_call)) {
+        fa_surface_phase.fail_step = 6U;
+        return 0;
+    }
+    // Scan backward from ac_call for slot 63 header: lea disp32(%r12), %r14 (4d 8d b4 24 disp32)
+    uintptr_t s63_addr = 0, cb_addr = 0;
+    uint32_t s63_off = 0, s64_off = 0, s65_off = 0;
+    for (uintptr_t p = ac_call - 0x40U; p >= fa_eol.addr && ac_call - p <= 0x100U; p--) {
+        const uint8_t *q = (const uint8_t *)p;
+        if (q[0] == 0x4d && q[1] == 0x8d && q[2] == 0xb4 && q[3] == 0x24 &&
+            q[8] == 0x49 && q[9] == 0x8d && q[10] == 0xbc && q[11] == 0x24 &&
+            q[24] == 0xe8) {
+            memcpy(&s63_off, q + 4U, 4);
+            int32_t rel = 0;
+            memcpy(&rel, q + 25U, 4);
+            cb_addr = (uintptr_t)((intptr_t)(p + 29U) + (intptr_t)rel);
+            s63_addr = p;
+            break;
+        }
+    }
+    // Scan forward from ac_call to find slot 64 (s64_off), slot 65 (s65_off), slot 66 (s66_off)
+    uintptr_t s64_addr = 0, s66_addr = 0;
+    if (s63_addr) {
+        for (uintptr_t p = ac_call; p + 8U < ast_call; p++) {
+            const uint8_t *q = (const uint8_t *)p;
+            if (q[0] == 0x4d && q[1] == 0x8d && q[2] == 0xb4 && q[3] == 0x24) {
+                uint32_t offv = 0;
+                memcpy(&offv, q + 4U, 4);
+                if (offv == s63_off + 0x58U) { s64_addr = p; s64_off = offv; break; }
+            }
+        }
+        for (uintptr_t p = ast_call; p + 8U < thr_call; p++) {
+            const uint8_t *q = (const uint8_t *)p;
+            if (q[0] == 0x4d && q[1] == 0x8d && q[2] == 0xb4 && q[3] == 0x24) {
+                uint32_t offv = 0;
+                memcpy(&offv, q + 4U, 4);
+                if (offv == s63_off + 0xb0U) { s65_off = offv; break; }
+            }
+        }
+        for (uintptr_t p = thr_call; p + 8U < fa_eol.addr + elen && p - thr_call <= 0x160U; p++) {
+            const uint8_t *q = (const uint8_t *)p;
+            if (q[0] == 0x4d && q[1] == 0x8d && q[2] == 0xb4 && q[3] == 0x24) {
+                uint32_t offv = 0;
+                memcpy(&offv, q + 4U, 4);
+                if (offv == s63_off + 0x108U) { s66_addr = p; break; }
+            }
+        }
+    }
+    if (!s63_addr || !s64_addr || !s65_off || !s66_addr || !cb_addr) {
+        fa_surface_phase.fail_step = 7U;
+        return 0;
+    }
+    if (!fa_sphase_no_interior_branch(ec, elen, fa_eol.addr, s63_addr, s63_addr + 8U)) {
+        fa_surface_phase.fail_step = 8U;
+        return 0;
+    }
+
+    // 3. Decode AsteroidCollector::update prologue, Phase 2 split (0x2946d5d), epilogue, surf_plat_off
+    const uint8_t *acc = (const uint8_t *)ac_addr;
+    static const uint8_t k_ac_pro[16] = {
+        0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x81,0xec
+    };
+    if (ac_len < 0x1500U || memcmp(acc, k_ac_pro, 16) != 0) {
+        fa_surface_phase.fail_step = 9U;
+        return 0;
+    }
+    uint32_t ac_frame = 0;
+    memcpy(&ac_frame, acc + 16U, 4);
+    uintptr_t ac_p2 = 0, ac_epi = 0;
+    uint32_t surf_plat_off = 0;
+    for (size_t off = 0; off + 24U <= ac_len; off++) {
+        // mov 0x128(%r10),%r14; mov 0x130(%r10),%r13; cmp %r13,%r14; je rel32
+        if (!ac_p2 &&
+            acc[off] == 0x4d && acc[off+1] == 0x8b && acc[off+2] == 0xb2 &&
+            acc[off+7] == 0x4d && acc[off+8] == 0x8b && acc[off+9] == 0xaa &&
+            acc[off+14] == 0x4d && acc[off+15] == 0x39 && acc[off+16] == 0xee &&
+            acc[off+17] == 0x0f && acc[off+18] == 0x84) {
+            int32_t rel = 0;
+            memcpy(&rel, acc + off + 19U, 4);
+            uintptr_t tgt = (uintptr_t)((intptr_t)(ac_addr + off + 23U) + (intptr_t)rel);
+            if (tgt > ac_addr && tgt + 18U <= ac_addr + ac_len) {
+                const uint8_t *ep = (const uint8_t *)tgt;
+                uint32_t ef = 0;
+                memcpy(&ef, ep + 3U, 4);
+                if (ep[0] == 0x48 && ep[1] == 0x81 && ep[2] == 0xc4 && ef == ac_frame && ep[17] == 0xc3) {
+                    ac_p2 = ac_addr + off;
+                    ac_epi = tgt;
+                }
+            }
+        }
+        // call prospectChunksToCollector preamble: mov 0x70(%r10),%rax; mov disp8(%rax),%rdi
+        if (!surf_plat_off && acc[off] == 0xe8) {
+            int32_t rel = 0;
+            memcpy(&rel, acc + off + 1U, 4);
+            uintptr_t tgt = (uintptr_t)((intptr_t)(ac_addr + off + 5U) + (intptr_t)rel);
+            if (tgt == prsp_addr && off >= 16U) {
+                for (size_t back = 4U; back <= 16U; back++) {
+                    if (acc[off - back] == 0x48 && acc[off - back + 1] == 0x8b && acc[off - back + 2] == 0x78) {
+                        surf_plat_off = (uint32_t)acc[off - back + 3];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!ac_p2 || !ac_epi || !surf_plat_off) {
+        fa_surface_phase.fail_step = 10U;
+        return 0;
+    }
+    if (!fa_sphase_no_interior_branch(acc, ac_len, ac_addr, ac_p2, ac_p2 + 7U)) {
+        fa_surface_phase.fail_step = 11U;
+        return 0;
+    }
+
+    // 4. Decode surf_poll_off from ElectricEnergySource::extractEnergyAndPollute
+    const uint8_t *esc = (const uint8_t *)es_addr;
+    uint32_t surf_poll_off = 0;
+    for (size_t off = 0; off + 14U <= es_len; off++) {
+        // mov 0x1440(%rsi),%rax (48 8b 86 40 14 00 00); movzwl disp32(%rax),%eax (0f b7 80 disp32)
+        if (esc[off] == 0x48 && esc[off+1] == 0x8b && esc[off+2] == 0x86 &&
+            esc[off+7] == 0x0f && esc[off+8] == 0xb7 && esc[off+9] == 0x80) {
+            memcpy(&surf_poll_off, esc + off + 10U, 4);
+            break;
+        }
+    }
+    if (!surf_poll_off) {
+        fa_surface_phase.fail_step = 12U;
+        return 0;
+    }
+
+    fa_surface_phase.map_upd_addr         = map_addr;
+    fa_surface_phase.map_upd_len          = map_len;
+    fa_surface_phase.map_loop_addr        = map_loop;
+    fa_surface_phase.map_loop_exit_addr   = map_exit;
+    fa_surface_phase.map_surfaces_beg_off = beg_off;
+    fa_surface_phase.map_surfaces_end_off = end_off;
+    fa_surface_phase.surf_upd_addr        = surf_addr;
+    fa_surface_phase.map_loop_len         = 7U;
+    memcpy(fa_surface_phase.map_loop_orig, (const void *)map_loop, 7U);
+
+    fa_surface_phase.eol_slot63_addr      = s63_addr;
+    fa_surface_phase.eol_slot64_addr      = s64_addr;
+    fa_surface_phase.eol_slot66_addr      = s66_addr;
+    fa_surface_phase.eol_slot63_off       = s63_off;
+    fa_surface_phase.eol_slot64_off       = s64_off;
+    fa_surface_phase.eol_slot65_off       = s65_off;
+    fa_surface_phase.eol_node_off         = 0xb8U;
+    fa_surface_phase.cb_emplace_back_addr = cb_addr;
+    fa_surface_phase.eol_slot63_len       = 8U;
+    memcpy(fa_surface_phase.eol_slot63_orig, (const void *)s63_addr, 8U);
+
+    fa_surface_phase.ac_upd_addr          = ac_addr;
+    fa_surface_phase.ac_upd_len           = ac_len;
+    fa_surface_phase.ac_p2_addr           = ac_p2;
+    fa_surface_phase.ac_p2_next_addr      = ac_p2 + 7U;
+    fa_surface_phase.ac_epilogue_addr     = ac_epi;
+    fa_surface_phase.ac_frame_size        = ac_frame;
+    memcpy(fa_surface_phase.ac_prologue_bytes, acc, 20U);
+    fa_surface_phase.ac_p2_len            = 7U;
+    memcpy(fa_surface_phase.ac_p2_orig, (const void *)ac_p2, 7U);
+
+    fa_surface_phase.asteroid_upd_addr    = ast_addr;
+    fa_surface_phase.thruster_upd_addr    = thr_addr;
+    fa_surface_phase.surf_plat_off        = surf_plat_off;
+    fa_surface_phase.surf_poll_off        = surf_poll_off;
+    fa_surface_phase.vptr_elec_es         = fa_cb_skip.elec_es_vtable;
+    fa_surface_phase.vptr_void_es         = fa_cb_skip.void_es_vtable;
+    fa_surface_phase.valid                = 1U;
+    fa_surface_phase.fail_step            = 0U;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -6826,6 +7108,9 @@ static void fa_factorio_discover(void) {
     if (cfg_agt_idle > 0) {
         (void)fa_decode_agt_idle();
     }
+    if (cfg_surface_phase > 0) {
+        (void)fa_decode_surface_phase();
+    }
     if (cfg_ins_motion > 0) {
         if (!fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
             (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
@@ -7157,6 +7442,17 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
                       (unsigned)fa_agt_idle.valid,
                       (unsigned)fa_agt_idle.build_id_ok,
                       (unsigned)fa_agt_idle.fail_step);
+    }
+    if (cfg_surface_phase > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "sphase:req=%d,on=%d(reason=%u,v=%u,bid=%u,err=%u)",
+                      cfg_surface_phase, surface_phase_active,
+                      (unsigned)surface_phase_inactive_reason,
+                      (unsigned)fa_surface_phase.valid,
+                      (unsigned)fa_surface_phase.build_id_ok,
+                      (unsigned)fa_surface_phase.fail_step);
     }
     if ((size_t)n < cap - 1U) {
         buf[n++] = '\n';

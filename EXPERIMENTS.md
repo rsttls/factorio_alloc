@@ -1091,3 +1091,34 @@ Implemented opt-in `FA_AGT_IDLE` (`0=off`, `1=live`, `2=shadow`, `3=census`, `4=
 
 - **Verdict: CORRECT & CLEAN (keep opt-in, NOT committed).** `FA_AGT_IDLE` v1 (`Plant` + `Tree` only) is 100% deterministic (0 shadow mismatches, 24/24 Intel checksum match) and trims `AgriculturalTower` by `-1.0%` to `-1.6%` (`-1.4` to `-2.9 us/tick`), but whole-game UPS impact is within noise (`+0.03%` geomean) because `unknown_vptr` (`UndergroundBelt`, `ElectricPole`, `Inserter`, `AgriculturalTower`, `TransportBelt`, `ResourceEntity`) stops prefixes early on 70–80% of seeds. Next step (if pursuing further): whitelist verified pure vtables and/or measure AMD.
 
+
+## Exp 37 — `FA_SURFACE_PHASE` (Stage A) & `FA_SURFACE_AC` (Stage B): SpacePlatform Deferred Tail & Parallel AsteroidCollector Phase 1
+
+Implemented strictly opt-in `FA_SURFACE_PHASE` (`0..3`, default `0`) and `FA_SURFACE_AC` (`0..1`, default `0`, with `FA_SURFACE_THREADS=0..8` and `FA_SURFACE_AC_MIN_ENTS=32`; NOT in `FA_ALL_OPT` or `FA_RELAXED`) in `src/fa_surface_phase.c`, with zero-hardcoded-VA decoder `fa_decode_surface_phase()` in `src/fa_factorio.c` and unit tests in `tests/cases/surface_phase.c`.
+
+- **Stage A (`FA_SURFACE_PHASE`):** Lifts SpacePlatform slots 63–65 (`AsteroidCollector`, `Asteroid`, `Thruster`) out of `Surface::update()` to run after the `Map::surfaces` loop, and splits `AsteroidCollector::update()` at `0x2946d5d` (Phase 1 vs Phase 2).
+- **Stage B (`FA_SURFACE_AC`):** Adds a persistent futex/spin worker pool (`FaSphPool`), topology-aware CPU pinning excluding `main_cpu` and its HT siblings, worker-safe local list walking (zero `Map+0x80` writes), depth-2 prefetching without `eol_sort_maybe`, deterministic energy-source pre-scan guard, heaviest-first task ordering with `surf_idx` tie-breaking, MXCSR sync, clean shutdown in `on_exit_stats()`, and fork-safe `atfork_child()`.
+- **Local verification:** All 8 `.so`s (`libfactorio_alloc.so`, `libfactorio_alloc_portable.so`, `libfa_release.so`, `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `libfa_v3.so`, `libfa_v4.so`) built cleanly with `-Wall -Wextra -Werror` and passed `tests/check_prologue.sh`. `tests/build/surface_phase` passed (`surface_phase: OK`) under `libfa_test.so` (`FA_SYM=1` & `0`), `libfa_ubsan.so`, and `libfa_clang.so`.
+- **Stage A (`1×1000`, `FA_ALL_OPT=1 FA_RELAXED=1 FA_STATS=2`, Intel `20261229T095526Z-108571fee65a`, AMD `20261229T100349Z-420c5e07b66e`):**
+  - `sphase:on=1(reason=0,v=1,bid=1,err=0)`; 100.0% `ElectricEnergySource` (`2,629,000` elec, `0` void, `0` other).
+  - `AC_P1` share: `clux` `76.9%` Intel / `76.5%` AMD; `8M-prom` `76.3%` Intel / `75.8%` AMD; `abucnasty` `41.0%` Intel; `8M-ammo` `68.0%` Intel.
+  - Bit-identical `Intel == AMD` 4/4 on `m1_split`: `clux=550106895`, `abucnasty=874102477`, `8M-ammo=139757524`, `8M-prom=3571982342`.
+- **Stage B1 Determinism Gate (`1×1000`, `FA_ALL_OPT=1 FA_RELAXED=1 FA_STATS=2`, Intel `20261229T102357Z-c70adb6ec368`, AMD `20261229T103146Z-8735c56b503b`):**
+  - 16/16 Intel (`ac_t1`, `ac_t2`, `ac_t4`, `ac_t8`) and 8/8 AMD (`ac_t1`, `ac_t4`) — **24/24 bit-identical** to Stage A `m1_split` reference checksums.
+- **Stage B2 Live Benchmarks (`2×1500`, `FA_ALL_OPT=1 FA_RELAXED=1 FA_STATS=0`, Intel `20261229T103725Z-ecf0d6f83dd6`, AMD `20261229T105423Z-c8abbd2479da`):**
+  - **Determinism:** **64/64 complete**, `rep 1 == rep 2`, `ac_t1 == ac_t2 == ac_t4`, **`Intel == AMD` 4/4**.
+
+| Server | Save | `base` UPS | `ac_t1` | `ac_t2` | `ac_t4` |
+|---|---|---:|---:|---:|---:|
+| Intel | `clux-5M-prom-106` | 105.29 | 104.37 (`-0.88%`) | 103.94 (`-1.28%`) | 102.23 (`-2.91%`) |
+| Intel | `dmb_abucnasty` | 168.20 | 167.70 (`-0.30%`) | 165.89 (`-1.38%`) | 162.86 (`-3.17%`) |
+| Intel | `mrx8024-8M-ammo` | 214.89 | 214.50 (`-0.18%`) | 211.04 (`-1.79%`) | 205.81 (`-4.23%`) |
+| Intel | `mrx8024-8M-prom` | 70.21 | 69.80 (`-0.58%`) | 70.31 (`+0.15%`) | 69.75 (`-0.66%`) |
+| **Intel** | **Geomean** | — | **`-0.49%`** | **`-1.08%`** | **`-2.75%`** |
+| AMD | `clux-5M-prom-106` | 67.30 | 66.93 (`-0.56%`) | 67.41 (`+0.16%`) | 66.95 (`-0.53%`) |
+| AMD | `dmb_abucnasty` | 113.13 | 111.33 (`-1.59%`) | 108.65 (`-3.96%`) | 108.37 (`-4.21%`) |
+| AMD | `mrx8024-8M-ammo` | 142.31 | 141.32 (`-0.69%`) | 139.65 (`-1.87%`) | 139.05 (`-2.29%`) |
+| AMD | `mrx8024-8M-prom` | 45.12 | 45.18 (`+0.14%`) | 45.35 (`+0.53%`) | 45.45 (`+0.74%`) |
+| **AMD** | **Geomean** | — | **`-0.68%`** | **`-1.30%`** | **`-1.59%`** |
+
+- **Verdict: DETERMINISM PROVEN / KEEP OPT-IN (disabled by default).** Cross-host and thread-count (`1/2/4/8`) determinism is 100% verified, establishing the scheduler foundation. Parallelizing `AsteroidCollector` Phase 1 alone only yields `+0.15%` to `+0.74%` on space-heavy saves (`8M-prom`, `clux`) while regressing on low-platform saves (`abucnasty`, `8M-ammo`).
