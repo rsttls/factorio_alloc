@@ -88,6 +88,18 @@ Every block is filled with a seeded pattern over its whole usable size and
 verified before it is freed or reallocated. A failing run prints its seed, for example
 `random_single 123 1000000`, and the same seed reproduces it.
 
+## Inserter belt lookups
+
+The quick suite checks `tl_seek` against absolute item positions for packed, gapped, squashed and wrapped lines, including equal positions and signed range boundaries. It also checks malformed inputs and a deliberately stale gap marker. The full suite repeats the test under Clang and UBSan.
+
+For the optional offline regression, build with `make` and supply a local Linux 2.1.28 headless installation. An optional second argument selects a different built library.
+
+```bash
+./tests/tl_seek.sh /path/to/factorio
+```
+
+The scenario compares chest deliveries by tick, chest, item and count with unmodified Factorio. It requires activity at both regular and both burner search sites, the selected-item position lookup and all four search paths. It checks shadow mode with `FA_SYM=0`, live diagnostics and live operation alongside `FA_ALL_OPT=1`. The temporary scenario, mod and logs are removed on exit.
+
 ## Collector arm blending
 
 The quick suite checks `ac_blend` on 50,000 seeded inputs, including values adjacent to segment boundaries. It also checks invalid inputs and deliberately incorrect shadow predictions.
