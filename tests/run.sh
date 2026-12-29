@@ -123,6 +123,7 @@ suite_quick() {
     run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion
     run "ac_relaxed"                          300 libfa_test.so $T -- $B/ac_relaxed
     run "ac_relaxed FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ac_relaxed
+    run "ac_blend"                            300 libfa_test.so $T -- $B/ac_blend
     run "craft_mid"                           300 libfa_test.so $T -- $B/craft_mid
     run "craft_mid FA_SYM=0"                  300 libfa_test.so $T FA_SYM=0 -- $B/craft_mid
     run "tl_schedule"                         300 libfa_test.so $T -- $B/tl_schedule
@@ -205,6 +206,7 @@ suite_full() {
         run "$lib ins_motion"                     300 $lib $T -- $B/ins_motion
         run "$lib tl_schedule"                    300 $lib $T -- $B/tl_schedule
         run "$lib radar_scan"                     300 $lib $T -- $B/radar_scan
+        run "$lib ac_blend"                       300 $lib $T -- $B/ac_blend
         run "$lib agt_idle"                       300 $lib $T -- $B/agt_idle
         run "$lib surface_phase"                  300 $lib $T -- $B/surface_phase
     done

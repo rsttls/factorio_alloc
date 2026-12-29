@@ -68,6 +68,20 @@ With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends m
 
 With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
 
+## Collector arm blending
+
+`FA_AC_BLEND` is an opt-in experiment for the recognized Linux 2.1.28 headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. The two presets leave it off. It can run independently of the target search experiment `FA_AC_RELAXED`.
+
+When an arm acquires a target, the game prepares two temporary arrays of `N` rows, where `N` is the larger of the two angle counts. Each row accumulates angles from the start of each line. The selector reads only the first `K` rows, where `K` is the smaller of the two lengths divided by their respective steps, rounded down after single-precision division and clamped to at least one. After the search the game can move the winning index back before reading the final distance. With a positive minimum retraction count that index stays inside the same prefix. For a single row the only possible winner is zero.
+
+Mode `1` limits both arrays to one row for zero extension. Mode `2` also handles partial extension. Both change the scratch count before allocation, so the loop bounds and sized deletes agree. Native code still calculates every retained angle, resolves ties, updates the arm and recalibrates the curve. Unsupported inputs keep the original count, including empty lines, out-of-range values and a zero minimum with multiple candidate rows.
+
+Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native search. Shadow mode keeps both arrays full size and checks the actual search length, winner and adjusted index. The summary flag `acb=3(on=1)` confirms installation. In `[FA AC_BLEND]`, look for nonzero `checks` and zero `mism` before trying live modes. These checks cover index bounds. They do not establish whole-save checksum equivalence.
+
+- `calls` counts visits to the hook. Mode 1 ignores nonzero extensions. `fallback` counts rejected inputs.
+- `zero` counts eligible zero extensions. `trimmed` counts reductions, including `partial` reductions at nonzero extension.
+- `saved` out of `rows` counts omitted loop iterations. `skipped` out of `terms` counts omitted weighted angle terms across both lines. Totals cover eligible inputs. In shadow mode all reductions are projections.
+
 ## Radar
 
 - `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.

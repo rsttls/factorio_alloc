@@ -61,6 +61,7 @@
 #include "src/fa_coloc.c"
 #include "src/fa_radar.c"
 #include "src/fa_radar_scan.c"
+#include "src/fa_ac_blend.c"
 #include "src/fa_craft.c"
 #include "src/fa_tl_schedule.c"
 #include "src/fa_agt_idle.c"

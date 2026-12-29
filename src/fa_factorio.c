@@ -7176,6 +7176,9 @@ static void fa_factorio_discover(void) {
         uintptr_t add_addr = exe_load_bias + (uintptr_t)s_ac_add->start;
         (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
     }
+    if (cfg_ac_blend && s_ac_settgt && fa_build_id_2128(exe_build_id, exe_build_id_valid) &&
+        s_ac_settgt->end - s_ac_settgt->start == 0x4accU)
+        ac_blend_target = exe_load_bias + (uintptr_t)s_ac_settgt->start;
     if (cfg_ac_relaxed > 0) {
         memset(&fa_ac_relaxed, 0, sizeof(fa_ac_relaxed));
         if (s_acol_upd && s_ac_mtv && s_ac_harv && s_ac_settgt && s_ac_blend && fa_ac.valid) {

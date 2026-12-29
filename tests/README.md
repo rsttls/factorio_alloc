@@ -88,6 +88,18 @@ Every block is filled with a seeded pattern over its whole usable size and
 verified before it is freed or reallocated. A failing run prints its seed, for example
 `random_single 123 1000000`, and the same seed reproduces it.
 
+## Collector arm blending
+
+The quick suite checks `ac_blend` on 50,000 seeded inputs, including values adjacent to segment boundaries. It also checks invalid inputs and deliberately incorrect shadow predictions.
+
+For an offline gameplay comparison, build the library with `make` and pass a Linux 2.1.28 headless installation with Space Age. The optional second argument selects a different built library.
+
+```bash
+./tests/ac_blend.sh /path/to/factorio
+```
+
+The scenario supplies three kinds of asteroid chunks in waves to a single collector. It compares every inventory change by tick, item and count with unmodified Factorio. It requires both zero and partial extension coverage, and runs the shadow check alongside `FA_AC_RELAXED=3` to catch conflicts between the hooks. The temporary mod, scenario and logs are removed on exit.
+
 ## Optional headless radar check
 
 After building the allocator with `make` from the repository root, run the following command from that directory on a BMI2 CPU with a local Linux 2.1.28 headless installation.

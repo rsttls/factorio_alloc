@@ -1014,3 +1014,11 @@ FA_TEST_HOOK int fa_test_rq_coverage(void) {
            rq_stats.refreshes && rq_stats.parked && rq_stats.restored && rq_stats.checks &&
            rq_stats.rejected && !rq_stats.mismatches && !rq_stats.unexpected && !rq_disabled;
 }
+
+FA_TEST_HOOK size_t fa_test_acb_limit(const uint8_t *frame, size_t n, size_t minimum,
+                                      size_t k, size_t winner, int mode, int *shadow) {
+    unsigned long checks = acb_stats.checks, mism = acb_stats.mismatch;
+    size_t result = fa_acb_limit(frame, n, minimum, k, winner, mode);
+    *shadow = (acb_stats.mismatch != mism) ? -1 : (acb_stats.checks != checks);
+    return result;
+}

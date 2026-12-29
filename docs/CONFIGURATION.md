@@ -99,6 +99,7 @@ The following flags are kept on `2.1.28-experiemental` for ablation and historic
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
+| `FA_AC_BLEND` | `0` | Unverified | Linux 2.1.28 Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |
 | `FA_EOL_DYN` | `0` | Yes | Dynamic lazy-scout prefetch table + `FA_EOL_OPT` hook (`0`–`5`, Exp 24). |
