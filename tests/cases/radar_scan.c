@@ -98,8 +98,8 @@ static void ref_scan(const uint8_t *chart, const uint8_t *radar,
     int64_t min_ty = -(int64_t)(mh >> 1), max_ty = (int64_t)(((uint64_t)mh + 1ULL) >> 1);
     int64_t x0 = (int64_t)cx - r, x1 = (int64_t)cx + r;
     int64_t y0 = (int64_t)cy - r, y1 = (int64_t)cy + r;
-    if ((x0 << 5) < min_tx || ((x1 << 5) + 31) >= max_tx ||
-        (y0 << 5) < min_ty || ((y1 << 5) + 31) >= max_ty) {
+    if ((x0 * 32) < min_tx || ((x1 * 32) + 31) >= max_tx ||
+        (y0 * 32) < min_ty || ((y1 * 32) + 31) >= max_ty) {
         *out_kind = 2; *out_pos = 0; return;
     }
     const TestCol *cols = *(const TestCol *const *)(chart + info->chart_cols_off);
@@ -139,6 +139,10 @@ static void ref_scan(const uint8_t *chart, const uint8_t *radar,
 }
 
 int main(void) {
+    if (!__builtin_cpu_supports("bmi2")) {
+        puts("SKIP radar_scan (requires BMI2)");
+        return 0;
+    }
     static uint8_t chart[128], radar[256], surf[256], mgs[256];
     static TestCol cols[W];
     static const uint64_t *ptrs[W * W];
