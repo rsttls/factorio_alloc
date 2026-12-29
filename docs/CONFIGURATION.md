@@ -63,6 +63,7 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 | `FA_EOL_MASK` | `0` | Yes | Bitmask override for `FA_EOL_OPT` (decimal or `0x` hex). Zero uses the mode's default lists. Bits 0–7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
 | `FA_RADAR_SCAN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+| `FA_RADAR_QUEUE` | `0` | Yes | Experimental Linux 2.1.28 radar cache for fully charted areas. `1` uses the queue, `2` checks its choices and returns the existing scan result. Both select `FA_RADAR_SCAN=4` if unset. An explicit scan mode other than `4` disables the queue. Requires BMI2 and matching chart hooks. See [radar diagnostics](INTERNALS.md#radar). |
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 

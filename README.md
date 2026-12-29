@@ -110,6 +110,8 @@ Replace `/absolute/path/to/` with the actual location of the library. If Steam L
 
 Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
+For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
+
 ### Standalone and headless Factorio
 
 From your Factorio installation directory:

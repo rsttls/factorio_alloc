@@ -72,6 +72,16 @@ With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` i
 
 - `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.
 
+### Experimental radar queue
+
+`FA_RADAR_QUEUE` is off in both presets. It requires the recognized Linux 2.1.28 headless build, BMI2 and scan mode 4. The queue only selects the sector. Factorio still handles chart requests, sharing and events.
+
+The cache holds up to 256 squares (about 3.7 MiB) keyed by chart, surface, center and radius. Each heap orders chunks by last charted tick and original ring rank. Cached ticks are lower bounds while charting advances. Refreshing a stale minimum and repeating until the minimum is current gives the same tie winner as a full scan. Pending minima move out of the heap until their live request bits clear. The search reads current grid and request storage every time.
+
+Chart creation, teardown, clear, unchart, copy, initialization and backward tick writes invalidate every square. The installer checks the build ID, symbols and instruction bytes before activating the hooks. Missing hooks leave scan mode 4 in place. Holes, including pending holes during a build, use the existing scan. Unsupported geometry returns to Factorio.
+
+Start with `FA_RADAR_QUEUE=2 FA_STATS=2`. Shadow mode returns the mode 4 result and compares the queue's selection on every successful lookup. In `[FA RADAR_QUEUE]`, look for `on=1`, increasing `hits`, nonzero `checks`, and `mism=0 unexpected=0 disabled=0`. High `gen`, `holes` or `evict` counts can explain low reuse. A mismatch or an observed unexpected decrease or removal disables the queue for the process. Mode `1` skips the comparison, so `checks=0` is normal. An unobserved chart mutation outside the guarded paths could invalidate a lower bound before it reaches the root. Validate in shadow mode on representative saves before using live mode.
+
 ## Experimental `2.1.28-experiemental` additions
 
 - **`FA_CB_SKIP`** (requires `FA_CB_OPT > 0`): Groups quiet-eligible `ControlBehavior` objects across 12 subclasses by connected `CircuitNetwork*` in a CSR wake table, skipping behaviors whose network changed-bitmask is zero and draining idle combinator energy in parallel 256-item chunks. Mode `3` performs a vanilla-exact sorted merge; mode `1` uses a self-deterministic two-segment wake pass.
