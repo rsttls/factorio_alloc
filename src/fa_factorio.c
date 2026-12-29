@@ -1075,6 +1075,114 @@ static int fa_decode_cb_ins(uintptr_t thn_addr, uintptr_t upd_addr, size_t upd_l
     return 1;
 }
 
+static int fa_decode_cb_prepare(const uint8_t *code, size_t len, const FaCbmInfo *cbm) {
+    if (!code || len < 16U || !cbm || !cbm->valid) return 0;
+    int got_tick = 0, got_xchg = 0;
+    for (size_t pos = 0; pos < len; ) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) {
+            pos++;
+            continue;
+        }
+        if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x89 &&
+            ins.reg == 6 && ins.mem_base == 7 && ins.has_disp &&
+            (uint32_t)ins.disp == cbm->tick_off) {
+            got_tick = 1;
+        } else if (ins.op_class == 1 && (ins.rex & 8U) && ins.op == 0x87 &&
+                   ins.reg == 0 && ins.mem_base == 7 && ins.has_disp &&
+                   (uint32_t)ins.disp == cbm->atomic_off) {
+            got_xchg = 1;
+        }
+        pos += ins.len;
+    }
+    return got_tick && got_xchg;
+}
+
+typedef struct {
+    const char *sym;
+    uint8_t     required;
+} FaCbSkipSymSpec;
+
+static const FaCbSkipSymSpec fa_cb_skip_inval_specs[] = {
+    { "_ZN22ControlBehaviorManager14registerActiveEP24UpdatableControlBehavior", 1 },
+    { "_ZN16CircuitConnector25onNetworkConnectionChangeEb", 1 },
+    { "_ZN14CircuitNetwork12registerNodeERK20CircuitWireConnector", 1 },
+    { "_ZN14CircuitNetwork14unregisterNodeERK20CircuitWireConnector", 1 },
+    { "_ZN21CircuitNetworkManager19removeEmptyNetworksEv", 1 },
+    { "_ZN22ControlBehaviorManager4loadER15MapDeserialiser", 0 },
+    { "_ZN24UpdatableControlBehavior9setActiveEb", 0 },
+    { "_ZN19BaseControlBehavior9onDestroyEv", 0 },
+    { "_ZN23InserterControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN23InserterControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN23InserterControlBehavior16setCircuitSignalEhRK8SignalID", 0 },
+    { "_ZN23InserterControlBehavior20setCircuitSetFiltersEb", 0 },
+    { "_ZN23InserterControlBehavior22setCircuitSetStackSizeEb", 0 },
+    { "_ZN23InserterControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
+    { "_ZN23InserterControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN23InserterControlBehavior15setBehaviorModeEh", 0 },
+    { "_ZN23InserterControlBehavior5setupERK9SetupData", 0 },
+    { "_ZN23InserterControlBehavior4loadERK12PropertyTree", 0 },
+    { "_ZN27GenericOnOffControlBehavior19setCircuitConditionEhRK16CircuitCondition", 0 },
+    { "_ZN27GenericOnOffControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
+    { "_ZN27GenericOnOffControlBehavior25setCircuitModeOfOperationEhb", 0 },
+    { "_ZN27GenericOnOffControlBehavior27setConnectToLogisticNetworkEb", 0 },
+    { "_ZN27GenericOnOffControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
+    { "_ZN35ControlBehaviorWithCircuitConnector17setOutputNetworksE23CircuitNetworkSelection", 0 },
+    { "_ZN30LuaGenericOnOffControlBehavior28luaWriteCircuitEnableDisableEP9lua_State", 0 },
+    { "_ZN26LuaInserterControlBehavior31luaWriteCircuitReadHandContentsEP9lua_State", 0 },
+    { "_ZN26LuaInserterControlBehavior27luaWriteCircuitReadHandModeEP9lua_State", 0 },
+    { "_ZN26LuaInserterControlBehavior40luaWriteCircuitStackControlInputSignalIDEP9lua_State", 0 },
+};
+
+static const SymEntry *fa_sym_find_exact(const char *name) {
+    for (uint32_t i = 0; i < sym_count; i++) {
+        if (strcmp(sym_name_at(sym_table[i].name_off), name) == 0) {
+            return &sym_table[i];
+        }
+    }
+    return NULL;
+}
+
+static void fa_discover_cb_skip(void) {
+    memset(&fa_cb_skip, 0, sizeof(fa_cb_skip));
+    if (!fa_cbm.valid || !fa_cbm.ins_valid) {
+        fa_cb_skip.fail_step = 1;
+        return;
+    }
+    const SymEntry *s_prep = fa_sym_find_exact("_ZN22ControlBehaviorManager7prepareE7MapTickj");
+    if (!s_prep || s_prep->end <= s_prep->start) {
+        fa_cb_skip.fail_step = 2;
+        return;
+    }
+    uintptr_t paddr = exe_load_bias + (uintptr_t)s_prep->start;
+    size_t plen = (size_t)(s_prep->end - s_prep->start);
+    if (!fa_decode_cb_prepare((const uint8_t *)paddr, plen, &fa_cbm)) {
+        fa_cb_skip.fail_step = 3;
+        return;
+    }
+    fa_cb_skip.prepare_addr = paddr;
+    fa_cb_skip.prepare_len  = plen;
+
+    size_t nspec = sizeof(fa_cb_skip_inval_specs) / sizeof(fa_cb_skip_inval_specs[0]);
+    if (nspec > FA_CB_SKIP_MAX_INVAL) nspec = FA_CB_SKIP_MAX_INVAL;
+    for (size_t i = 0; i < nspec; i++) {
+        const SymEntry *se = fa_sym_find_exact(fa_cb_skip_inval_specs[i].sym);
+        if (!se || se->end <= se->start) {
+            if (fa_cb_skip_inval_specs[i].required) {
+                fa_cb_skip.fail_step = (int)(10 + i);
+                return;
+            }
+            fa_cb_skip.inval_failed++;
+            continue;
+        }
+        uint32_t idx = fa_cb_skip.inval_count++;
+        fa_cb_skip.inval_addrs[idx] = exe_load_bias + (uintptr_t)se->start;
+        fa_cb_skip.inval_lens[idx]  = (size_t)(se->end - se->start);
+        fa_cb_skip.inval_req[idx]   = fa_cb_skip_inval_specs[i].required;
+    }
+    fa_cb_skip.valid = 1;
+}
+
 // ============================================================================
 // ElectricSourceGroup Decoder & Near-Text Trampoline Builder
 // ============================================================================
@@ -1152,6 +1260,24 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
     memcpy(tr + steal + 6, &ret_addr, 8);
     __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
     return tr;
+}
+
+static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
+    uintptr_t page = addr & ~4095ULL;
+    size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
+    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    uint8_t *dst = (uint8_t *)addr;
+    dst[0] = 0xff;
+    dst[1] = 0x25;
+    dst[2] = 0;
+    dst[3] = 0;
+    dst[4] = 0;
+    dst[5] = 0;
+    uint64_t taddr = (uint64_t)(uintptr_t)target;
+    memcpy(dst + 6, &taddr, 8);
+    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
+    __builtin___clear_cache((char *)addr, (char *)(addr + 14U));
+    return 1;
 }
 
 static int fa_decode_esg_getdemand(const uint8_t *code, size_t len, uintptr_t addr, FaEnInfo *out) {
@@ -3706,7 +3832,7 @@ static void fa_factorio_discover(void) {
                 uintptr_t gaddr = exe_load_bias + (uintptr_t)s_goocb_cmp->start;
                 size_t glen = (size_t)(s_goocb_cmp->end - s_goocb_cmp->start);
                 if (fa_decode_goocb_code((const uint8_t *)gaddr, glen, -d, &fa_cbm) &&
-                    cfg_cb_ins > 0 && s_ins_upd && s_cc_fulf && s_cc_getval && fa_cbm_ins_ztv_addr) {
+                    (cfg_cb_ins > 0 || cfg_cb_skip > 0) && s_ins_upd && s_cc_fulf && s_cc_getval && fa_cbm_ins_ztv_addr) {
                     uintptr_t thn_addr = exe_load_bias + (uintptr_t)s_goocb_thn->start;
                     uintptr_t upd_addr = exe_load_bias + (uintptr_t)s_ins_upd->start;
                     size_t upd_len = (size_t)(s_ins_upd->end - s_ins_upd->start);
@@ -3723,6 +3849,7 @@ static void fa_factorio_discover(void) {
                 }
             }
         }
+        if (cfg_cb_skip > 0) fa_discover_cb_skip();
     }
 
     if (s_gd && s_ud && s_fm) {
@@ -4031,6 +4158,15 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         n += snprintf(buf + n, cap - (size_t)n,
                       "cb_ins:req=%d,v=%d,on=%d",
                       cfg_cb_ins, fa_cbm.ins_valid, cb_ins_active);
+    }
+    if (cfg_cb_skip > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "cb_skip:req=%d,v=%d,on=%d,inv=%u/%u,fail=%u,err=%d",
+                      cfg_cb_skip, fa_cb_skip.valid, cb_skip_active,
+                      fa_cb_skip.inval_installed, fa_cb_skip.inval_count,
+                      fa_cb_skip.inval_failed, fa_cb_skip.fail_step);
     }
     if (cfg_eol_trace > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

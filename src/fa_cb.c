@@ -884,6 +884,105 @@ void fa_cbm_update_impl_mode(void *cbm_ptr, uint32_t worker_idx, CbProfile profi
         ? &cb_ins_wstats[worker_idx < 64U ? worker_idx : 63U]
         : NULL;
 
+    int skip_mode = cb_skip_active ? cb_skip.active_tick : 0;
+    if (__builtin_expect(skip_mode == 3, 0)) {
+        begin = cb_skip.run_ptr;
+        count = (size_t)cb_skip.n_run;
+        skip_mode = 0;
+    }
+
+    if (__builtin_expect(skip_mode == 1, 0)) {
+        const size_t n_alw = (size_t)cb_skip.n_always;
+        const size_t n_wok = (size_t)cb_skip.n_woken;
+        const size_t total = n_alw + n_wok;
+        void *const *alw = cb_skip.always_items;
+        void *const *wok = cb_skip.woken_items;
+        for (;;) {
+            size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
+            if (start >= total) {
+                finish_fn(mt_out, start);
+                return;
+            }
+            size_t len = total - start;
+            if (len > batch) len = batch;
+            if (start + len <= n_alw) {
+                void *const *items = alw + start;
+                if (profile == CB_BATCH_ONLY || len <= d1) {
+                    for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
+                } else {
+                    cb_prefetch_batch_mode(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out,
+                                           profile, write_state, ins_mode, ws);
+                }
+            } else if (start >= n_alw) {
+                void *const *items = wok + (start - n_alw);
+                if (profile == CB_BATCH_ONLY || len <= d1) {
+                    for (size_t k = 0; k < len; k++) cb_dispatch(items[k], layout.vt_idx, map_tick, mt_out);
+                } else {
+                    cb_prefetch_batch_mode(items, len, d1, d2, d3, &last, &layout, map_tick, mt_out,
+                                           profile, write_state, ins_mode, ws);
+                }
+            } else {
+                size_t len_a = n_alw - start;
+                size_t len_w = len - len_a;
+                void *const *items_a = alw + start;
+                if (profile == CB_BATCH_ONLY || len_a <= d1) {
+                    for (size_t k = 0; k < len_a; k++) cb_dispatch(items_a[k], layout.vt_idx, map_tick, mt_out);
+                } else {
+                    cb_prefetch_batch_mode(items_a, len_a, d1, d2, d3, &last, &layout, map_tick, mt_out,
+                                           profile, write_state, ins_mode, ws);
+                }
+                if (profile == CB_BATCH_ONLY || len_w <= d1) {
+                    for (size_t k = 0; k < len_w; k++) cb_dispatch(wok[k], layout.vt_idx, map_tick, mt_out);
+                } else {
+                    cb_prefetch_batch_mode(wok, len_w, d1, d2, d3, &last, &layout, map_tick, mt_out,
+                                           profile, write_state, ins_mode, ws);
+                }
+            }
+            finish_fn(mt_out, start);
+        }
+    }
+
+    if (__builtin_expect(skip_mode == 2, 0)) {
+        CbSkipWorkerStats *sks = &cb_skip_wstats[worker_idx < 64U ? worker_idx : 63U];
+        const uint8_t *sf = cb_skip.skip_flags;
+        for (;;) {
+            size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
+            if (start >= count) {
+                finish_fn(mt_out, start);
+                return;
+            }
+            size_t len = count - start;
+            if (len > batch) len = batch;
+            for (size_t k = 0; k < len; k++) {
+                void *item = begin[start + k];
+                if (sf && sf[start + k] != 0U && *(const uintptr_t *)item == layout.ins_vtable) {
+                    uint8_t *base = (uint8_t *)item + layout.ins_delta;
+                    uint8_t snap[CB_SKIP_OBJ_SIZE];
+                    memcpy(snap, base, CB_SKIP_OBJ_SIZE);
+                    const void *mt_end_before = *(const void *const *)((const uint8_t *)mt_out + 8);
+                    cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
+                    const void *mt_end_after = *(const void *const *)((const uint8_t *)mt_out + 8);
+                    sks->shadow_checked++;
+                    int mt_diff = (mt_end_after != mt_end_before);
+                    if (mt_diff || memcmp(snap, base, CB_SKIP_OBJ_SIZE) != 0) {
+                        if (sks->shadow_mismatch == 0U) {
+                            uint32_t off = CB_SKIP_OBJ_SIZE;
+                            for (uint32_t j = 0; j < CB_SKIP_OBJ_SIZE; j++) {
+                                if (snap[j] != base[j]) { off = j; break; }
+                            }
+                            sks->first_mm_off = off;
+                            sks->first_mm_mt  = (uint32_t)mt_diff;
+                        }
+                        sks->shadow_mismatch++;
+                    }
+                } else {
+                    cb_dispatch(item, layout.vt_idx, map_tick, mt_out);
+                }
+            }
+            finish_fn(mt_out, start);
+        }
+    }
+
     for (;;) {
         size_t start = __atomic_fetch_add(atomic_idx, batch, __ATOMIC_RELAXED);
         if (start >= count) {

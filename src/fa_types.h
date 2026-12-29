@@ -226,6 +226,9 @@ static int            cfg_cb_d3        = 4;
 static int            cb_detour_active = 0;
 static int            cfg_cb_ins       = 0;  // 0=off, 1=v1 strict, 2=diag+shadow, 3=ext, 4=ext+bypass
 static int            cb_ins_active    = 0;
+static int            cfg_cb_skip      = 0;  // 0=off, 1=relaxed 2-seg, 2=diag+shadow, 3=vanilla-exact merge
+static int            cb_skip_active   = 0;
+static int            cfg_relaxed      = 0;  // 0=off, 1=enable verified self-deterministic relaxed opts
 static uintptr_t      fa_cbm_ins_ztv_addr = 0;
 static size_t         fa_cbm_ins_ztv_size = 0;
 static int            cfg_en_opt           = 0;  // 0=off, 1=AVX2 zskip+condstore, 2=+prefetch, 3=branchless+condstore
@@ -519,6 +522,26 @@ typedef struct {
 } FaCbmInfo;
 
 static FaCbmInfo fa_cbm;
+
+#define FA_CB_SKIP_MAX_INVAL 32
+
+typedef struct {
+    int       valid;
+    int       fail_step;
+    uintptr_t prepare_addr;
+    size_t    prepare_len;
+    uintptr_t inval_addrs[FA_CB_SKIP_MAX_INVAL];
+    size_t    inval_lens[FA_CB_SKIP_MAX_INVAL];
+    uint8_t   inval_req[FA_CB_SKIP_MAX_INVAL];
+    uint32_t  inval_count;
+    uint32_t  inval_installed;
+    uint32_t  inval_failed;
+} FaCbSkipInfo;
+
+static FaCbSkipInfo fa_cb_skip;
+
+static void fa_cb_skip_format_stats(char *buf, size_t cap);
+static void install_cb_skip_detours(void);
 
 typedef struct {
     uintptr_t addr;

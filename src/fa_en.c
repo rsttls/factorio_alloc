@@ -490,24 +490,6 @@ prod_epilogue:
     }
 }
 
-static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
-    uintptr_t page = addr & ~4095ULL;
-    size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
-    uint8_t *dst = (uint8_t *)addr;
-    dst[0] = 0xff;
-    dst[1] = 0x25;
-    dst[2] = 0;
-    dst[3] = 0;
-    dst[4] = 0;
-    dst[5] = 0;
-    uint64_t taddr = (uint64_t)(uintptr_t)target;
-    memcpy(dst + 6, &taddr, 8);
-    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
-    __builtin___clear_cache((char *)addr, (char *)(addr + 14U));
-    return 1;
-}
-
 // ============================================================================
 // Sparse Full-Power Energy Updates (FA_EN_SPARSE)
 // ============================================================================
@@ -2560,10 +2542,10 @@ void fa_test_en_sparse_end_upd(void) {
     if (ctx->depth == 1) en_sp_reset_table(ctx);
     ctx->depth--;
 }
-double fa_test_en_sparse_gd(void *g, int diag) { return fa_esg_gd_sparse_impl(g, 1, 0, diag); }
-void   fa_test_en_sparse_ud(void *g, double f, void *s, int do_pf, int diag) { fa_esg_ud_sparse_impl(g, f, s, do_pf, diag); }
-double fa_test_en_dense_gd(void *g) { return fa_esg_getdemand_impl(g, 1, 0); }
-void   fa_test_en_dense_ud(void *g, double f, void *s) { fa_esg_usedemand_impl(g, f, s, 0); }
+__attribute__((target("avx2"))) double fa_test_en_sparse_gd(void *g, int diag) { return fa_esg_gd_sparse_impl(g, 1, 0, diag); }
+__attribute__((target("avx2"))) void   fa_test_en_sparse_ud(void *g, double f, void *s, int do_pf, int diag) { fa_esg_ud_sparse_impl(g, f, s, do_pf, diag); }
+__attribute__((target("avx2"))) double fa_test_en_dense_gd(void *g) { return fa_esg_getdemand_impl(g, 1, 0); }
+__attribute__((target("avx2"))) void   fa_test_en_dense_ud(void *g, double f, void *s) { fa_esg_usedemand_impl(g, f, s, 0); }
 uint64_t fa_test_en_sparse_mismatches(void) { return en_sp_stat_verify_mismatch; }
 
 int fa_test_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_addr,

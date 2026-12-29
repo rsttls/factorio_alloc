@@ -38,6 +38,7 @@
 #include "src/fa_sym.c"
 #include "src/fa_pool.c"
 #include "src/fa_factorio.c"
+#include "src/fa_cb_skip.c"
 #include "src/fa_cb.c"
 #include "src/fa_en.c"
 #include "src/fa_surf.c"
