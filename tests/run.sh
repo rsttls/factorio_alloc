@@ -119,6 +119,8 @@ suite_quick() {
     run "features"                            300 libfa_test.so $T -- $B/features
     run "eol_dyn"                             300 libfa_test.so $T -- $B/eol_dyn
     run "eol_win"                             300 libfa_test.so $T -- $B/eol_win
+    run "ins_motion"                          300 libfa_test.so $T -- $B/ins_motion
+    run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion
     run "eol_sort"                            300 libfa_test.so $T -- $B/eol_sort
     run "layout"                     300 libfa_test.so $T -- $B/layout
     run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
@@ -189,6 +191,7 @@ suite_full() {
         run "$lib sym_grouping"           300 $lib $T -- $B/sym_grouping 1
         run "$lib sym_grouping stripped"  300 $lib $T FA_SYM=1 -- $B/sym_grouping_stripped 0
         run "$lib detours_cb"                     300 $lib $T -- $B/detours_cb
+        run "$lib ins_motion"                     300 $lib $T -- $B/ins_motion
     done
 }
 

@@ -686,3 +686,116 @@ FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_of
     fa_ins_st  = saved_ins;
     return rc;
 }
+
+FA_TEST_HOOK int fa_test_ins_motion_build_id(const uint8_t bid[20], int valid) {
+    return fa_ins_motion_check_build_id(bid, valid);
+}
+
+FA_TEST_HOOK int fa_test_ins_motion_pickup_oracle(int32_t pos_x, int32_t pos_y,
+                                                  uint32_t cur_ori, double hand_dist,
+                                                  double pvx, double pvy) {
+    return insm_pickup_outside_oracle(pos_x, pos_y, cur_ori, hand_dist, pvx, pvy);
+}
+
+FA_TEST_HOOK int fa_test_ins_motion_predict(const uint8_t *e, int policy,
+                                            uintptr_t elec_es_vtable,
+                                            int valid_drop, int valid_pickup,
+                                            uint8_t *out_leg, uint8_t *out_rej,
+                                            uint16_t *out_flags_mid, uint16_t *out_flags1,
+                                            uint32_t *out_ori1, float *out_height1,
+                                            double *out_dist1, double *out_energy1) {
+    FaInsMotionInfo saved = fa_ins_motion;
+    memset(&fa_ins_motion, 0, sizeof(fa_ins_motion));
+    fa_ins_motion.elec_es_vtable = elec_es_vtable;
+    fa_ins_motion.valid_common   = 1U;
+    fa_ins_motion.valid_drop     = (uint8_t)(valid_drop ? 1U : 0U);
+    fa_ins_motion.valid_pickup   = (uint8_t)(valid_pickup ? 1U : 0U);
+    FaInsMotionPred mp;
+    memset(&mp, 0, sizeof(mp));
+    int v = fa_ins_motion_predict(e, policy, &mp);
+    if (out_leg)       *out_leg       = mp.leg;
+    if (out_rej)       *out_rej       = mp.rej;
+    if (out_flags_mid) *out_flags_mid = mp.flags_mid;
+    if (out_flags1)    *out_flags1    = mp.flags1;
+    if (out_ori1)      *out_ori1      = mp.ori1;
+    if (out_height1)   *out_height1   = mp.height1;
+    if (out_dist1)     *out_dist1     = mp.dist1;
+    if (out_energy1)   *out_energy1   = mp.energy1;
+    fa_ins_motion = saved;
+    return v;
+}
+
+FA_TEST_HOOK int fa_test_ins_motion_predict_commit(uint8_t *e, uint8_t *es_ptr, int policy,
+                                                   uintptr_t elec_es_vtable,
+                                                   int valid_drop, int valid_pickup,
+                                                   uint8_t *out_leg, uint8_t *out_rej) {
+    FaInsMotionInfo saved = fa_ins_motion;
+    memset(&fa_ins_motion, 0, sizeof(fa_ins_motion));
+    fa_ins_motion.elec_es_vtable = elec_es_vtable;
+    fa_ins_motion.valid_common   = 1U;
+    fa_ins_motion.valid_drop     = (uint8_t)(valid_drop ? 1U : 0U);
+    fa_ins_motion.valid_pickup   = (uint8_t)(valid_pickup ? 1U : 0U);
+    FaInsMotionPred mp;
+    memset(&mp, 0, sizeof(mp));
+    int v = fa_ins_motion_predict(e, policy, &mp);
+    if (out_leg) *out_leg = mp.leg;
+    if (out_rej) *out_rej = mp.rej;
+    if (v == INSM_DROP_HIT || v == INSM_PICKUP_HIT) {
+        fa_ins_motion_commit(e, es_ptr ? es_ptr : mp.es, &mp);
+    }
+    fa_ins_motion = saved;
+    return v;
+}
+
+FA_TEST_HOOK uint32_t fa_test_ins_motion_walk(int policy, uintptr_t elec_es_vtable,
+                                              int valid_drop, int valid_pickup,
+                                              void *sent, void **iter_ptr,
+                                              void (*upd_fn)(void *),
+                                              uint64_t out_counts[8]) {
+    uintptr_t saved_upd = fa_eol_syms.inserter_upd;
+    FaInsStateInfo saved_st = fa_ins_st;
+    FaDynInfo saved_dyn = fa_dyn;
+    FaInsMotionInfo saved_im = fa_ins_motion;
+    memset(&insm_stats, 0, sizeof(insm_stats));
+
+    fa_eol_syms.inserter_upd = (uintptr_t)upd_fn;
+    memset(&fa_ins_st, 0, sizeof(fa_ins_st));
+    fa_ins_st.flags_off    = 0x1c4U;
+    fa_ins_st.held_cnt_off = 0x150U;
+    fa_ins_st.live_sz_off  = 0x21aU;
+    fa_ins_st.pickup_off   = 0x198U;
+    fa_ins_st.drop_off     = 0x1d0U;
+    fa_ins_st.es_off       = 0x258U;
+    fa_ins_st.cb_off       = 0x260U;
+    fa_ins_st.valid        = 1U;
+    memset(&fa_dyn, 0, sizeof(fa_dyn));
+    memset(&fa_ins_motion, 0, sizeof(fa_ins_motion));
+    fa_ins_motion.elec_es_vtable = elec_es_vtable;
+    fa_ins_motion.valid_common   = 1U;
+    fa_ins_motion.valid_drop     = (uint8_t)(valid_drop ? 1U : 0U);
+    fa_ins_motion.valid_pickup   = (uint8_t)(valid_pickup ? 1U : 0U);
+
+    uint32_t n = 0;
+    if (policy == INSM_POL_BOTH)        n = fa_eol_inserter_win_2hop_insm_both_st(sent, iter_ptr);
+    else if (policy == INSM_POL_DROP)   n = fa_eol_inserter_win_2hop_insm_drop_st(sent, iter_ptr);
+    else if (policy == INSM_POL_PICKUP) n = fa_eol_inserter_win_2hop_insm_pickup_st(sent, iter_ptr);
+    else if (policy == INSM_POL_SHADOW) n = fa_eol_inserter_win_2hop_insm_shadow(sent, iter_ptr);
+    else                                n = fa_eol_inserter_win_2hop(sent, iter_ptr);
+
+    if (out_counts) {
+        out_counts[0] = insm_stats.visits;
+        out_counts[1] = insm_stats.native_calls;
+        out_counts[2] = insm_stats.hits[0];
+        out_counts[3] = insm_stats.hits[1];
+        out_counts[4] = insm_stats.verified[0];
+        out_counts[5] = insm_stats.verified[1];
+        out_counts[6] = insm_stats.unverified[0] + insm_stats.unverified[1];
+        out_counts[7] = insm_stats.mismatches[0] + insm_stats.mismatches[1];
+    }
+
+    fa_eol_syms.inserter_upd = saved_upd;
+    fa_ins_st = saved_st;
+    fa_dyn = saved_dyn;
+    fa_ins_motion = saved_im;
+    return n;
+}

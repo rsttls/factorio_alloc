@@ -63,6 +63,8 @@ static int ensure_init(void) {
         cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
         cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
         cfg_eol_win      = target_proc ? env_flag("FA_EOL_WIN", cfg_all_opt ? 4 : 0) : 0;
+        cfg_ins_motion   = target_proc ? env_flag("FA_INS_MOTION", 0) : 0;
+        if (cfg_ins_motion < 0 || cfg_ins_motion > 4) cfg_ins_motion = 0;
         cfg_relaxed      = target_proc ? (env_flag("FA_RELAXED", 0) > 0) : 0;
         cfg_eol_sort     = target_proc ? env_flag("FA_EOL_SORT", cfg_relaxed ? 7 : 0) : 0;
         cfg_eol_sort_period = target_proc ? env_flag("FA_EOL_SORT_PERIOD", 64) : 64;
@@ -164,17 +166,47 @@ static int ensure_init(void) {
             }
             if (found_bias) {
                 for (unsigned long i = 0; i < phnum; i++) {
-                    if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) != 0 &&
-                        exe_x_count < 4) {
-                        exe_x_start[exe_x_count] = exe_load_bias + (uintptr_t)phdr[i].p_vaddr;
-                        exe_x_end[exe_x_count]   = exe_x_start[exe_x_count] + (uintptr_t)phdr[i].p_memsz;
-                        exe_x_count++;
+                    if (phdr[i].p_type == PT_LOAD) {
+                        uintptr_t s = exe_load_bias + (uintptr_t)phdr[i].p_vaddr;
+                        uintptr_t e = s + (uintptr_t)phdr[i].p_memsz;
+                        if ((phdr[i].p_flags & PF_X) != 0 && exe_x_count < 4) {
+                            exe_x_start[exe_x_count] = s;
+                            exe_x_end[exe_x_count]   = e;
+                            exe_x_count++;
+                        }
+                        if ((phdr[i].p_flags & PF_R) != 0 && exe_r_count < 8) {
+                            exe_r_start[exe_r_count] = s;
+                            exe_r_end[exe_r_count]   = e;
+                            exe_r_count++;
+                        }
+                    } else if (phdr[i].p_type == PT_NOTE && !exe_build_id_valid && phdr[i].p_memsz >= sizeof(Elf64_Nhdr)) {
+                        uintptr_t ns = exe_load_bias + (uintptr_t)phdr[i].p_vaddr;
+                        size_t nlen = (size_t)phdr[i].p_memsz;
+                        size_t align = (phdr[i].p_align == 8) ? 8U : 4U;
+                        size_t off = 0;
+                        while (off + sizeof(Elf64_Nhdr) <= nlen) {
+                            Elf64_Nhdr nh;
+                            memcpy(&nh, (const void *)(ns + off), sizeof(nh));
+                            size_t name_off = off + sizeof(Elf64_Nhdr);
+                            size_t name_al  = (nh.n_namesz + align - 1U) & ~(align - 1U);
+                            if (name_al > nlen - name_off) break;
+                            size_t desc_off = name_off + name_al;
+                            size_t desc_al  = (nh.n_descsz + align - 1U) & ~(align - 1U);
+                            if (desc_al > nlen - desc_off) break;
+                            if (nh.n_type == 3U && nh.n_namesz == 4U && nh.n_descsz == 20U &&
+                                memcmp((const void *)(ns + name_off), "GNU\0", 4) == 0) {
+                                memcpy(exe_build_id, (const void *)(ns + desc_off), 20);
+                                exe_build_id_valid = 1;
+                                break;
+                            }
+                            off = desc_off + desc_al;
+                        }
                     }
                 }
             }
         }
 
-        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_cb_skip > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_eol_sort > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
+        if (cfg_sym || (target_proc && (cfg_cb_opt > 0 || cfg_cb_skip > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_eol_sort > 0 || cfg_ins_motion > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0))) {
             sym_init();
         }
         if (cfg_sym && sym_count > 0 && cfg_promote > 0) {
@@ -502,6 +534,7 @@ static void atfork_child(void) {
     fa_craft_atfork_child();
     fa_eol_dyn_atfork_child();
     eol_sort_atfork_child();
+    fa_ins_motion_atfork_child();
     scout_shutting_down = 0;
     scout_shared.state = 0;
     uint32_t held = atfork_held;
@@ -542,7 +575,7 @@ static void on_load(void) {
         if (!env_flag("FA_INHERIT", 0))       unsetenv("LD_PRELOAD");
         if (!env_flag("FA_INHERIT_STATS", 0)) unsetenv("FA_STATS");
     }
-    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_cb_skip > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_eol_sort > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
+    if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_cb_skip > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_eol_sort > 0 || cfg_ins_motion > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_opt > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0)) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
         if (cfg_cb_opt > 0) install_cbm_detour();
@@ -551,6 +584,7 @@ static void on_load(void) {
         if (cfg_surf_part > 0) install_surf_detours();
         if (cfg_repack > 0 || cfg_scout > 0) install_eol_detour();
         if (cfg_eol_opt > 0) install_eol_opt_detours();
+        else if (cfg_ins_motion > 0) ins_motion_inactive_reason = 2U;
         if (cfg_sp_opt > 0) install_sp_detour();
         if (cfg_cn_opt > 0) install_cn_detours();
         if (cfg_ln_opt > 0) install_ln_detour();
@@ -657,6 +691,11 @@ static void on_exit_stats(void) {
         fa_eol_dyn_format_stats(dybuf, sizeof(dybuf));
         if (dybuf[0]) fa_write_stderr(dybuf, strlen(dybuf));
     }
+    if (cfg_stats >= 2 && cfg_ins_motion > 0) {
+        char imbuf[2048];
+        fa_ins_motion_format_stats(imbuf, sizeof(imbuf));
+        if (imbuf[0]) fa_write_stderr(imbuf, strlen(imbuf));
+    }
     int is_1gb = __atomic_load_n(&pool_is_1gb, __ATOMIC_RELAXED);
     size_t hbytes = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     size_t psize = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);
@@ -668,7 +707,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) craft=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) craft=%d(on=%d) phase=%d(on=%d,ph=%u,pf=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -695,6 +734,7 @@ static void on_exit_stats(void) {
         (unsigned long)scout_stat_resyncs, eol_detour_active,
         cfg_eol_opt, eol_opt_count, (unsigned)cfg_eol_mask,
         cfg_eol_win, eol_win_active,
+        cfg_ins_motion, ins_motion_active,
         cfg_eol_trace, eol_trace_active,
         cfg_eol_sort, eol_sort_active, cfg_eol_sort_period,
         cfg_sp_opt, sp_opt_active,

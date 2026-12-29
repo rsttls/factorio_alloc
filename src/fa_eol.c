@@ -1504,16 +1504,26 @@ static void install_eol_opt_detours(void) {
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
         if ((mask & (1U << i)) && br[i].valid) {
             void *fn = deep ? fns_d3[i] : (use_w ? fns_d2w[i] : fns_d2[i]);
+            int try_insm = 0;
             if (i == EOL_IDX_INSERTER && !deep && !use_w) {
                 if (cfg_eol_dyn > 0 && eol_dyn_init()) {
                     void *dfn = eol_dyn_pick_fn(i);
                     if (dfn) fn = dfn;
+                    if (cfg_ins_motion > 0) ins_motion_inactive_reason = 3U;
                 } else if (cfg_eol_win > 0) {
-                    void *wfn = eol_win_pick_fn(i);
-                    if (wfn) { fn = wfn; eol_win_active = 1; }
+                    void *imfn = (cfg_ins_motion > 0) ? eol_win_pick_ins_motion_fn() : NULL;
+                    if (imfn) {
+                        fn = imfn;
+                        eol_win_active = 1;
+                        try_insm = 1;
+                    } else {
+                        void *wfn = eol_win_pick_fn(i);
+                        if (wfn) { fn = wfn; eol_win_active = 1; }
+                    }
                 } else if (cfg_eol_trace > 0 && eol_trace_init()) {
                     void *tfn = eol_trace_pick_fn(cfg_stats >= 2);
                     if (tfn) fn = tfn;
+                    if (cfg_ins_motion > 0) ins_motion_inactive_reason = 3U;
                 } else if (cfg_phase_eol_pf && cfg_phase_diag) fn = (void *)&fa_eol_inserter_d2_2a0_diag;
                 else if (cfg_phase_eol_pf)              fn = (void *)&fa_eol_inserter_d2_2a0;
                 else if (cfg_phase_diag)                fn = (void *)&fa_eol_inserter_d2_diag;
@@ -1524,7 +1534,12 @@ static void install_eol_opt_detours(void) {
                 void *wfn = eol_win_pick_fn(i);
                 if (wfn) { fn = wfn; eol_win_active = 1; }
             }
-            ok += install_eol_one_bridge(&br[i], fn);
+            int installed = install_eol_one_bridge(&br[i], fn);
+            if (try_insm) {
+                if (installed) ins_motion_active = 1;
+                else           ins_motion_inactive_reason = 4U;
+            }
+            ok += installed;
         }
     }
     eol_opt_count = ok;

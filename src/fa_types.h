@@ -156,6 +156,11 @@ static uintptr_t      exe_load_bias;
 static uintptr_t      exe_x_start[4];
 static uintptr_t      exe_x_end[4];
 static int            exe_x_count;
+static uintptr_t      exe_r_start[8];
+static uintptr_t      exe_r_end[8];
+static int            exe_r_count;
+static uint8_t        exe_build_id[20];
+static int            exe_build_id_valid;
 
 // Global free 64 KiB page bitmap (bit 1 = free, bit 0 = allocated)
 static uint64_t       page_bm_l2[PAGE_BM_WORDS];
@@ -308,6 +313,65 @@ static int   eol_dyn_init(void);
 static void *eol_dyn_pick_fn(int idx);
 static int   cfg_eol_win      = 0; // 0=off, 1=K4, 2=K6, 3=state1, 4=2hop, 5=all8+2hop, 6=all8, 7=diag
 static int   eol_win_active   = 0;
+static int   cfg_ins_motion   = 0; // 0=off, 1=both, 2=shadow, 3=drop, 4=pickup
+static int   ins_motion_active = 0;
+static uint8_t ins_motion_inactive_reason = 0; // 0=ok/unreq, 1=discover, 2=eol_off, 3=win_inelig, 4=bridge, 5=leg
+
+typedef struct {
+    uintptr_t upd_addr;
+    size_t    upd_len;
+    uintptr_t move_addr;
+    size_t    move_len;
+    uintptr_t tryfind_addr;
+    size_t    tryfind_len;
+    uintptr_t elec_es_vtable;
+    uintptr_t jt_addr;
+    uintptr_t move_elec_addr;
+    uint32_t  pos_x_off;
+    uint32_t  pos_y_off;
+    uint32_t  active_bit_off;
+    uint32_t  held_cnt_off;
+    uint32_t  pickup_off;
+    uint32_t  belt_byte_off;
+    uint32_t  belt_qword_off;
+    uint32_t  flags_off;
+    uint32_t  drop_tgt_obj_off;
+    uint32_t  drop_off;
+    uint32_t  live_sz_off;
+    uint32_t  e_move_off;
+    uint32_t  e_rot_off;
+    uint32_t  ext_spd_off;
+    uint32_t  rot_spd_off;
+    uint32_t  ori_off;
+    uint32_t  height_off;
+    uint32_t  dist_off;
+    uint32_t  es_off;
+    uint32_t  cb_off;
+    uint32_t  pickup_vec_off;
+    uint32_t  drop_hand_off;
+    uint32_t  pickup_hand_off;
+    uint32_t  es_type_off;
+    uint32_t  es_energy_off;
+    uint32_t  cb_disable_off;
+    uint16_t  drop_flags_mask;
+    uint16_t  cw_flag_bit;
+    double    min_energy;
+    float     height_scale;
+    float     height_bias;
+    float     height_max;
+    int32_t   pickup_half_box;
+    uint8_t   valid_common;
+    uint8_t   valid_drop;
+    uint8_t   valid_pickup;
+    uint8_t   build_id_ok;
+    uint8_t   fail_step;
+    uint8_t   pickup_fail_step;
+} FaInsMotionInfo;
+
+static FaInsMotionInfo fa_ins_motion;
+static void fa_ins_motion_format_stats(char *buf, size_t cap);
+static void fa_ins_motion_atfork_child(void);
+static void *eol_win_pick_ins_motion_fn(void);
 
 typedef struct {
     uint32_t flags_off;

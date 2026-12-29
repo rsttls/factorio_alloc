@@ -112,7 +112,7 @@ static inline __attribute__((always_inline)) void eol_win_pf_ins_2hop(
 // 1. Inserter K=4 sliding window (modes 1, 3, 4, 5, 6, 7)
 // ----------------------------------------------------------------------------
 static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
-    void *sent, void **iter_ptr, int state_gate, int do_2hop, int diag) {
+    void *sent, void **iter_ptr, int state_gate, int do_2hop, int diag, int ins_policy, int ins_stats) {
     eol_ent_upd_fn upd = (eol_ent_upd_fn)fa_eol_syms.inserter_upd;
     const uintptr_t pbase = do_2hop ? (uintptr_t)pool_base : 0U;
     const size_t hw_bytes = do_2hop
@@ -163,7 +163,34 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
         }
 
         if (diag) win_stat_visits++;
-        upd((uint8_t *)cur - 0xb8);
+        if (ins_policy == INSM_POL_OFF) {
+            upd((uint8_t *)cur - 0xb8);
+        } else {
+            uint8_t *e = (uint8_t *)cur - 0xb8;
+            FaInsMotionPred mp;
+            int verdict = fa_ins_motion_predict(e, ins_policy, &mp);
+            if (ins_policy == INSM_POL_SHADOW) {
+                fa_ins_motion_shadow_once(cur, iter_ptr, upd, verdict, &mp);
+            } else if (verdict == INSM_DROP_HIT || verdict == INSM_PICKUP_HIT) {
+                if (ins_stats) {
+                    insm_stats.visits++;
+                    insm_stats.route_sel[mp.leg]++;
+                    insm_stats.hits[mp.leg]++;
+                    if (mp.leg == 1U) insm_stats.pickup_sign_hits++;
+                }
+                fa_ins_motion_commit(e, mp.es, &mp);
+            } else {
+                if (ins_stats) {
+                    insm_stats.visits++;
+                    insm_stats.route_sel[mp.leg]++;
+                    insm_stats.misses[mp.leg]++;
+                    if (mp.rej < INSM_REJ_COUNT) insm_stats.rej[mp.leg][mp.rej]++;
+                    if (mp.widened_cand) insm_stats.pickup_widen_7_32_cands++;
+                    insm_stats.native_calls++;
+                }
+                upd(e);
+            }
+        }
         cur = *iter_ptr;
         count++;
 
@@ -175,10 +202,72 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
     return count;
 }
 
-static uint32_t fa_eol_inserter_win_k4(void *s, void **it)    { return eol_win_inserter_k4_impl(s, it, 0, 0, 0); }
-static uint32_t fa_eol_inserter_win_state(void *s, void **it) { return eol_win_inserter_k4_impl(s, it, 1, 0, 0); }
-static uint32_t fa_eol_inserter_win_2hop(void *s, void **it)  { return eol_win_inserter_k4_impl(s, it, 1, 1, 0); }
-static uint32_t fa_eol_inserter_win_diag(void *s, void **it)  { return eol_win_inserter_k4_impl(s, it, 1, 1, 1); }
+static uint32_t fa_eol_inserter_win_k4(void *s, void **it)    { return eol_win_inserter_k4_impl(s, it, 0, 0, 0, INSM_POL_OFF, 0); }
+static uint32_t fa_eol_inserter_win_state(void *s, void **it) { return eol_win_inserter_k4_impl(s, it, 1, 0, 0, INSM_POL_OFF, 0); }
+static uint32_t fa_eol_inserter_win_2hop(void *s, void **it)  { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_OFF, 0); }
+static uint32_t fa_eol_inserter_win_diag(void *s, void **it)  { return eol_win_inserter_k4_impl(s, it, 1, 1, 1, INSM_POL_OFF, 0); }
+
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+static uint32_t fa_eol_inserter_win_2hop_insm_both(void *s, void **it)      { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_BOTH, 0); }
+static uint32_t fa_eol_inserter_win_2hop_insm_drop(void *s, void **it)      { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_DROP, 0); }
+static uint32_t fa_eol_inserter_win_2hop_insm_pickup(void *s, void **it)    { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_PICKUP, 0); }
+static uint32_t fa_eol_inserter_win_2hop_insm_both_st(void *s, void **it)   { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_BOTH, 1); }
+static uint32_t fa_eol_inserter_win_2hop_insm_drop_st(void *s, void **it)   { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_DROP, 1); }
+static uint32_t fa_eol_inserter_win_2hop_insm_pickup_st(void *s, void **it) { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_PICKUP, 1); }
+static uint32_t fa_eol_inserter_win_2hop_insm_shadow(void *s, void **it)    { return eol_win_inserter_k4_impl(s, it, 1, 1, 0, INSM_POL_SHADOW, 1); }
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT DEFAULT
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
+static void *eol_win_pick_ins_motion_fn(void) {
+    if (cfg_ins_motion <= 0) return NULL;
+    if (cfg_eol_opt != 2 || (cfg_eol_win != 4 && cfg_eol_win != 5) || !fa_ins_st.valid) {
+        ins_motion_inactive_reason = 3U;
+        return NULL;
+    }
+    if (!fa_ins_motion.valid_common) {
+        ins_motion_inactive_reason = 1U;
+        return NULL;
+    }
+    const int st = (cfg_stats >= 2);
+    switch (cfg_ins_motion) {
+        case INSM_POL_BOTH:
+            if (fa_ins_motion.valid_drop && fa_ins_motion.valid_pickup)
+                return st ? (void *)&fa_eol_inserter_win_2hop_insm_both_st
+                          : (void *)&fa_eol_inserter_win_2hop_insm_both;
+            if (fa_ins_motion.valid_drop)
+                return st ? (void *)&fa_eol_inserter_win_2hop_insm_drop_st
+                          : (void *)&fa_eol_inserter_win_2hop_insm_drop;
+            ins_motion_inactive_reason = 5U;
+            return NULL;
+        case INSM_POL_SHADOW:
+            if (fa_ins_motion.valid_drop || fa_ins_motion.valid_pickup)
+                return (void *)&fa_eol_inserter_win_2hop_insm_shadow;
+            ins_motion_inactive_reason = 5U;
+            return NULL;
+        case INSM_POL_DROP:
+            if (fa_ins_motion.valid_drop)
+                return st ? (void *)&fa_eol_inserter_win_2hop_insm_drop_st
+                          : (void *)&fa_eol_inserter_win_2hop_insm_drop;
+            ins_motion_inactive_reason = 5U;
+            return NULL;
+        case INSM_POL_PICKUP:
+            if (fa_ins_motion.valid_pickup)
+                return st ? (void *)&fa_eol_inserter_win_2hop_insm_pickup_st
+                          : (void *)&fa_eol_inserter_win_2hop_insm_pickup;
+            ins_motion_inactive_reason = 5U;
+            return NULL;
+        default:
+            return NULL;
+    }
+}
 
 // ----------------------------------------------------------------------------
 // 2. Inserter K=6 sliding window (mode 2)

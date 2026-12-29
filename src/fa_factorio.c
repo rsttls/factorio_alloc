@@ -4104,6 +4104,473 @@ static int fa_decode_ins_state(const uint8_t *code, size_t len, FaInsStateInfo *
     return 1;
 }
 
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} FaInsReadRange;
+
+static int fa_ins_read_ok(const FaInsReadRange *rr, int nrr, uintptr_t addr, size_t n) {
+    if (!rr || nrr <= 0) return 0;
+    for (int i = 0; i < nrr; i++) {
+        if (addr >= rr[i].start && n <= rr[i].end - addr) return 1;
+    }
+    return 0;
+}
+
+static int fa_ins_motion_read_u64(const FaInsReadRange *rr, int nrr, uintptr_t addr, uint64_t *out) {
+    if (!fa_ins_read_ok(rr, nrr, addr, 8U)) return 0;
+    memcpy(out, (const void *)addr, 8U);
+    return 1;
+}
+
+static int fa_ins_motion_read_u32(const FaInsReadRange *rr, int nrr, uintptr_t addr, uint32_t *out) {
+    if (!fa_ins_read_ok(rr, nrr, addr, 4U)) return 0;
+    memcpy(out, (const void *)addr, 4U);
+    return 1;
+}
+
+static int fa_ins_motion_check_build_id(const uint8_t bid[20], int bid_valid) {
+    static const uint8_t want[20] = {
+        0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
+        0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd
+    };
+    return bid_valid && bid && memcmp(bid, want, 20U) == 0;
+}
+
+static uintptr_t fa_ins_rel32_target(const uint8_t *code, uintptr_t base, size_t disp_off, size_t next_off) {
+    int32_t rel = 0;
+    memcpy(&rel, code + disp_off, 4U);
+    return (uintptr_t)((intptr_t)(base + next_off) + (intptr_t)rel);
+}
+
+static size_t fa_ins_rel32_off(const uint8_t *code, size_t len, size_t disp_off, size_t next_off, int *ok) {
+    int32_t rel = 0;
+    if (disp_off + 4U > len || next_off > len) { *ok = 0; return 0; }
+    memcpy(&rel, code + disp_off, 4U);
+    intptr_t tgt = (intptr_t)next_off + (intptr_t)rel;
+    if (tgt < 0 || (size_t)tgt >= len) { *ok = 0; return 0; }
+    *ok = 1;
+    return (size_t)tgt;
+}
+
+static size_t fa_ins_rel8_off(const uint8_t *code, size_t len, size_t disp_off, size_t next_off, int *ok) {
+    if (disp_off + 1U > len || next_off > len) { *ok = 0; return 0; }
+    int8_t rel = (int8_t)code[disp_off];
+    intptr_t tgt = (intptr_t)next_off + (intptr_t)rel;
+    if (tgt < 0 || (size_t)tgt >= len) { *ok = 0; return 0; }
+    *ok = 1;
+    return (size_t)tgt;
+}
+
+static int fa_ins_match_rip_u64(const uint8_t *code, size_t len, uintptr_t base, size_t p,
+                                const uint8_t *pfx, size_t pfx_len,
+                                const FaInsReadRange *rr, int nrr, uint64_t want) {
+    if (p + pfx_len + 4U > len) return 0;
+    if (memcmp(code + p, pfx, pfx_len) != 0) return 0;
+    uintptr_t addr = fa_ins_rel32_target(code, base, p + pfx_len, p + pfx_len + 4U);
+    uint64_t got = 0;
+    return fa_ins_motion_read_u64(rr, nrr, addr, &got) && got == want;
+}
+
+static int fa_ins_match_rip_u32(const uint8_t *code, size_t len, uintptr_t base, size_t p,
+                                const uint8_t *pfx, size_t pfx_len,
+                                const FaInsReadRange *rr, int nrr, uint32_t want) {
+    if (p + pfx_len + 4U > len) return 0;
+    if (memcmp(code + p, pfx, pfx_len) != 0) return 0;
+    uintptr_t addr = fa_ins_rel32_target(code, base, p + pfx_len, p + pfx_len + 4U);
+    uint32_t got = 0;
+    return fa_ins_motion_read_u32(rr, nrr, addr, &got) && got == want;
+}
+
+static int fa_ins_match_rip_u64x2(const uint8_t *code, size_t len, uintptr_t base, size_t p,
+                                  const uint8_t *pfx, size_t pfx_len,
+                                  const FaInsReadRange *rr, int nrr, uint64_t w0, uint64_t w1) {
+    if (p + pfx_len + 4U > len) return 0;
+    if (memcmp(code + p, pfx, pfx_len) != 0) return 0;
+    uintptr_t addr = fa_ins_rel32_target(code, base, p + pfx_len, p + pfx_len + 4U);
+    uint64_t g0 = 0, g1 = 0;
+    return fa_ins_motion_read_u64(rr, nrr, addr, &g0) &&
+           fa_ins_motion_read_u64(rr, nrr, addr + 8U, &g1) &&
+           g0 == w0 && g1 == w1;
+}
+
+static int fa_ins_u32_eq(const uint8_t *code, size_t len, size_t off, uint32_t want) {
+    if (off + 4U > len) return 0;
+    uint32_t got = 0;
+    memcpy(&got, code + off, 4U);
+    return got == want;
+}
+
+static int fa_decode_ins_motion(const uint8_t *upd_code, size_t upd_len, uintptr_t upd_addr,
+                                const uint8_t *move_code, size_t move_len, uintptr_t move_addr,
+                                const uint8_t *tf_code, size_t tf_len, uintptr_t tf_addr,
+                                const FaInsStateInfo *ins_st, uintptr_t elec_es_vtable,
+                                const FaInsReadRange *rr, int nrr, int build_id_ok,
+                                FaInsMotionInfo *out) {
+    memset(out, 0, sizeof(*out));
+    out->build_id_ok = (uint8_t)(build_id_ok ? 1U : 0U);
+    if (!build_id_ok) { out->fail_step = 1U; return 0; }
+    if (!ins_st || !ins_st->valid || !elec_es_vtable) { out->fail_step = 2U; return 0; }
+    if (!upd_code || upd_len < 0x480U || !move_code || move_len < 0x700U || !tf_code || tf_len < 10U) {
+        out->fail_step = 3U;
+        return 0;
+    }
+
+    // 1. DropTarget::tryFindTarget fast early-return: cmpq $0, 8(%rdi); je <rel8>; xor %eax,%eax; ret
+    if (!(tf_code[0] == 0x48 && tf_code[1] == 0x83 && tf_code[2] == 0x7f &&
+          tf_code[3] == 0x08 && tf_code[4] == 0x00 && tf_code[5] == 0x74 &&
+          tf_code[7] == 0x31 && tf_code[8] == 0xc0 && tf_code[9] == 0xc3)) {
+        out->fail_step = 4U;
+        return 0;
+    }
+
+    // 2. Inserter::update entry guards: testb $0x40, flags_off(%rdi); jne ...
+    size_t p = 0x17U;
+    if (!(upd_code[p] == 0xf6 && upd_code[p + 1] == 0x87 &&
+          fa_ins_u32_eq(upd_code, upd_len, p + 2U, ins_st->flags_off) &&
+          upd_code[p + 6] == 0x40 && upd_code[p + 7] == 0x0f && upd_code[p + 8] == 0x85)) {
+        out->fail_step = 5U;
+        return 0;
+    }
+
+    // call DropTarget::tryFindTarget at 0x71
+    size_t tf_call_p = 0x71U;
+    uint32_t drop_obj_off = ins_st->drop_off - 8U;
+    if (!(upd_code[0x52U] == 0x48 && upd_code[0x53U] == 0x8d && upd_code[0x54U] == 0xbb &&
+          fa_ins_u32_eq(upd_code, upd_len, 0x55U, drop_obj_off) &&
+          upd_code[tf_call_p] == 0xe8 &&
+          fa_ins_rel32_target(upd_code, upd_addr, tf_call_p + 1U, tf_call_p + 5U) == tf_addr)) {
+        out->fail_step = 6U;
+        return 0;
+    }
+
+    // Pickup/drop split at 0x90: movzwl flags; test $4; je drop_pc; movzbl live_sz; cmp held_cnt; jae drop_pc
+    size_t sp = 0x90U;
+    int ok1 = 0, ok2 = 0;
+    if (!(upd_code[sp] == 0x0f && upd_code[sp + 1] == 0xb7 && upd_code[sp + 2] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, sp + 3U, ins_st->flags_off) &&
+          upd_code[sp + 7] == 0xa8 && upd_code[sp + 8] == 0x04 &&
+          upd_code[sp + 9] == 0x0f && upd_code[sp + 10] == 0x84 &&
+          upd_code[sp + 15] == 0x0f && upd_code[sp + 16] == 0xb6 && upd_code[sp + 17] == 0x8b &&
+          fa_ins_u32_eq(upd_code, upd_len, sp + 18U, ins_st->live_sz_off) &&
+          upd_code[sp + 22] == 0x39 && upd_code[sp + 23] == 0x8b &&
+          fa_ins_u32_eq(upd_code, upd_len, sp + 24U, ins_st->held_cnt_off) &&
+          upd_code[sp + 28] == 0x0f && upd_code[sp + 29] == 0x83)) {
+        out->fail_step = 7U;
+        return 0;
+    }
+    size_t drop_pc  = fa_ins_rel32_off(upd_code, upd_len, sp + 11U, sp + 15U, &ok1);
+    size_t drop_pc2 = fa_ins_rel32_off(upd_code, upd_len, sp + 30U, sp + 34U, &ok2);
+    if (!ok1 || !ok2 || drop_pc != drop_pc2) { out->fail_step = 8U; return 0; }
+
+    // 3. Inserter::moveHandTo dispatch + electric arm
+    static const uint8_t jt_pfx[9] = { 0x48, 0x83, 0xf8, 0x04, 0x0f, 0x87, 0, 0, 0 };
+    (void)jt_pfx;
+    size_t mp = 0x11U;
+    if (!(move_code[mp] == 0x48 && move_code[mp + 1] == 0x8b && move_code[mp + 2] == 0x8f &&
+          fa_ins_u32_eq(move_code, move_len, mp + 3U, ins_st->es_off) &&
+          move_code[mp + 7] == 0x0f && move_code[mp + 8] == 0xb6 && move_code[mp + 9] == 0x41 &&
+          move_code[mp + 10] == 0x10 &&
+          move_code[mp + 11] == 0x48 && move_code[mp + 12] == 0x83 && move_code[mp + 13] == 0xf8 &&
+          move_code[mp + 14] == 0x04 &&
+          move_code[mp + 15] == 0x0f && move_code[mp + 16] == 0x87 &&
+          move_code[mp + 21] == 0x48 && move_code[mp + 22] == 0x8d && move_code[mp + 23] == 0x15 &&
+          move_code[mp + 28] == 0x48 && move_code[mp + 29] == 0x63 && move_code[mp + 30] == 0x04 &&
+          move_code[mp + 31] == 0x82 && move_code[mp + 32] == 0x48 && move_code[mp + 33] == 0x01 &&
+          move_code[mp + 34] == 0xd0 && move_code[mp + 35] == 0xff && move_code[mp + 36] == 0xe0)) {
+        out->fail_step = 9U;
+        return 0;
+    }
+    uintptr_t jt_addr = fa_ins_rel32_target(move_code, move_addr, mp + 24U, mp + 28U);
+    if (!fa_ins_read_ok(rr, nrr, jt_addr, 20U)) { out->fail_step = 10U; return 0; }
+    int32_t jt[5];
+    memcpy(jt, (const void *)jt_addr, 20U);
+    for (int i = 0; i < 5; i++) {
+        uintptr_t tgt = (uintptr_t)((intptr_t)jt_addr + (intptr_t)jt[i]);
+        if (tgt < move_addr || tgt >= move_addr + move_len) { out->fail_step = 11U; return 0; }
+    }
+    uintptr_t elec_addr = (uintptr_t)((intptr_t)jt_addr + (intptr_t)jt[1]);
+    size_t ep = (size_t)(elec_addr - move_addr);
+    if (ep + 0x50U > move_len) { out->fail_step = 12U; return 0; }
+
+    // Electric power threshold check: movsd 0x20(%rcx), %xmm4; movsd 1e-5(%rip), %xmm0; ucomisd; ja ret_false
+    static const uint8_t movsd_rip[4] = { 0xf2, 0x0f, 0x10, 0x05 };
+    if (!(move_code[ep] == 0xf2 && move_code[ep + 1] == 0x0f && move_code[ep + 2] == 0x10 &&
+          move_code[ep + 3] == 0x61 && move_code[ep + 4] == 0x20 &&
+          fa_ins_match_rip_u64(move_code, move_len, move_addr, ep + 5U, movsd_rip, 4U, rr, nrr, 0x3ee4f8b588e368f1ULL) &&
+          move_code[ep + 13U] == 0x66 && move_code[ep + 14U] == 0x0f &&
+          move_code[ep + 15U] == 0x2e && move_code[ep + 16U] == 0xc4 &&
+          move_code[ep + 17U] == 0x0f && move_code[ep + 18U] == 0x87)) {
+        out->fail_step = 13U;
+        return 0;
+    }
+    size_t ret_false_pc = fa_ins_rel32_off(move_code, move_len, ep + 19U, ep + 23U, &ok1);
+    if (!ok1 || ret_false_pc + 2U > move_len ||
+        move_code[ret_false_pc] != 0x31 || move_code[ret_false_pc + 1U] != 0xc0) {
+        out->fail_step = 14U;
+        return 0;
+    }
+    // Distance equality check -> body_pc
+    if (!(move_code[ep + 23U] == 0xf2 && move_code[ep + 24U] == 0x0f &&
+          move_code[ep + 25U] == 0x10 && move_code[ep + 26U] == 0x8f &&
+          fa_ins_u32_eq(move_code, move_len, ep + 27U, 0x250U) &&
+          move_code[ep + 31U] == 0xf2 && move_code[ep + 32U] == 0x0f &&
+          move_code[ep + 33U] == 0x10 && move_code[ep + 34U] == 0x06 &&
+          move_code[ep + 35U] == 0x66 && move_code[ep + 36U] == 0x0f &&
+          move_code[ep + 37U] == 0x2e && move_code[ep + 38U] == 0xc8 &&
+          move_code[ep + 39U] == 0x0f && move_code[ep + 40U] == 0x85 &&
+          move_code[ep + 45U] == 0x0f && move_code[ep + 46U] == 0x8a)) {
+        out->fail_step = 15U;
+        return 0;
+    }
+    size_t body_pc  = fa_ins_rel32_off(move_code, move_len, ep + 41U, ep + 45U, &ok1);
+    size_t body_pc2 = fa_ins_rel32_off(move_code, move_len, ep + 47U, ep + 51U, &ok2);
+    if (!ok1 || !ok2 || body_pc != body_pc2 || body_pc + 0x200U > move_len) {
+        out->fail_step = 16U;
+        return 0;
+    }
+
+    // Body: ext_spd (0x238), ori (0x248), sign_d, rot_spd (0x240), e_move (0x228), abs_d, 2^-32 f64
+    static const uint8_t movapd_xmm5_rip[4] = { 0x66, 0x0f, 0x28, 0x2d };
+    static const uint8_t mulsd_xmm6_rip[4]  = { 0xf2, 0x0f, 0x59, 0x35 };
+    static const uint8_t mulss_xmm3_rip[4]  = { 0xf3, 0x0f, 0x59, 0x1d };
+    static const uint8_t andps_xmm5_rip[3]  = { 0x0f, 0x54, 0x2d };
+    static const uint8_t movss_xmm4_rip[4]  = { 0xf3, 0x0f, 0x10, 0x25 };
+    static const uint8_t addss_xmm5_rip[4]  = { 0xf3, 0x0f, 0x58, 0x2d };
+    static const uint8_t minss_xmm5_rip[4]  = { 0xf3, 0x0f, 0x5d, 0x2d };
+    size_t bp = body_pc;
+    if (!(move_code[bp + 0x03U] == 0x8b && move_code[bp + 0x04U] == 0x56 && move_code[bp + 0x05U] == 0x08 &&
+          move_code[bp + 0x06U] == 0x44 && move_code[bp + 0x07U] == 0x8b && move_code[bp + 0x08U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, bp + 0x09U, 0x248U) &&
+          move_code[bp + 0x15U] == 0xf2 && move_code[bp + 0x16U] == 0x0f &&
+          move_code[bp + 0x17U] == 0x10 && move_code[bp + 0x18U] == 0x97 &&
+          fa_ins_u32_eq(move_code, move_len, bp + 0x19U, 0x238U) &&
+          fa_ins_match_rip_u64(move_code, move_len, move_addr, bp + 0x1dU, movapd_xmm5_rip, 4U, rr, nrr, 0x8000000000000000ULL))) {
+        out->fail_step = 17U;
+        return 0;
+    }
+    // CW/CCW flags & rot_spd (0x240)
+    if (!(move_code[bp + 0x37U] == 0x0f && move_code[bp + 0x38U] == 0xb7 && move_code[bp + 0x39U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, bp + 0x3aU, ins_st->flags_off) &&
+          move_code[bp + 0x40U] == 0xa9 && move_code[bp + 0x41U] == 0x00 && move_code[bp + 0x42U] == 0x04 &&
+          move_code[bp + 0x56U] == 0x0f && move_code[bp + 0x57U] == 0x85 &&
+          move_code[bp + 0x5cU] == 0x0d && move_code[bp + 0x5dU] == 0x00 && move_code[bp + 0x5eU] == 0x04 &&
+          move_code[bp + 0x61U] == 0x66 && move_code[bp + 0x62U] == 0x89 && move_code[bp + 0x63U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, bp + 0x64U, ins_st->flags_off) &&
+          move_code[bp + 0x68U] == 0x8b && move_code[bp + 0x69U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, bp + 0x6aU, 0x240U))) {
+        out->fail_step = 18U;
+        return 0;
+    }
+    size_t ccw_pc = fa_ins_rel32_off(move_code, move_len, bp + 0x58U, bp + 0x5cU, &ok1);
+    if (!ok1 || ccw_pc + 0x16U > move_len ||
+        !(move_code[ccw_pc] == 0x25 && move_code[ccw_pc + 1U] == 0xff && move_code[ccw_pc + 2U] == 0xfb &&
+          move_code[ccw_pc + 5U] == 0x66 && move_code[ccw_pc + 6U] == 0x89 && move_code[ccw_pc + 7U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, ccw_pc + 8U, ins_st->flags_off) &&
+          move_code[ccw_pc + 12U] == 0x8b && move_code[ccw_pc + 13U] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, ccw_pc + 14U, 0x240U))) {
+        out->fail_step = 19U;
+        return 0;
+    }
+    // Cost + energy store + branch to store_pc
+    size_t cp = bp + 0x7bU;
+    if (!(fa_ins_match_rip_u64(move_code, move_len, move_addr, cp, movapd_xmm5_rip, 4U, rr, nrr, 0x7fffffffffffffffULL) &&
+          fa_ins_match_rip_u64(move_code, move_len, move_addr, cp + 0x18U, mulsd_xmm6_rip, 4U, rr, nrr, 0x3df0000000000000ULL) &&
+          move_code[cp + 0x28U] == 0x66 && move_code[cp + 0x29U] == 0x0f &&
+          move_code[cp + 0x2aU] == 0x10 && move_code[cp + 0x2bU] == 0xbf &&
+          fa_ins_u32_eq(move_code, move_len, cp + 0x2cU, 0x228U) &&
+          move_code[cp + 0x6bU] == 0xf2 && move_code[cp + 0x6cU] == 0x44 &&
+          move_code[cp + 0x6dU] == 0x0f && move_code[cp + 0x6eU] == 0x11 &&
+          move_code[cp + 0x6fU] == 0x41 && move_code[cp + 0x70U] == 0x20 &&
+          move_code[cp + 0x75U] == 0x76)) {
+        out->fail_step = 20U;
+        return 0;
+    }
+    size_t stp = fa_ins_rel8_off(move_code, move_len, cp + 0x76U, cp + 0x77U, &ok1);
+    if (!ok1 || stp + 0xc0U > move_len) { out->fail_step = 21U; return 0; }
+    // Store dist (0x250), ori (0x248), height (0x24c) + height constants + arrival check
+    if (!(move_code[stp + 0x04U] == 0xf2 && move_code[stp + 0x05U] == 0x0f &&
+          move_code[stp + 0x06U] == 0x11 && move_code[stp + 0x07U] == 0x8f &&
+          fa_ins_u32_eq(move_code, move_len, stp + 0x08U, 0x250U) &&
+          move_code[stp + 0x18U] == 0x44 && move_code[stp + 0x19U] == 0x89 &&
+          move_code[stp + 0x1aU] == 0x87 &&
+          fa_ins_u32_eq(move_code, move_len, stp + 0x1bU, 0x248U) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x30U, movss_xmm4_rip, 4U, rr, nrr, 0x2f800000U) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x3cU, mulss_xmm3_rip, 4U, rr, nrr, 0x41a00000U) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x64U, andps_xmm5_rip, 3U, rr, nrr, 0x7fffffffU) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x6bU, movss_xmm4_rip, 4U, rr, nrr, 0x3f800000U) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x7bU, addss_xmm5_rip, 4U, rr, nrr, 0xbe800000U) &&
+          fa_ins_match_rip_u32(move_code, move_len, move_addr, stp + 0x96U, minss_xmm5_rip, 4U, rr, nrr, 0x3f400000U) &&
+          move_code[stp + 0x9eU] == 0xf3 && move_code[stp + 0x9fU] == 0x0f &&
+          move_code[stp + 0xa0U] == 0x11 && move_code[stp + 0xa1U] == 0xaf &&
+          fa_ins_u32_eq(move_code, move_len, stp + 0xa2U, 0x24cU) &&
+          move_code[stp + 0xb5U] == 0x39 && move_code[stp + 0xb6U] == 0xc1 &&
+          move_code[stp + 0xb7U] == 0x0f && move_code[stp + 0xb8U] == 0x82 &&
+          move_code[stp + 0xbdU] == 0xe9 &&
+          fa_ins_rel32_off(move_code, move_len, stp + 0xbeU, stp + 0xc2U, &ok2) == ret_false_pc && ok2)) {
+        out->fail_step = 22U;
+        return 0;
+    }
+
+    // Common fields verified
+    out->upd_addr        = upd_addr;
+    out->upd_len         = upd_len;
+    out->move_addr       = move_addr;
+    out->move_len        = move_len;
+    out->tryfind_addr    = tf_addr;
+    out->tryfind_len     = tf_len;
+    out->elec_es_vtable  = elec_es_vtable;
+    out->jt_addr         = jt_addr;
+    out->move_elec_addr  = elec_addr;
+    out->pos_x_off       = 0x50U;
+    out->pos_y_off       = 0x54U;
+    out->active_bit_off  = 0xd0U;
+    out->held_cnt_off    = ins_st->held_cnt_off;
+    out->pickup_off      = ins_st->pickup_off;
+    out->belt_byte_off   = 0x1b9U;
+    out->belt_qword_off  = 0x1bcU;
+    out->flags_off       = ins_st->flags_off;
+    out->drop_tgt_obj_off = drop_obj_off;
+    out->drop_off        = ins_st->drop_off;
+    out->live_sz_off     = ins_st->live_sz_off;
+    out->e_move_off      = 0x228U;
+    out->e_rot_off       = 0x230U;
+    out->ext_spd_off     = 0x238U;
+    out->rot_spd_off     = 0x240U;
+    out->ori_off         = 0x248U;
+    out->height_off      = 0x24cU;
+    out->dist_off        = 0x250U;
+    out->es_off          = ins_st->es_off;
+    out->cb_off          = ins_st->cb_off;
+    out->pickup_vec_off  = 0x290U;
+    out->drop_hand_off   = 0x2a0U;
+    out->pickup_hand_off = 0x2b0U;
+    out->es_type_off     = 0x10U;
+    out->es_energy_off   = 0x20U;
+    out->cb_disable_off  = 0x1f9U;
+    out->drop_flags_mask = 0xff73U;
+    out->cw_flag_bit     = 0x0400U;
+    out->min_energy      = 1e-5;
+    out->height_scale    = 20.0f;
+    out->height_bias     = -0.25f;
+    out->height_max      = 0.75f;
+    out->pickup_half_box = 0x99;
+    out->valid_common    = 1U;
+
+    // 4. Drop leg validation at drop_pc
+    size_t dp = drop_pc;
+    if (dp + 0x34U > upd_len ||
+        !(upd_code[dp + 0x00U] == 0x25 && upd_code[dp + 0x01U] == 0x73 && upd_code[dp + 0x02U] == 0xff &&
+          upd_code[dp + 0x03U] == 0x00 && upd_code[dp + 0x04U] == 0x00 &&
+          upd_code[dp + 0x05U] == 0x66 && upd_code[dp + 0x06U] == 0x89 && upd_code[dp + 0x07U] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, dp + 0x08U, ins_st->flags_off) &&
+          upd_code[dp + 0x0cU] == 0xc6 && upd_code[dp + 0x0dU] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, dp + 0x0eU, 0x1b9U) && upd_code[dp + 0x12U] == 0x00 &&
+          upd_code[dp + 0x13U] == 0xb8 && upd_code[dp + 0x14U] == 0xff && upd_code[dp + 0x15U] == 0xff &&
+          upd_code[dp + 0x16U] == 0xff && upd_code[dp + 0x17U] == 0xff &&
+          upd_code[dp + 0x18U] == 0x48 && upd_code[dp + 0x19U] == 0x89 && upd_code[dp + 0x1aU] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, dp + 0x1bU, 0x1bcU) &&
+          upd_code[dp + 0x1fU] == 0x48 && upd_code[dp + 0x20U] == 0x8d && upd_code[dp + 0x21U] == 0xb3 &&
+          fa_ins_u32_eq(upd_code, upd_len, dp + 0x22U, 0x2a0U) &&
+          upd_code[dp + 0x26U] == 0x48 && upd_code[dp + 0x27U] == 0x89 && upd_code[dp + 0x28U] == 0xdf &&
+          upd_code[dp + 0x29U] == 0xe8 &&
+          fa_ins_rel32_target(upd_code, upd_addr, dp + 0x2aU, dp + 0x2eU) == move_addr &&
+          upd_code[dp + 0x2eU] == 0x84 && upd_code[dp + 0x2fU] == 0xc0 && upd_code[dp + 0x30U] == 0x74)) {
+        out->fail_step = 23U;
+        return 0;
+    }
+    size_t epi_pc = fa_ins_rel8_off(upd_code, upd_len, dp + 0x31U, dp + 0x32U, &ok1);
+    if (!ok1 || epi_pc + 0x18U > upd_len ||
+        !(upd_code[epi_pc + 0x00U] == 0xf6 && upd_code[epi_pc + 0x01U] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, epi_pc + 0x02U, 0xd0U) && upd_code[epi_pc + 0x06U] == 0x01 &&
+          upd_code[epi_pc + 0x07U] == 0x74 &&
+          upd_code[epi_pc + 0x09U] == 0x48 && upd_code[epi_pc + 0x0aU] == 0x8b && upd_code[epi_pc + 0x0bU] == 0xbb &&
+          fa_ins_u32_eq(upd_code, upd_len, epi_pc + 0x0cU, ins_st->es_off) &&
+          upd_code[epi_pc + 0x10U] == 0x0f && upd_code[epi_pc + 0x11U] == 0xb6 &&
+          upd_code[epi_pc + 0x12U] == 0x47 && upd_code[epi_pc + 0x13U] == 0x10 &&
+          upd_code[epi_pc + 0x14U] == 0x24 && upd_code[epi_pc + 0x15U] == 0xfb &&
+          upd_code[epi_pc + 0x16U] == 0x75)) {
+        out->fail_step = 24U;
+        return 0;
+    }
+    size_t ret_pc  = fa_ins_rel8_off(upd_code, upd_len, epi_pc + 0x08U, epi_pc + 0x09U, &ok1);
+    size_t ret_pc2 = fa_ins_rel8_off(upd_code, upd_len, epi_pc + 0x17U, epi_pc + 0x18U, &ok2);
+    if (!ok1 || !ok2 || ret_pc != ret_pc2 || ret_pc + 0x12U > upd_len || upd_code[ret_pc + 0x11U] != 0xc3) {
+        out->fail_step = 25U;
+        return 0;
+    }
+    out->valid_drop = 1U;
+
+    // 5. Pickup leg validation (separate stage: failure leaves valid_drop intact)
+    size_t cbp = sp + 34U;
+    if (!(upd_code[cbp] == 0x48 && upd_code[cbp + 1U] == 0x8b && upd_code[cbp + 2U] == 0x8b &&
+          fa_ins_u32_eq(upd_code, upd_len, cbp + 3U, ins_st->cb_off) &&
+          upd_code[cbp + 7U] == 0x48 && upd_code[cbp + 8U] == 0x85 && upd_code[cbp + 9U] == 0xc9 &&
+          upd_code[cbp + 10U] == 0x0f && upd_code[cbp + 11U] == 0x84 &&
+          upd_code[cbp + 16U] == 0x80 && upd_code[cbp + 17U] == 0xb9 &&
+          fa_ins_u32_eq(upd_code, upd_len, cbp + 18U, 0x1f9U) && upd_code[cbp + 22U] == 0x01 &&
+          upd_code[cbp + 23U] == 0x0f && upd_code[cbp + 24U] == 0x85)) {
+        out->pickup_fail_step = 1U;
+        return 1;
+    }
+    size_t pu_pc  = fa_ins_rel32_off(upd_code, upd_len, cbp + 12U, cbp + 16U, &ok1);
+    size_t pu_pc2 = fa_ins_rel32_off(upd_code, upd_len, cbp + 25U, cbp + 29U, &ok2);
+    if (!ok1 || !ok2 || pu_pc != pu_pc2 || pu_pc + 0x130U > upd_len) {
+        out->pickup_fail_step = 2U;
+        return 1;
+    }
+    if (!(upd_code[pu_pc + 0x0bU] == 0x48 && upd_code[pu_pc + 0x0cU] == 0x83 && upd_code[pu_pc + 0x0dU] == 0xbb &&
+          fa_ins_u32_eq(upd_code, upd_len, pu_pc + 0x0eU, ins_st->pickup_off) && upd_code[pu_pc + 0x12U] == 0x00 &&
+          upd_code[pu_pc + 0x1dU] == 0x0f && upd_code[pu_pc + 0x1eU] == 0xb7 && upd_code[pu_pc + 0x1fU] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, pu_pc + 0x20U, ins_st->flags_off) &&
+          upd_code[pu_pc + 0x24U] == 0x84 && upd_code[pu_pc + 0x25U] == 0xc0 &&
+          upd_code[pu_pc + 0x26U] == 0x0f && upd_code[pu_pc + 0x27U] == 0x88)) {
+        out->pickup_fail_step = 3U;
+        return 1;
+    }
+    // Pickup polynomial constants & lane checks
+    static const uint8_t movsd_xmm4_rip[4] = { 0xf2, 0x0f, 0x10, 0x25 };
+    static const uint8_t mulss_xmm0_rip[4] = { 0xf3, 0x0f, 0x59, 0x05 };
+    static const uint8_t movsd_xmm1_rip[4] = { 0xf2, 0x0f, 0x10, 0x0d };
+    static const uint8_t andpd_xmm1_rip[4] = { 0x66, 0x0f, 0x54, 0x0d };
+    static const uint8_t movapd_xmm2_rip[4] = { 0x66, 0x0f, 0x28, 0x15 };
+    static const uint8_t movapd_xmm3_rip[4] = { 0x66, 0x0f, 0x28, 0x1d };
+    static const uint8_t addpd_xmm3_rip[4] = { 0x66, 0x0f, 0x58, 0x1d };
+    static const uint8_t mulpd_xmm1_rip[4] = { 0x66, 0x0f, 0x59, 0x0d };
+    static const uint8_t addpd_xmm1_rip[4] = { 0x66, 0x0f, 0x58, 0x0d };
+    static const uint8_t mulpd_xmm0_rip[4] = { 0x66, 0x0f, 0x59, 0x05 };
+    size_t gp = pu_pc + 0x2cU;
+    if (!(upd_code[gp] == 0xf2 && upd_code[gp + 1U] == 0x0f && upd_code[gp + 2U] == 0x10 && upd_code[gp + 3U] == 0x83 &&
+          fa_ins_u32_eq(upd_code, upd_len, gp + 4U, 0x290U) &&
+          fa_ins_match_rip_u64(upd_code, upd_len, upd_addr, gp + 0x08U, movsd_xmm4_rip, 4U, rr, nrr, 0x4070000000000000ULL) &&
+          fa_ins_match_rip_u32(upd_code, upd_len, upd_addr, gp + 0x29U, mulss_xmm0_rip, 4U, rr, nrr, 0x2f800000U) &&
+          fa_ins_match_rip_u64(upd_code, upd_len, upd_addr, gp + 0x3cU, movsd_xmm1_rip, 4U, rr, nrr, 0xbfd0000000000000ULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x5cU, andpd_xmm1_rip, 4U, rr, nrr, 0x7fffffffffffffffULL, 0x7fffffffffffffffULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x64U, movapd_xmm2_rip, 4U, rr, nrr, 0x3fd0000000000000ULL, 0x3fd0000000000000ULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x80U, movapd_xmm3_rip, 4U, rr, nrr, 0xc05324687a27a35eULL, 0xc05324687a27a35eULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x8cU, addpd_xmm3_rip, 4U, rr, nrr, 0x405466876b29f494ULL, 0x405466876b29f494ULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x94U, mulpd_xmm1_rip, 4U, rr, nrr, 0xc044abbc02329376ULL, 0xc044abbc02329376ULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0x9cU, addpd_xmm1_rip, 4U, rr, nrr, 0x401921fb51bf1614ULL, 0x401921fb51bf1614ULL) &&
+          fa_ins_match_rip_u64x2(upd_code, upd_len, upd_addr, gp + 0xb0U, mulpd_xmm0_rip, 4U, rr, nrr, 0x4043d4243780214bULL, 0x4043d4243780214bULL))) {
+        out->pickup_fail_step = 4U;
+        return 1;
+    }
+    size_t pm_pc = gp + 0xe1U;
+    if (!(upd_code[pm_pc + 0x00U] == 0x48 && upd_code[pm_pc + 0x01U] == 0x8d && upd_code[pm_pc + 0x02U] == 0xb3 &&
+          fa_ins_u32_eq(upd_code, upd_len, pm_pc + 0x03U, 0x2b0U) &&
+          upd_code[pm_pc + 0x07U] == 0x48 && upd_code[pm_pc + 0x08U] == 0x89 && upd_code[pm_pc + 0x09U] == 0xdf &&
+          upd_code[pm_pc + 0x0aU] == 0xe8 &&
+          fa_ins_rel32_target(upd_code, upd_addr, pm_pc + 0x0bU, pm_pc + 0x0fU) == move_addr &&
+          upd_code[pm_pc + 0x0fU] == 0x84 && upd_code[pm_pc + 0x10U] == 0xc0 &&
+          upd_code[pm_pc + 0x11U] == 0x0f && upd_code[pm_pc + 0x12U] == 0x84 &&
+          fa_ins_rel32_off(upd_code, upd_len, pm_pc + 0x13U, pm_pc + 0x17U, &ok1) == epi_pc && ok1)) {
+        out->pickup_fail_step = 5U;
+        return 1;
+    }
+    out->valid_pickup = 1U;
+    return 1;
+}
+
 static void fa_factorio_discover(void) {
     memset(&fa_cbm, 0, sizeof(fa_cbm));
     memset(&fa_ac, 0, sizeof(fa_ac));
@@ -4119,6 +4586,7 @@ static void fa_factorio_discover(void) {
     memset(&fa_phase, 0, sizeof(fa_phase));
     memset(&fa_craft, 0, sizeof(fa_craft));
     memset(&fa_ins_st, 0, sizeof(fa_ins_st));
+    memset(&fa_ins_motion, 0, sizeof(fa_ins_motion));
     fa_inv.resize_addr = 0;
     fa_inv.resize_len  = 0;
     fa_inv.valid       = 0;
@@ -4580,6 +5048,32 @@ static void fa_factorio_discover(void) {
     if (cfg_eol_win > 0 && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
         (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
     }
+    if (cfg_ins_motion > 0) {
+        if (!fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
+            (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
+        }
+        const SymEntry *s_move = fa_sym_find_exact("_ZN8Inserter10moveHandToERK18InserterHandTarget");
+        const SymEntry *s_tf   = fa_sym_find_exact("_ZN10DropTarget13tryFindTargetER15EntityWithOwnerRK11MapPosition");
+        if (fa_ins_st.valid && fa_eol_syms.inserter_upd && ins_upd_len > 0U && s_move && s_tf) {
+            uintptr_t mv_addr = exe_load_bias + (uintptr_t)s_move->start;
+            size_t    mv_len  = (size_t)(s_move->end - s_move->start);
+            uintptr_t tf_addr = exe_load_bias + (uintptr_t)s_tf->start;
+            size_t    tf_len  = (size_t)(s_tf->end - s_tf->start);
+            FaInsReadRange rr[8];
+            for (int i = 0; i < exe_r_count && i < 8; i++) {
+                rr[i].start = exe_r_start[i];
+                rr[i].end   = exe_r_end[i];
+            }
+            int bid_ok = fa_ins_motion_check_build_id(exe_build_id, exe_build_id_valid);
+            (void)fa_decode_ins_motion((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, fa_eol_syms.inserter_upd,
+                                       (const uint8_t *)mv_addr, mv_len, mv_addr,
+                                       (const uint8_t *)tf_addr, tf_len, tf_addr,
+                                       &fa_ins_st, fa_cb_skip.elec_es_vtable,
+                                       rr, exe_r_count, bid_ok, &fa_ins_motion);
+        } else {
+            fa_ins_motion.fail_step = 99U;
+        }
+    }
     if (cfg_eol_sort > 0) {
         if (ue_chunk_addr && ue_chunk_len > 0U) {
             (void)fa_decode_entity_pos((const uint8_t *)ue_chunk_addr, ue_chunk_len, &fa_eol_pos);
@@ -4646,7 +5140,7 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
          cfg_ac_opt == 0 && cfg_coloc_opt == 0 && cfg_radar_opt == 0 &&
          cfg_radar_scan == 0 &&
          cfg_phase_opt == 0 && cfg_phase_diag == 0 && cfg_eol_trace == 0 &&
-         cfg_eol_dyn == 0 && cfg_eol_win == 0)) {
+         cfg_eol_dyn == 0 && cfg_eol_win == 0 && cfg_ins_motion == 0)) {
         buf[0] = '\0';
         return;
     }
@@ -4777,6 +5271,20 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
     }
     if (cfg_eol_win > 0) {
         eol_win_format_stats(buf, cap, &n);
+    }
+    if (cfg_ins_motion > 0 && (size_t)n < cap) {
+        if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
+        else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
+        n += snprintf(buf + n, cap - (size_t)n,
+                      "insm:req=%d,on=%d(reason=%u,bid=%u,vc=%u,vd=%u,vp=%u,err=%u,perr=%u)",
+                      cfg_ins_motion, ins_motion_active,
+                      (unsigned)ins_motion_inactive_reason,
+                      (unsigned)fa_ins_motion.build_id_ok,
+                      (unsigned)fa_ins_motion.valid_common,
+                      (unsigned)fa_ins_motion.valid_drop,
+                      (unsigned)fa_ins_motion.valid_pickup,
+                      (unsigned)fa_ins_motion.fail_step,
+                      (unsigned)fa_ins_motion.pickup_fail_step);
     }
     if (cfg_eol_sort > 0) {
         eol_sort_format_stats(buf, cap, &n);
