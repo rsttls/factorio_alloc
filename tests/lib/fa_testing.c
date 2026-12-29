@@ -1022,3 +1022,15 @@ FA_TEST_HOOK size_t fa_test_acb_limit(const uint8_t *frame, size_t n, size_t min
     *shadow = (acb_stats.mismatch != mism) ? -1 : (acb_stats.checks != checks);
     return result;
 }
+
+FA_TEST_HOOK int fa_test_tl_seek(const uint8_t *line, int32_t query, int by_index,
+                                uint32_t *index, uint32_t *pos, uint32_t *reads) {
+    FaTlSeek r = fa_tl_seek(line, query, by_index);
+    FaTlSeekRegs live = by_index ? fa_tl_seek_position(line, query) : fa_tl_seek_lower(line, query);
+    if (live.index != r.index || live.pos != r.pos) return -1;
+    *index = r.index;
+    *pos = r.pos;
+    *reads = r.reads;
+    if (r.path != TL_NATIVE && !fa_tl_seek_matches(line, query, by_index, r)) return -1;
+    return (int)r.path;
+}

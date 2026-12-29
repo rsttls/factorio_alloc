@@ -7102,6 +7102,8 @@ static void fa_factorio_discover(void) {
     if (cfg_eol_win > 0 && fa_eol_syms.inserter_upd && ins_upd_len > 0U) {
         (void)fa_decode_ins_state((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, &fa_ins_st);
     }
+    if (cfg_tl_seek && ins_upd_len == 0x2f66 && fa_build_id_2128(exe_build_id, exe_build_id_valid))
+        tl_seek_target = fa_eol_syms.inserter_upd;
     if (cfg_tl_schedule > 0) {
         (void)fa_decode_tl_schedule();
     }

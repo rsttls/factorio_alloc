@@ -1318,6 +1318,11 @@ static void fa_craft_mid_atfork_child(void);
 static void install_radar_scan_detour(void);
 static void fa_radar_scan_format_stats(char *buf, size_t cap);
 
+// Inserter belt lookups (FA_TL_SEEK)
+static int       cfg_tl_seek; // 0=off, 1=live, 2=shadow
+static int       tl_seek_active;
+static uintptr_t tl_seek_target;
+
 // Transport-line group scheduling (FA_TL_SCHEDULE)
 static int      cfg_tl_schedule = 0;       // 0=off, 1=live, 2=shadow/audit/replay, 3=census, 4=two-bank identity
 static uint32_t cfg_tl_sched_win = 256U;   // FA_TL_SCHED_WIN, clamped [1, 256]

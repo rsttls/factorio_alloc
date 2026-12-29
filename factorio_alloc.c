@@ -63,6 +63,7 @@
 #include "src/fa_radar_scan.c"
 #include "src/fa_ac_blend.c"
 #include "src/fa_craft.c"
+#include "src/fa_tl_seek.c"
 #include "src/fa_tl_schedule.c"
 #include "src/fa_agt_idle.c"
 #include "src/fa_surface_phase.c"
