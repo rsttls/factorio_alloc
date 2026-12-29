@@ -95,10 +95,11 @@ Standard falloc optimizations preserve **vanilla-exact determinism**: every tick
 
 ### Experimental R&D flags
 
-The following flags are kept on `2.1.28-experiemental` for ablation and historical experiments documented in [EXPERIMENTS.md](../EXPERIMENTS.md). All are off by default and preserve vanilla simulation checksums.
+These experiments are off by default on `2.1.28-experiemental`. The table records the status of vanilla checksum checks. See [EXPERIMENTS.md](../EXPERIMENTS.md) for completed experiments.
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
+| `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28 headless. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_AC_BLEND` | `0` | Unverified | Linux 2.1.28 Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |

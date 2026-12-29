@@ -68,6 +68,20 @@ With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends m
 
 With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
 
+## Inserter belt lookups
+
+`FA_TL_SEEK` is opt-in and independent of `FA_TL_SCHEDULE` and `FA_EOL_WIN`. The installer checks the Linux 2.1.28 headless build ID, the size of `Inserter::update` and the instructions at all five sites. An unsupported build keeps the original code. The flag `tl_seek=1(on=1)` confirms live installation.
+
+Mode `1` finds the first item at or beyond the pickup range's lower bound on either lane, including the burner fuel search. It also shortens the separate position lookup for an already selected item. Factorio still handles the upper bound, item priority, filters, lane wakeups and pickup. Searches on lines with fewer than eight items, searches already at the first item and position lookups below index eight stay native.
+
+The first gap and first squashed item mark where spacing first differs from 64 units. Positions through the earlier marker follow directly from the first item's position. The last position is the line length minus the free distance after the last item. For queries between those endpoints the lookup walks from the closer end, using the current circular buffer. A reverse search includes equal positions so it finds the first match. Each call reads fresh line metadata and relies on Factorio keeping the two markers accurate. Failed bounds or endpoint checks send the lookup back to the original loop.
+
+Use `FA_TL_SEEK=2 FA_STATS=2` for a shadow check. This mode compares the predicted index and position with an independent forward walk that ignores both markers and the recorded length. It always runs the original game loop. Look for nonzero `checks` and zero `mism` in `[FA TL_SEEK]`. This verifies individual lookups. Whole-save checksum equivalence remains unverified.
+
+- `pickup` and `burner` count eligible calls by lane search order. `position` counts eligible index lookups.
+- `packed`, `past`, `forward` and `reverse` count direct calculations, misses beyond the final item, and walks in each direction. `fallback` counts rejected inputs after the short-search checks.
+- `reads` and `native_reads` compare the number of item distances needed for the same accepted queries. These are projections in shadow mode. They exclude the upper bound and item selection.
+
 ## Collector arm blending
 
 `FA_AC_BLEND` is an opt-in experiment for the recognized Linux 2.1.28 headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. The two presets leave it off. It can run independently of the target search experiment `FA_AC_RELAXED`.
