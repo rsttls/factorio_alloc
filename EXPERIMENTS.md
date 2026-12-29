@@ -792,6 +792,45 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 
 ---
 
+### Exp 28 — `FA_CB_SKIP` v2: Extend to 12 `ControlBehavior` Classes + Parallel Combinator Fast-Drain — **MASSIVE WIN (`+8.22%–+9.20%` standalone, `+6.83%–+7.72%` vanilla-exact, `+9.58%–+10.53%` with `FA_RELAXED=1`)**
+- **Files:** `src/fa_types.h`, `src/fa_sym.c`, `src/fa_factorio.c`, `src/fa_cb_skip.c`, `src/fa_cb.c`, `src/fa_alloc.c`, `tests/cases/cb_skip.c`.
+- **Stage A0 profiling (`20261229T003454Z-8f24f0906eed`, Intel, `1×300`, `FA_CB_SKIP=2 FA_STATS=2`):**
+  - After Exp 27 (`InserterControlBehavior` only), remaining `always_items` consumed `28.5%–36.5%` of total CB cycles (`clux 36.5%`, `abucnasty 36.4%`, `8M-ammo 28.5%`, `8M-prom 34.6%`).
+  - Top 3 classes alone (`DeciderCombinator` + `AssemblingMachine` + `AgriculturalTower`/`TransportBelt`) accounted for `66%–70%` of remaining `always_items` cycles.
+- **Design:**
+  - Extended `FA_CB_SKIP` from 1 class (`Inserter`) to **12 dynamically verified classes**: `Inserter`, `DeciderCombinator`, `ArithmeticCombinator`, `AssemblingMachine`, `AgriculturalTower`, `TransportBelt`, `Furnace`, `AsteroidCollector`, `Lamp`, `MiningDrill`, `DisplayPanel`, `LogisticContainer` (`cls=12/12`, `es=1`, `inv=44/68(fail=24)`).
+  - Captured all `_ZTV*` vtables plus `ElectricEnergySource`/`VoidEnergySource` vtables in `src/fa_sym.c` and verified offsets via `fa_decode_cb_skip_classes()` + `fa_decode_es_extract()` in `src/fa_factorio.c`.
+  - Idle combinators (`DeciderCombinator`, `ArithmeticCombinator`) are drained in parallel 256-item chunks (`cb_skip_drain_combinators()`) subtracting `proto[0x718]` from `es[0x20]` only when `energy >= usage`, with ping-pong settle carryover (`comb_settle_a`/`comb_settle_b`) for combinators still settling on tick `T+1`.
+  - Fixed mode-2 `skip_flags` reset bug on rebuild ticks (`!need_rebuild` guard so stale `n_woken` does not index into temporary `cid_plus1` values in `woken_orig_idx[]`).
+- **Unit tests & builds:** `make` + `make portable` clean (`-Wall -Wextra -Werror`), `check_prologue.sh` `ok` on both `.so` files, `PASS cb_skip` (covering all 12 classes, combinator powered/unpowered/void drain, and settle carryover).
+- **Stage A1 — Intel 4-save shadow verification (`20261229T004955Z-811cccc92009`, `1×300`, `FA_CB_SKIP=2 FA_STATS=2`):**
+  - **`71,298,429`** live `ControlBehavior::update` calls verified byte-for-byte (including `es->energy` for combinators) with **`mm=0`** on all 4 saves, `rebuilds=3`, `cls=12/12`, `es=1`.
+
+| Save | `nets/t` | `act_nets/t` | `always/t` | `woken/t` | `comb_drain/t` | `skip%` | `shadow` / `mm` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | `2,847.8` | `623.84` | `2,399.7` | `2,952.2` | `997.6` | **`86.5%`** | `10,245,048 / 0` |
+| `dmb_abucnasty_2026_08_28` | `10,879.1` | `836.48` | `10,227.4` | `3,860.6` | `3,763.5` | **`84.0%`** | `22,185,615 / 0` |
+| `mrx8024-8M-ammo` | `4,605.4` | `466.32` | `4,053.9` | `1,553.5` | `2,924.9` | **`91.9%`** | `19,135,372 / 0` |
+| `mrx8024-8M-prom` | `4,900.5` | `820.42` | `4,468.6` | `3,523.8` | `2,005.6` | **`89.2%`** | `19,732,394 / 0` |
+
+- **Stage A2 / B — Intel (`CB_OPT=1`, `20261229T005222Z-b744fc153235`) & AMD (`CB_OPT=2`, `20261229T010646Z-dbbdfd7c0e67`) 4-save confirmation (`2×1000`, `--timings all`, `32/32` complete each, `0` failures, no glibc on AMD):**
+
+| Host | Run | Config | `clux` UPS (Δ) | `abucnasty` UPS (Δ) | `8M-ammo` UPS (Δ) | `8M-prom` UPS (Δ) | Geomean |
+|---|---|---|---:|---:|---:|---:|---:|
+| Intel | `run0` | `ctrl_strict` (`CB=1`) | `99.54` (`+0.00%`) | `144.36` (`+0.00%`) | `181.94` (`+0.00%`) | `65.65` (`+0.00%`) | `+0.00%` |
+| Intel | `run1` | `+ FA_CB_SKIP=1` | `103.88` (`+4.36%`) | `162.65` (`+12.67%`) | `209.87` (`+15.35%`) | `68.83` (`+4.84%`) | **`+9.20%`** |
+| Intel | `run2` | `+ FA_CB_SKIP=3` (vanilla-exact) | `102.49` (`+2.96%`) | `159.19` (`+10.28%`) | `207.33` (`+13.96%`) | `68.32` (`+4.06%`) | **`+7.72%`** |
+| **Intel** | **`run3`** | **`+ FA_RELAXED=1`** | **`104.73` (`+5.21%`)** | **`165.90` (`+14.92%`)** | **`211.73` (`+16.37%`)** | **`69.63` (`+6.07%`)** | **`+10.53%`** |
+| AMD | `run0` | `ctrl_cb2` (`CB=2`) | `64.48` (`+0.00%`) | `97.20` (`+0.00%`) | `123.13` (`+0.00%`) | `42.76` (`+0.00%`) | `+0.00%` |
+| AMD | `run1` | `+ FA_CB_SKIP=1` | `66.77` (`+3.55%`) | `108.17` (`+11.28%`) | `139.54` (`+13.33%`) | `44.91` (`+5.01%`) | **`+8.22%`** |
+| AMD | `run2` | `+ FA_CB_SKIP=3` (vanilla-exact) | `66.16` (`+2.60%`) | `106.71` (`+9.79%`) | `137.38` (`+11.57%`) | `44.32` (`+3.65%`) | **`+6.83%`** |
+| **AMD** | **`run3`** | **`+ FA_RELAXED=1`** | **`67.17` (`+4.16%`)** | **`111.56` (`+14.77%`)** | **`140.69` (`+14.26%`)** | **`45.14` (`+5.55%`)** | **`+9.58%`** |
+
+- **Determinism:** **16/16** intra-config `rep 0 == rep 1` checksum equality on both hosts; **`run2` (`FA_CB_SKIP=3`) matched `run0` vanilla checksums 4/4 identically on both hosts** (`clux 3977785850`, `abucnasty 1434922569`, `8M-ammo 946855692`, `8M-prom 2076321789`); and cross-CPU Intel vs AMD checksums matched identically for **every** run (`run0`, `run1`, `run2`, `run3`) across all 4 saves.
+- **Decision:** **Keep & promote.** Massive improvement over Exp 27 (`+1.45 pp` Intel / `+0.66 pp` AMD for `FA_CB_SKIP=1`, **`+10.53%` Intel / `+9.58%` AMD** with `FA_RELAXED=1`, and **`+7.72%` Intel / `+6.83%` AMD 100% vanilla-exact** with `FA_CB_SKIP=3`).
+
+---
+
 ## Abandoned R&D Branches (Tested & Removed)
 
 ### Virtual Page Meshing (`heuristic` branch) — **Removed**
