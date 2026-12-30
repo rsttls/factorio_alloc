@@ -68,7 +68,7 @@ static int ensure_init(void) {
         cfg_relaxed      = target_proc ? (env_flag("FA_RELAXED", 0) > 0) : 0;
         cfg_eol_sort     = target_proc ? env_flag("FA_EOL_SORT", cfg_relaxed ? 7 : 0) : 0;
         cfg_eol_sort_period = target_proc ? env_flag("FA_EOL_SORT_PERIOD", 64) : 64;
-        cfg_cb_skip      = target_proc ? env_flag("FA_CB_SKIP", cfg_relaxed ? 1 : 0) : 0;
+        cfg_cb_skip      = target_proc ? env_flag("FA_CB_SKIP", cfg_relaxed ? 1 : (cfg_all_opt ? 3 : 0)) : 0;
         {
             const char *em = target_proc ? getenv("FA_EOL_MASK") : NULL;
             cfg_eol_mask = (em && *em) ? (uint32_t)strtoul(em, NULL, 0) : 0U;
@@ -84,7 +84,7 @@ static int ensure_init(void) {
         cfg_coloc_opt    = target_proc ? env_flag("FA_COLOC_OPT", 0) : 0;
         cfg_radar_opt    = target_proc ? env_flag("FA_RADAR_OPT", cfg_all_opt ? 1 : 0) : 0;
         cfg_pollution_prefetch = target_proc && env_flag("FA_POLLUTION_PREFETCH", 0) == 1;
-        cfg_chart_batch  = target_proc ? env_flag("FA_CHART_BATCH", 0) : 0;
+        cfg_chart_batch  = target_proc ? env_flag("FA_CHART_BATCH", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_chart_batch < 0 || cfg_chart_batch > 4) cfg_chart_batch = 0;
         cfg_radar_queue  = target_proc ? env_flag("FA_RADAR_QUEUE", 0) : 0;
         if (cfg_radar_queue < 0 || cfg_radar_queue > 2) cfg_radar_queue = 0;

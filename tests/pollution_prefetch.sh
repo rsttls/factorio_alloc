@@ -60,7 +60,7 @@ for mode in vanilla alone preset disabled; do
         elif [[ $mode == alone ]]; then
             opts+=(FA_SYM=0)
         else
-            opts+=(FA_ALL_OPT=1 FA_CHART_BATCH=1)
+            opts+=(FA_ALL_OPT=1)
         fi
     fi
     log="$tmp/run-$mode.log"

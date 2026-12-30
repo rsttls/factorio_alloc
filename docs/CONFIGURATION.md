@@ -45,7 +45,7 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_ALL_OPT` | `0` | Yes | Set to `1` to enable the verified `2.1.28` preset: `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`. `FA_OPT_ALL` is an alias; a nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
+| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4` and `FA_CHART_BATCH=1`. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
 | `FA_HUGE_TEXT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` (`2` AMD / `1` Intel w/ `FA_ALL_OPT`) | Yes | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Yes | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -63,7 +63,10 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 | `FA_EOL_MASK` | `0` | Yes | Bitmask override for `FA_EOL_OPT` (decimal or `0x` hex). Zero uses the mode's default lists. Bits 0–7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
 | `FA_RADAR_SCAN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
+| `FA_CHART_BATCH` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 headless with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only and `4` drains only. Independent of radar options. |
 | `FA_RADAR_QUEUE` | `0` | Yes | Experimental Linux 2.1.28 radar cache for fully charted areas. `1` uses the queue, `2` checks its choices and returns the existing scan result. Both select `FA_RADAR_SCAN=4` if unset. An explicit scan mode other than `4` disables the queue. Requires BMI2 and matching chart hooks. See [radar diagnostics](INTERNALS.md#radar). |
+
+When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. Use `FA_ALL_OPT=1 FA_CB_SKIP=0 FA_CHART_BATCH=0` for the preset used as the baseline through Exp 42.
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 
@@ -78,7 +81,7 @@ Standard falloc optimizations preserve **vanilla-exact determinism**: every tick
 | Variable | Default | Vanilla checksum | Self-deterministic | Description |
 | :--- | :---: | :---: | :---: | :--- |
 | `FA_RELAXED` | `0` | No | Yes (Intel == AMD) | Enables the verified self-deterministic relaxed preset (`FA_EOL_SORT=7`, `FA_CB_SKIP=1`). Individual flags override. |
-| `FA_CB_SKIP` | `0` (`1` w/ `FA_RELAXED`) | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No\* | Yes (Intel == AMD) | Event-driven dirty-network `ControlBehavior` dispatch across 12 classes + parallel idle combinator drain. Requires `FA_CB_OPT > 0`. Modes: `0` off, `1` relaxed two-segment (`always_items` + `woken_items`, zero merge copy), `2` diagnostic + full-object shadow exactness verifier (runs full vanilla), `3` vanilla-exact sorted merge (verified exact on 4/4 saves on Intel & AMD). |
+| `FA_CB_SKIP` | `0` (`3` w/ `FA_ALL_OPT`, `1` w/ `FA_RELAXED`) | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No\* | Yes (Intel == AMD) | Event-driven dirty-network `ControlBehavior` dispatch across 12 classes + parallel idle combinator drain. Requires `FA_CB_OPT > 0`. Modes: `0` off, `1` relaxed two-segment (`always_items` + `woken_items`, zero merge copy), `2` diagnostic + full-object shadow exactness verifier (runs full vanilla), `3` vanilla-exact sorted merge (verified exact on 4/4 saves on Intel & AMD). |
 | `FA_EOL_SORT` | `0` (`7` w/ `FA_RELAXED`) | No | Modes 4, 7, 8, 9: Yes (address-independent, Intel == AMD)<br>Modes 1, 2, 3, 5, 6: Address-dependent | Periodic staggered `EntityOrderList` re-linking. Modes: `0` off, `1` Inserter by node address, `2` all 8 hot lists by node address, `3` Inserter by target + node address (other 7 by address), `4` all 8 by 2D Morton (`pos.x, pos.y`), `5` all 8 by Chunk Morton + node address, `6` diagnostic (mode 2 + timing/inversion counters), `7` row-major `(cx, cy) + unitNumber` (skips Projectile & Radar), `8` `unitNumber` only (skips Projectile & Radar), `9` row-major `(cy, cx) + unitNumber` (skips Projectile & Radar). |
 | `FA_EOL_SORT_PERIOD` | `64` | — | Yes | Ticks between staggered sorts per list (clamped to `1`–`4096`). |
 | `FA_EN_LAZY` | `0` | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No | Yes | `ElectricSourceGroup` lazy fast-path. Modes: `0` off, `1` `BEACON_STEADY` + surplus-power multi-tick `PREFUNDED`, `2` diagnostic + live bitwise Beacon shadow verifier, `3` vanilla-exact `BEACON_STEADY` only (verified exact on 4/4 saves on Intel & AMD). |
@@ -90,8 +93,8 @@ Standard falloc optimizations preserve **vanilla-exact determinism**: every tick
 ### Recommended presets
 
 - **Vanilla-exact `2.1.28` preset:** `FA_ALL_OPT=1` (auto-selects `FA_CB_OPT=1` on Intel, `FA_CB_OPT=2` on AMD).
-- **Maximum vanilla-exact stack (`2.1.28-experiemental`):** `FA_ALL_OPT=1 FA_CB_SKIP=3 FA_EN_LAZY=3`.
-- **Maximum verified self-deterministic stack:** `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3` (run-to-run and Intel == AMD identical).
+- **Vanilla-exact preset with lazy energy updates:** `FA_ALL_OPT=1 FA_EN_LAZY=3`.
+- **Relaxed preset with lazy energy updates:** `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3`.
 
 ### Experimental R&D flags
 
@@ -99,7 +102,6 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_CHART_BATCH` | `0` | Local checks only | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 headless with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only and `4` drains only. Independent of radar options. |
 | `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28 headless. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28 headless. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_AC_BLEND` | `0` | Unverified | Linux 2.1.28 Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |

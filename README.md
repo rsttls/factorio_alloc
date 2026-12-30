@@ -2,7 +2,7 @@
 
 > **Experimental branch (`2.1.28-experiemental`) targeting Factorio 2.1.28 on x86-64 Linux.** For general use on other versions, see [main](https://github.com/rsttls/factorio_alloc/tree/main). For the stable Factorio 2.1.28 preset, see [2.1.28](https://github.com/rsttls/factorio_alloc/tree/2.1.28).
 >
-> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Pass `FA_ALL_OPT=1` for the verified vanilla-exact `2.1.28` preset (which automatically selects `FA_CB_OPT=1` on Intel and `FA_CB_OPT=2` on AMD via CPUID). Pass `FA_ALL_OPT=1 FA_RELAXED=1` for the self-deterministic relaxed preset. See [EXPERIMENTS.md](EXPERIMENTS.md) for full benchmark history (Exps 1–29).
+> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It now includes `FA_CB_SKIP=3` and `FA_CHART_BATCH=1` on supported builds. Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching enabled.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -28,14 +28,20 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-Across four saves, the full vanilla-exact set of optimizations (`FA_ALL_OPT=1`) improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means). On top of that baseline, `2.1.28-experiemental` adds:
+The Intel and AMD comparisons against `main` used the **previous preset**. To select those settings today, use `FA_ALL_OPT=1 FA_CB_SKIP=0 FA_CHART_BATCH=0`. Across four saves the previous preset improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
 
-- **Vanilla-exact additions:** `FA_CB_SKIP=3` (**+7.72%** Intel / **+6.83%** AMD) and `FA_EN_LAZY=3` (**+0.61%** Intel / **+0.41%** AMD standalone; **+0.70 pp** / **+0.67 pp** stacked on `FA_RELAXED=1`).
-- **Self-deterministic relaxed stack:** `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3` reaches **+11.24%** Intel / **+9.86%** AMD over the `FA_ALL_OPT=1` baseline (Exps 27–29, 100% run-to-run and cross-CPU Intel == AMD checksum match).
+The current preset includes two additions measured separately against that baseline. Their gains cannot be added to predict the combined result.
+
+| Addition | Intel | AMD | Experiment |
+|---|---:|---:|---:|
+| `FA_CB_SKIP=3` | +7.72% | +6.83% | 28 |
+| `FA_CHART_BATCH=1` | +0.81% | +1.31% | 41 |
+
+The optional `FA_EN_LAZY=3` gained **0.61% on Intel** and **0.41% on AMD** when tested separately. The earlier relaxed configuration with `FA_EN_LAZY=3` gained **11.24% on Intel** and **9.86% on AMD** over the previous preset (Exps 27–29). To reproduce it, use `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3 FA_CHART_BATCH=0`.
 
 See [EXPERIMENTS.md](EXPERIMENTS.md) for the complete 4-save experiment log and [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the earlier allocator comparison against glibc and mimalloc.
 
-### Intel Core i7-12700KF (`FA_ALL_OPT=1` vs `main` vs stock glibc)
+### Intel Core i7-12700KF (previous preset vs `main` vs stock glibc)
 
 | Save | Stock (glibc) UPS | `main` UPS | Full UPS | Full vs `main` | Full vs stock |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -45,7 +51,7 @@ See [EXPERIMENTS.md](EXPERIMENTS.md) for the complete 4-save experiment log and 
 | `mrx8024-8M-prom` | 47.23 | 61.80 | 65.69 | +6.29% | +39.06% |
 | **Geometric mean gain** | — | — | — | **+7.73%** | **+36.89%** |
 
-### AMD Ryzen 5 5500 (`FA_ALL_OPT=1` vs `main`)
+### AMD Ryzen 5 5500 (previous preset vs `main`)
 
 | Save | `main` UPS | Full UPS | Full vs `main` |
 | :--- | ---: | ---: | ---: |
@@ -64,7 +70,7 @@ This branch targets Factorio 2.1.28 on x86-64 Linux only. Building requires GCC,
 falloc on `2.1.28-experiemental` has three risk and determinism tiers:
 
 - **Core allocator (default, `FA_ALL_OPT=0 FA_RELAXED=0`):** Pure `LD_PRELOAD` allocator without modifying game code. Stress-tested on large non-Factorio workloads and verified for bit-identical vanilla Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Vanilla-exact game optimizations (`FA_ALL_OPT=1`, `FA_CB_SKIP=3`, `FA_EN_LAZY=3`):** `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory only after validating ELF symbols and machine code at runtime, and preserve vanilla simulation checksums.
+- **Vanilla-exact game optimizations (`FA_ALL_OPT=1`, optional `FA_EN_LAZY=3`):** `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory only after validating ELF symbols and machine code at runtime, and preserve vanilla simulation checksums.
 - **Self-deterministic relaxed optimizations (`FA_RELAXED=1`, `FA_EOL_SORT`, `FA_CB_SKIP=1`, `FA_EN_LAZY=1`):** Opt-in optimizations that trade vanilla checksum compatibility for extra UPS while preserving run-to-run and cross-CPU (Intel == AMD) determinism and identical singleplayer gameplay/visuals. See [self-determinism and relaxed optimizations](docs/CONFIGURATION.md#self-determinism-and-relaxed-optimizations).
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
@@ -110,7 +116,7 @@ Replace `/absolute/path/to/` with the actual location of the library. If Steam L
 
 Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
-For map charting in the base game or Space Age, try `FA_CHART_BATCH=2 FA_STATS=2` to check requests against Factorio. Use `FA_CHART_BATCH=1` for live [chart batching](docs/INTERNALS.md#chart-batching). It requires BMI2 and the supported Linux 2.1.28 headless build. Both presets leave it off.
+`FA_ALL_OPT=1` enables [chart batching](docs/INTERNALS.md#chart-batching) for base Factorio and Space Age on the supported Linux 2.1.28 headless build with BMI2. Use `FA_CHART_BATCH=2 FA_STATS=2` to check predictions against Factorio or `FA_CHART_BATCH=0` to disable it.
 
 On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on the supported Linux 2.1.28 headless build. Both presets leave it off. Allow at least 64 ticks for the first pass.
 
@@ -158,7 +164,7 @@ Run `make test` for the offline test suite. See [tests/README.md](tests/README.m
 - [Configuration reference](docs/CONFIGURATION.md) — complete environment variable reference, vanilla-checksum status and self-determinism guide.
 - [Technical internals](docs/INTERNALS.md) — allocator architecture, executable remapping and optimization modules.
 - [Benchmarks](docs/BENCHMARKS.md) — earlier allocator comparisons and methodology.
-- [Experiments](EXPERIMENTS.md) — full 4-save benchmark and R&D log on `2.1.28-experiemental` (Exps 1–29).
+- [Experiments](EXPERIMENTS.md) — full 4-save benchmark and R&D log on `2.1.28-experiemental`.
 - [Building and testing](docs/BUILDING.md) — advanced build options, portable builds and test suites.
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — common issues, compatibility and diagnostics.
 

@@ -98,7 +98,7 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 
 ## Chart batching
 
-`FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector and remains off in both presets.
+`FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.
 
 - **Submission** walks the current set of regularly charted chunks in order. A 32-entry window prefetches the two sparse grids. A pending request stays pending. For a known subchart with an existing priority bucket and room at its tail, the code sets the request bit and appends the coordinates. Factorio handles shared charts, missing entries, new priorities and storage growth.
 - **Drain** starts at the front of a bucket with at least eight requests. A 16-entry window looks ahead, then checks each chunk in order. Only a strictly older change tick permits the fast path. It writes the current tick to the subchart, clears the request bit and advances the queue. Equality, a missing chunk or a changed chunk ends the batch. Factorio handles the last item, bucket deletion, iterator changes, actual redraws, callbacks and work limits. No pending queue or chunk pointers are cached across ticks.
@@ -131,7 +131,7 @@ Start with `FA_RADAR_QUEUE=2 FA_STATS=2`. Shadow mode returns the mode 4 result 
 
 ## Experimental `2.1.28-experiemental` additions
 
-- **`FA_CB_SKIP`** (requires `FA_CB_OPT > 0`): Groups quiet-eligible `ControlBehavior` objects across 12 subclasses by connected `CircuitNetwork*` in a CSR wake table, skipping behaviors whose network changed-bitmask is zero and draining idle combinator energy in parallel 256-item chunks. Mode `3` performs a vanilla-exact sorted merge; mode `1` uses a self-deterministic two-segment wake pass.
+- **`FA_CB_SKIP`** (requires `FA_CB_OPT > 0`): Groups quiet-eligible `ControlBehavior` objects across 12 subclasses by connected `CircuitNetwork*` in a CSR wake table, skipping behaviors whose network changed-bitmask is zero and draining idle combinator energy in parallel 256-item chunks. Mode `3` (the `FA_ALL_OPT=1` default) performs a vanilla-exact sorted merge. Mode `1` (the `FA_RELAXED=1` default) uses a self-deterministic two-segment wake pass.
 - **`FA_EN_LAZY`**: Provides a vanilla-exact `BEACON_STEADY` fast-path (mode `3`) that caches exact left-to-right IEEE-754 steady demand for Beacon groups, plus an experimental surplus-power multi-tick `PREFUNDED` path (mode `1`).
 - **`FA_EOL_SORT`**: Periodically re-links hot `EntityOrderList` doubly-linked lists in place to improve spatial/memory locality without moving entities. Address-independent modes (`4`, `7`, `8`, `9`) are self-deterministic across Intel and AMD CPUs.
 
