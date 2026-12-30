@@ -1230,3 +1230,75 @@ Benchmarked the opt-in `Inserter::update` direct belt-item seek (`src/fa_tl_seek
 | **AMD** | **Geomean** | — | **`-0.49%`** | |
 
 - **Verdict: CORRECT & VANILLA-DETERMINISTIC, BUT NO NET UPS GAIN (keep opt-in / off by default).** Zero fallbacks and zero mismatches across **8,546,802 total shadow checks** and 100% vanilla-exact checksums across all 40 runs (8 stats + 32 perf). Although `FA_TL_SEEK` eliminates **87.5%–96.8%** of item-distance reads (with `70.2%–90.7%` of eligible queries hitting the direct `packed` path), end-to-end UPS is **flat on Intel (`-0.00%` geomean)** and **slightly negative on AMD (`-0.49%` geomean, `-0.08%` to `-0.80%` across saves)**. The likely reason is that the native linear walk over contiguous 32-byte deque slots fits in a couple of cache lines already prefetched by `FA_EOL_WIN=4`, so the trampoline/call/branch overhead offsets the saved arithmetic/loads on Intel and slightly regresses on AMD.
+
+---
+
+## Exp 41 — `FA_CHART_BATCH=1/2`: Batched Force Chart Refresh & Queue Draining
+
+Benchmarked the opt-in `Map::runUpdateTick` chart batching hook (`src/fa_chart_batch.c`, commit `3c31056`) on top of `FA_ALL_OPT=1` across all 4 saves on both Intel and AMD in parallel (`--server intel --server amd`), alongside Exp 42 in the same Stage A/B sessions.
+
+- **Shadow Verification (`1×1000`, `FA_ALL_OPT=1 FA_CHART_BATCH=2 FA_STATS=2`, `20261230T073558Z-bd31e73c78f5`, 8/8 runs for this mode, exit 0; AMD minor swap `pswpin=9, pswpout=158`):**
+  - `on=1 mism=0 pending=0` on all 4 saves and both CPUs (**4,889,077 checks per host**, 9,778,154 total; identical counters on Intel and AMD).
+  - Checksums: **8/8 bit-identical** (`Intel == AMD`): `clux=3977785850`, `abucnasty=1434922569`, `8M-ammo=946855692`, `8M-prom=2076321789` (matches Exp 39 / Exp 40 1000-tick vanilla checksums).
+  - Baseline UPS (`FA_STATS=2`): Intel `clux=99.37`, `abucnasty=144.20`, `8M-ammo=180.36`, `8M-prom=65.48`; AMD `clux=64.52`, `abucnasty=96.70`, `8M-ammo=121.98`, `8M-prom=42.86`.
+
+| Save | `requests` | `appended` | `dup` | `native` | `drained` (`batches`) | `submit_checks` | `drain_checks` | `mism` / `pending` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | 89,880 | 74,464 | 19 | 15,397 | 81,093 | 74,483 | 81,093 | 0 / 0 |
+| `dmb_abucnasty` | 210,240 | 185,023 | 3,732 | 21,485 | 350,187 | 188,755 | 350,187 | 0 / 0 |
+| `mrx8024-8M-ammo` | 1,467,920 | 1,433,811 | 14,678 | 19,431 | 1,501,233 | 1,448,489 | 1,501,233 | 0 / 0 |
+| `mrx8024-8M-prom` | 626,600 | 600,842 | 7,602 | 18,156 | 636,393 | 608,444 | 636,393 | 0 / 0 |
+
+- **Performance & Determinism (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261230T074203Z-432b34cadffa`, 48/48 session complete, exit 0; AMD minor swap `pswpin=32, pswpout=0`):**
+  - **Determinism (`details.json`):** **48/48 bit-identical (100% vanilla-deterministic, `base == chart_batch1 == poll_pf1`, `Intel == AMD`):** `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196` (matches Exp 38–40 vanilla checksums).
+
+| Server | Save | `base` UPS | `chart_batch1` (UPS / Δ%) | `base` / `chart_batch1` reps |
+|---|---|---:|---:|---|
+| Intel | `clux-5M-prom-106` | 100.02 | 100.16 (`+0.14%`) | `[100.01, 100.03]` / `[100.17, 100.14]` |
+| Intel | `dmb_abucnasty` | 145.91 | 146.47 (`+0.38%`) | `[145.87, 145.95]` / `[146.41, 146.52]` |
+| Intel | `mrx8024-8M-ammo` | 184.04 | 188.35 (**`+2.35%`**) | `[184.17, 183.90]` / `[188.20, 188.51]` |
+| Intel | `mrx8024-8M-prom` | 66.10 | 66.35 (`+0.39%`) | `[66.12, 66.08]` / `[66.34, 66.37]` |
+| **Intel** | **Geomean** | — | **`+0.81%`** | |
+| AMD | `clux-5M-prom-106` | 64.73 | 64.79 (`+0.09%`) | `[64.78, 64.69]` / `[64.82, 64.77]` |
+| AMD | `dmb_abucnasty` | 98.20 | 99.04 (`+0.86%`) | `[97.18, 99.21]` / `[99.81, 98.27]` |
+| AMD | `mrx8024-8M-ammo` | 122.53 | 127.18 (**`+3.80%`**) | `[122.88, 122.17]` / `[126.80, 127.57]` |
+| AMD | `mrx8024-8M-prom` | 43.14 | 43.38 (`+0.55%`) | `[43.24, 43.05]` / `[43.52, 43.24]` |
+| **AMD** | **Geomean** | — | **`+1.31%`** | |
+
+- **Verdict: CORRECT, VANILLA-DETERMINISTIC & CLEAR WIN ON BOTH CPUs (strong candidate for `FA_ALL_OPT`).** Zero mismatches and zero pending leftovers across **9,778,154 total shadow checks** and 100% vanilla-exact checksums across all runs. Delivers repeatable gains on all 4 saves scaling directly with chart volume: **`+0.81%` Intel / `+1.31%` AMD geomean**, peaking at **`+2.35%` Intel / `+3.80%` AMD** on chart-heavy `mrx8024-8M-ammo` (`1.47M` requests in 1000 ticks).
+
+---
+
+## Exp 42 — `FA_POLLUTION_PREFETCH=1`: Pollution Diffusion Neighbor Prefetch
+
+Benchmarked the opt-in `Surface::update` pollution diffusion lookahead prefetch (`src/fa_pollution_prefetch.c`, commit `535be66`) on top of `FA_ALL_OPT=1` across all 4 saves on both Intel and AMD in parallel (`--server intel --server amd`), sharing the Stage A (`20261230T073558Z-bd31e73c78f5`) and Stage B (`20261230T074203Z-432b34cadffa`) sessions with Exp 41.
+
+- **Diagnostics (`1×1000`, `FA_ALL_OPT=1 FA_POLLUTION_PREFETCH=1 FA_STATS=2`, 8/8 runs for this mode):**
+  - `on=1 capped=0 evictions=0` on all 4 saves and both CPUs (identical counters on Intel and AMD).
+  - Checksums: **8/8 bit-identical** (`Intel == AMD`): `clux=3977785850`, `abucnasty=1434922569`, `8M-ammo=946855692`, `8M-prom=2076321789`.
+  - Baseline UPS (`FA_STATS=2`): Intel `clux=99.22`, `abucnasty=144.03`, `8M-ammo=180.95`, `8M-prom=65.43`; AMD `clux=64.06`, `abucnasty=98.02`, `8M-ammo=124.49`, `8M-prom=43.03`.
+
+| Save | `visits` | `matched` (`%`) | `issued` | `capped` / `evictions` |
+|---|---:|---:|---:|---:|
+| `clux-5M-prom-106` | 533,895 | 172,515 (`32.3%`) | 477,244 | 0 / 0 |
+| `dmb_abucnasty` | 254,374 | 174,392 (`68.6%`) | 215,611 | 0 / 0 |
+| `mrx8024-8M-ammo` | 1,240,766 | 608,514 (`49.0%`) | 1,138,852 | 0 / 0 |
+| `mrx8024-8M-prom` | 884,046 | 503,569 (`57.0%`) | 804,970 | 0 / 0 |
+
+- **Performance & Determinism (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261230T074203Z-432b34cadffa`):**
+  - **Determinism:** 100% vanilla-exact checksums (same 48/48 session pool as Exp 41).
+
+| Server | Save | `base` UPS | `poll_pf1` (UPS / Δ%) | `base` / `poll_pf1` reps |
+|---|---|---:|---:|---|
+| Intel | `clux-5M-prom-106` | 100.02 | 99.95 (`-0.07%`) | `[100.01, 100.03]` / `[99.98, 99.93]` |
+| Intel | `dmb_abucnasty` | 145.91 | 145.86 (`-0.03%`) | `[145.87, 145.95]` / `[145.81, 145.90]` |
+| Intel | `mrx8024-8M-ammo` | 184.04 | 183.18 (`-0.46%`) | `[184.17, 183.90]` / `[183.11, 183.26]` |
+| Intel | `mrx8024-8M-prom` | 66.10 | 66.00 (`-0.15%`) | `[66.12, 66.08]` / `[66.06, 65.94]` |
+| **Intel** | **Geomean** | — | **`-0.18%`** | |
+| AMD | `clux-5M-prom-106` | 64.73 | 64.91 (`+0.27%`) | `[64.78, 64.69]` / `[64.90, 64.92]` |
+| AMD | `dmb_abucnasty` | 98.20 | 98.62 (`+0.43%`) | `[97.18, 99.21]` / `[98.05, 99.19]` |
+| AMD | `mrx8024-8M-ammo` | 122.53 | 124.01 (`+1.21%`) | `[122.88, 122.17]` / `[124.43, 123.59]` |
+| AMD | `mrx8024-8M-prom` | 43.14 | 43.11 (`-0.08%`) | `[43.24, 43.05]` / `[43.07, 43.15]` |
+| **AMD** | **Geomean** | — | **`+0.46%`** | |
+
+- **Verdict: CORRECT & VANILLA-DETERMINISTIC, MIXED UPS EFFECT (keep opt-in).** Slightly regresses all 4 saves on Intel (**`-0.18%` geomean**, `-0.46%` on `8M-ammo`), while modestly positive on AMD (**`+0.46%` geomean**). Note that AMD's `8M-ammo` `base` in this session (`122.53`) was lower than Exp 40 (`123.98`), so the reported `+1.21%` likely overstates the true AMD effect (`124.01` is effectively flat vs `123.98`).
