@@ -79,6 +79,7 @@ It defines `FA_TESTING`, which enables two test only variables in the allocator:
 | `decoder_patch` | x86 decoding truncation, VEX/EVEX/SIB/RIP-relative and instruction length edge cases, more than 200 instruction lengths compared with the assembler, prologue patching guards and CB/GOOCB decoder checks, an update function with any other call, jump or memory access is refused |
 | `cb_startup` | actual executable symbol discovery and CB replacement during release-library initialization, modes 0–3, disabled symbol grouping and non-target fallback. The original update function works too and has to visit the same behaviors |
 | `detours_cb` | `cb_decode_thunk_delta` variants, `cb_lookup_vt` forced hash-collision multi-thread stress and NULL guard, installed CB worker selection across modes 1..3, both wire layouts, disconnected wires, ring wraparound, mode 2 state hints on and off at batches 64 and 128, CPU and layout fallbacks, tail lengths |
+| `en_sparse` | AVX2 dense and sparse demand, interleaved groups and replay diagnostics. Partial power checks use fixed vanilla results for both vector and scalar lanes so a shared fused multiply-add bug cannot pass by agreement. |
 | `radar_scan` | BMI2 differential checks of scan modes and the persistent radar queue against an independent ring walk. Includes changing pending bits, chart resets and identity, holes, ties, eviction, synthetic hook execution, partial install rejection and shadow mismatch fallback. |
 
 `random_single` and `random_threads` keep every live block in a shadow model

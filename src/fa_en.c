@@ -7,6 +7,16 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 
+// 2.1.28 useDemand rounds the product before adding the drained buffer.
+// Separate intrinsics alone still contract under GCC -O3 -march=native.
+// Cover the inlined dense fallback in every sparse and window wrapper too.
+#ifdef __clang__
+#pragma STDC FP_CONTRACT OFF
+#else
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+
 typedef double (*en_getdemand_fn)(void *);
 typedef void   (*en_usedemand_fn)(void *, double, void *);
 typedef void   (*en_enm_upd_fn)(void *, uint32_t);
@@ -2673,6 +2683,12 @@ int fa_test_en_window_diag_run(void *mgr, void **pred_out, uint32_t pred_cap,
     }
     return 1;
 }
+#endif
+
+#ifdef __clang__
+#pragma STDC FP_CONTRACT DEFAULT
+#else
+#pragma GCC pop_options
 #endif
 #else
 static uint64_t en_stat_gd_blocks;

@@ -84,7 +84,37 @@ static void check_pair(const char *name, const Source *init, int n,
     free(b);
 }
 
+// Full-power replay and its diagnostic both fall back to dense useDemand
+// under partial power. Compare against vanilla's two roundings independently.
+// 7 * 0.1 rounds up before adding 1. FMA yields 0x1.b333333333333p+0.
+static void check_partial_power(double limit, int mode) {
+    Source src[7] = {0}; // one AVX2 block and three scalar tail elements
+    for (int i = 0; i < 7; i++) {
+        src[i].buffer = 1.0;
+        src[i].capacity = limit == DBL_MAX ? 8.0 : 10.0;
+    }
+    Group g;
+    fill_group(&g, src, 7, limit, 0.0, 0);
+    float stats = 0;
+    if (mode == 0) {
+        p_dn_gd(&g);
+        p_dn_ud(&g, 0.1, &stats);
+    } else {
+        p_begin();
+        p_sp_gd(&g, mode == 2);
+        p_sp_ud(&g, 0.1, &stats, 1, mode == 2);
+        p_end();
+    }
+    for (int i = 0; i < 7; i++) {
+        if (src[i].buffer != 0x1.b333333333334p+0) {
+            fprintf(stderr, "mode=%d limit=%g lane=%d got=%a\n", mode, limit, i, src[i].buffer);
+            die("partial power must round the product before addition");
+        }
+    }
+}
+
 int main(void) {
+    if (!__builtin_cpu_supports("avx2")) { puts("SKIP en_sparse needs AVX2"); return 0; }
     p_setup      = dlsym(RTLD_DEFAULT, "fa_test_en_sparse_setup");
     p_begin      = dlsym(RTLD_DEFAULT, "fa_test_en_sparse_begin_upd");
     p_end        = dlsym(RTLD_DEFAULT, "fa_test_en_sparse_end_upd");
@@ -99,12 +129,17 @@ int main(void) {
 
     p_setup((uintptr_t)dummy_stats_slot, 25);
 
+    for (int mode = 0; mode <= 2; mode++) {
+        check_partial_power(DBL_MAX, mode);
+        check_partial_power(7.0, mode);
+    }
+
     int sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 64, 1024};
     double limits[] = {DBL_MAX, 5.0, 0.0};
     double drains[] = {0.0, 0.1, 2000.0};
     double factors[] = {0.0, 1e-9, 1e-8, 0.5, 1.0};
 
-    Source buf[1024];
+    Source buf[1024] = {0};
     uint32_t seed = 0x12345678u;
     for (int i = 0; i < 1024; i++) {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
