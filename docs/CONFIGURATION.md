@@ -100,6 +100,7 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
 | `FA_CHART_BATCH` | `0` | Local checks only | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 headless with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only and `4` drains only. Independent of radar options. |
+| `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28 headless. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28 headless. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_AC_BLEND` | `0` | Unverified | Linux 2.1.28 Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |

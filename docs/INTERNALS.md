@@ -105,6 +105,16 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 
 Use `1` for both paths, `3` for submission only or `4` for draining only. With `2` the game performs each operation. The shadow checks the native append or duplicate and verifies each predicted clean pop at the next iteration. Set `FA_STATS=2` and check `[FA CHART_BATCH]`. Expect `on=1`, nonzero `submit_checks` and `drain_checks` on a busy chart, `mism=0` and `pending=0`. A force without players may have no chart work. `native` counts delegated submissions. `drained` counts clean pops. In shadow each pop is checked separately, so `batches` differs from live mode.
 
+## Pollution prefetch
+
+`FA_POLLUTION_PREFETCH=1` observes the diffusion branch of `Surface::update` on Linux 2.1.28 headless. The installer checks the build ID, symbol sizes, instructions and activation call before patching. The hook runs after the game decides to diffuse pollution. Factorio still does all absorption, neighbor creation, arithmetic, activation and random draws in native order.
+
+Each surface rotates through 64 lists. On the first visit the hook records the current node and four neighbor addresses from the live chunk grid. On the next rotation it issues x86 prefetch hints 12 positions ahead. It rebuilds changed positions and refreshes one stripe of otherwise stable entries per rotation. It only uses old addresses as integer identities and prefetch operands. Removing a chunk or reusing its address can waste a hint, but cannot select a neighbor or skip an update.
+
+The history reserves about 40 MiB of demand-paged virtual memory. Each phase holds up to eight surfaces with 2,048 positions each. Overflow and missed rotations reduce coverage. Only the first thread to enter the hook maintains the history. Neither preset enables it.
+
+With `FA_STATS=2`, look for `[FA POLLUTION_PREFETCH] on=1`. This indicates that the hook installed. A map with pollution disabled and no active pollutants can show zero visits. `visits` counts diffusion visits across surfaces, including spores on Gleba. `matched` counts nodes seen in the same position as last time. `issued` counts rows hinted ahead and does not measure CPU cache hits. `capped` counts visits beyond the row limit and `evictions` counts replaced surface slots. Short lists of 12 or fewer entries cannot benefit from the lookahead.
+
 ## Radar
 
 - `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.

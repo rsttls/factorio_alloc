@@ -62,6 +62,7 @@
 #include "src/fa_radar.c"
 #include "src/fa_radar_scan.c"
 #include "src/fa_chart_batch.c"
+#include "src/fa_pollution_prefetch.c"
 #include "src/fa_ac_blend.c"
 #include "src/fa_craft.c"
 #include "src/fa_tl_seek.c"

@@ -100,6 +100,18 @@ With a local Linux 2.1.28 headless installation and a built library, run the opt
 
 The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, combined and preset runs. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs.
 
+## Pollution prefetch
+
+The quick suite checks the history with negative coordinates, inaccessible previous addresses, tick wrap, shrinking lists, empty rotations, capacity limits and surface eviction. The full suite repeats the checks with Clang and UBSan.
+
+To compare base-game pollution with unmodified Linux 2.1.28 headless, run the following with a local installation. The optional second argument selects the library.
+
+```bash
+./tests/pollution_prefetch.sh /path/to/factorio
+```
+
+The scenario pollutes a grid, adds a second source, then clears and reseeds it. It compares per-chunk pollution through tick 224, requires actual lookahead activity and exercises both `FA_SYM=0` and the preset with chart batching requested. A final run disables pollution in the map settings and requires zero pollution, visits and hints.
+
 ## Inserter belt lookups
 
 The quick suite checks `tl_seek` against absolute item positions for packed, gapped, squashed and wrapped lines, including equal positions and signed range boundaries. It also checks malformed inputs and a deliberately stale gap marker. The full suite repeats the test under Clang and UBSan.

@@ -1046,3 +1046,19 @@ FA_TEST_HOOK uint32_t fa_test_chart_drain(uint8_t *chart, uint8_t *surf, uint8_t
     FaChartPrediction p;
     return chart_clean_prefix(chart, surf, node, now, predict ? &p : NULL);
 }
+
+FA_TEST_HOOK size_t fa_test_poll_size(void) { return sizeof(FaPollHistory); }
+
+FA_TEST_HOOK void fa_test_poll_step(FaPollHistory *h, uint8_t *surface, uint64_t tick,
+                                    uint8_t *node, uint64_t out[11]) {
+    fa_poll_step(h, surface, tick, node, 1);
+    FaPollSlot *s = h->last;
+    out[0] = s->used;
+    out[1] = s->previous;
+    out[2] = h->visits;
+    out[3] = h->matched;
+    out[4] = h->issued;
+    out[5] = h->capped;
+    out[6] = h->evictions;
+    memcpy(out + 7, s->rows[s->used - 1].neighbor, 4 * sizeof(uintptr_t));
+}

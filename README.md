@@ -112,6 +112,8 @@ Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [confi
 
 For map charting in the base game or Space Age, try `FA_CHART_BATCH=2 FA_STATS=2` to check requests against Factorio. Use `FA_CHART_BATCH=1` for live [chart batching](docs/INTERNALS.md#chart-batching). It requires BMI2 and the supported Linux 2.1.28 headless build. Both presets leave it off.
 
+On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on the supported Linux 2.1.28 headless build. Both presets leave it off. Allow at least 64 ticks for the first pass.
+
 For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
 
 For Space Age asteroid collectors, `FA_AC_BLEND=3 FA_STATS=2` checks how many arm blend rows the game needs. Use `1` for fully retracted arms or `2` to include partially extended arms. Both presets leave it off. See [collector arm blending](docs/INTERNALS.md#collector-arm-blending).
