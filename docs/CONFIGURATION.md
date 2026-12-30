@@ -104,6 +104,7 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | :--- | :---: | :---: | :--- |
 | `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28 headless. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28 headless. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
+| `FA_AC_NURBS` | `0` | Local checks only | Linux 2.1.28 headless, Space Age. `1` evaluates [quadratic arm splines](INTERNALS.md#collector-arm-splines) in one pass. `2` compares the point and tangent bit for bit while keeping native results. Independent of `FA_AC_BLEND`. |
 | `FA_AC_BLEND` | `0` | Unverified | Linux 2.1.28 Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |

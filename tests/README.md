@@ -124,9 +124,11 @@ For the optional offline regression, build with `make` and supply a local Linux 
 
 The scenario compares chest deliveries by tick, chest, item and count with unmodified Factorio. It requires activity at both regular and both burner search sites, the selected-item position lookup and all four search paths. It checks shadow mode with `FA_SYM=0`, live diagnostics and live operation alongside `FA_ALL_OPT=1`. The temporary scenario, mod and logs are removed on exit.
 
-## Collector arm blending
+## Collector arm blending and splines
 
 The quick suite checks `ac_blend` on 50,000 seeded inputs, including values adjacent to segment boundaries. It also checks invalid inputs and deliberately incorrect shadow predictions.
+
+The `ac_nurbs` test compares position and tangent against an independent full basis recurrence on 600 seeded curves. It covers internal knots and their neighboring floats, tiny weights, coincident points, invalid inputs and a one-bit discrepancy in each output component.
 
 For an offline gameplay comparison, build the library with `make` and pass a Linux 2.1.28 headless installation with Space Age. The optional second argument selects a different built library.
 
@@ -134,7 +136,7 @@ For an offline gameplay comparison, build the library with `make` and pass a Lin
 ./tests/ac_blend.sh /path/to/factorio
 ```
 
-The scenario supplies three kinds of asteroid chunks in waves to a single collector. It compares every inventory change by tick, item and count with unmodified Factorio. It requires both zero and partial extension coverage, and runs the shadow check alongside `FA_AC_RELAXED=3` to catch conflicts between the hooks. The temporary mod, scenario and logs are removed on exit.
+The scenario supplies three kinds of asteroid chunks in waves to a single collector. It compares every inventory change by tick, item and count with unmodified Factorio. It requires both zero and partial extension coverage, and runs the shadow check alongside `FA_AC_RELAXED=3` to catch conflicts between the hooks. It checks spline shadow mode with `FA_SYM=0`, live splines alone and live splines with `FA_ALL_OPT=1 FA_AC_BLEND=2`. The temporary mod, scenario and logs are removed on exit.
 
 ## Optional headless radar check
 

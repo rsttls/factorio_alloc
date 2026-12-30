@@ -6631,6 +6631,7 @@ static void fa_factorio_discover(void) {
     const SymEntry *s_ac_harv = NULL;
     const SymEntry *s_ac_settgt = NULL;
     const SymEntry *s_ac_blend = NULL;
+    const SymEntry *s_nurbs = NULL, *s_derivative = NULL, *s_weight = NULL;
     const SymEntry *s_ac_lose_focus = NULL;
     const SymEntry *s_ac = NULL;
     const SymEntry *s_ac_add = NULL;
@@ -6777,6 +6778,12 @@ static void fa_factorio_discover(void) {
             s_ac_harv = &sym_table[i];
         } else if (!s_ac_settgt && strcmp(name, "_ZN20AsteroidCollectorArm22setAsteroidChunkTargetEP13AsteroidChunk11MapPosition17SimpleBoundingBox") == 0) {
             s_ac_settgt = &sym_table[i];
+        } else if (cfg_ac_nurbs && !strcmp(name, "_ZN27AngularUniformSegmentedLine9fromNURBSERK5NURBSf")) {
+            s_nurbs = &sym_table[i];
+        } else if (cfg_ac_nurbs && !strcmp(name, "_ZNK5NURBS10derivativeEf")) {
+            s_derivative = &sym_table[i];
+        } else if (cfg_ac_nurbs && !strcmp(name, "_ZNK5NURBS15calcPointWeightESt4spanIfLm18446744073709551615EEiif")) {
+            s_weight = &sym_table[i];
         } else if (!s_ac_blend && strcmp(name, "_ZNK13AUSLBlendData10applyBlendER27AngularUniformSegmentedLine") == 0) {
             s_ac_blend = &sym_table[i];
         } else if (!s_ac_lose_focus && strcmp(name, "_ZN20AsteroidCollectorArm22loseFocusWithoutChecksEv") == 0) {
@@ -7178,6 +7185,11 @@ static void fa_factorio_discover(void) {
         uintptr_t add_addr = exe_load_bias + (uintptr_t)s_ac_add->start;
         (void)fa_decode_ac_prospect((const uint8_t *)ac_addr, ac_len, ac_addr, add_addr, &fa_ac);
     }
+    if (s_nurbs && s_derivative && s_weight && fa_build_id_2128(exe_build_id, exe_build_id_valid) &&
+        s_nurbs->end - s_nurbs->start == 0x64b &&
+        s_derivative->start == s_nurbs->start + 0x11b0 && s_derivative->end - s_derivative->start == 0x2d5 &&
+        s_weight->start == s_nurbs->start + 0x1490 && s_weight->end - s_weight->start == 0x22c)
+        ac_nurbs_target = exe_load_bias + (uintptr_t)s_nurbs->start;
     if (cfg_ac_blend && s_ac_settgt && fa_build_id_2128(exe_build_id, exe_build_id_valid) &&
         s_ac_settgt->end - s_ac_settgt->start == 0x4accU)
         ac_blend_target = exe_load_bias + (uintptr_t)s_ac_settgt->start;

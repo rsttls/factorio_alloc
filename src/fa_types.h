@@ -376,6 +376,9 @@ static void *eol_win_pick_ins_motion_fn(void);
 static int       cfg_ac_blend; // 0=off, 1=zero extension, 2=prefix, 3=shadow
 static int       ac_blend_active;
 static uintptr_t ac_blend_target;
+static int       cfg_ac_nurbs; // 0=off, 1=live, 2=shadow
+static int       ac_nurbs_active;
+static uintptr_t ac_nurbs_target;
 static int     cfg_ac_relaxed = 0; // 0=off, 1=live exact unchanged-winner, 2=shadow AVX2 verifier, 3=Phase 1 discovery/counter probe, 4=live exact same-ID widening
 static int     ac_relaxed_active = 0;
 static uint8_t ac_relaxed_inactive_reason = 0; // 0=ok/off, 1=mode unimpl, 2=discover, 3=install, 4=no avx2

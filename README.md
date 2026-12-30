@@ -124,6 +124,8 @@ For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2
 
 For Space Age asteroid collectors, `FA_AC_BLEND=3 FA_STATS=2` checks how many arm blend rows the game needs. Use `1` for fully retracted arms or `2` to include partially extended arms. Both presets leave it off. See [collector arm blending](docs/INTERNALS.md#collector-arm-blending).
 
+`FA_AC_NURBS=1` computes the [collector arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together on Linux 2.1.28 headless. Use `FA_AC_NURBS=2 FA_STATS=2` to compare against Factorio without changing its results. It works with or without `FA_AC_BLEND` and stays off in both presets.
+
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 
 ### Standalone and headless Factorio

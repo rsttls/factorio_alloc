@@ -61,14 +61,22 @@ script.on_event(defines.events.on_tick, function(e)
 end)
 EOF
 
-for mode in 0 3 1 2; do
-    opts=()
-    if (( mode )); then
-        opts=("LD_PRELOAD=$lib" FA_POOL_GB=-1 FA_STATS=2 "FA_AC_BLEND=$mode")
-    fi
-    # The selection diagnostic also wraps setAsteroidChunkTarget's entry.
-    if (( mode == 3 )); then opts+=(FA_AC_RELAXED=3); fi
-    log="$tmp/run$mode.log"
+for variant in vanilla blend3 blend1 blend2 shadow live combined; do
+    mode=0
+    nurbs=0
+    opts=("LD_PRELOAD=$lib" FA_POOL_GB=-1 FA_STATS=2)
+    case "$variant" in
+        vanilla) opts=() ;;
+        blend3) mode=3; opts+=(FA_AC_RELAXED=3) ;; # also wraps the target function entry
+        blend1) mode=1 ;;
+        blend2) mode=2 ;;
+        shadow) nurbs=2; opts+=(FA_SYM=0) ;;
+        live) nurbs=1 ;;
+        combined) nurbs=1; mode=2; opts+=(FA_ALL_OPT=1) ;;
+    esac
+    if (( mode )); then opts+=("FA_AC_BLEND=$mode"); fi
+    if (( nurbs )); then opts+=("FA_AC_NURBS=$nurbs"); fi
+    log="$tmp/run$variant.log"
     if ! timeout 90 env -i HOME="$tmp" PATH="$PATH" "${opts[@]}" \
         "$root/bin/x64/factorio" --config "$tmp/config.ini" --mod-directory "$tmp/mods" \
         --test-scenario blend --map-gen-seed 1234 --test-ticks 900 >"$log" 2>&1 ||
@@ -76,8 +84,8 @@ for mode in 0 3 1 2; do
         grep -Ei 'error|failed|ACITEM|blend|stack traceback' "$log" | tail -n 15 >&2
         exit 1
     fi
-    sed -n 's/^.*ACITEM /ACITEM /p' "$log" >"$tmp/events$mode"
-    [[ -s "$tmp/events$mode" ]]
+    sed -n 's/^.*ACITEM /ACITEM /p' "$log" >"$tmp/events$variant"
+    [[ -s "$tmp/events$variant" ]]
     if (( mode )); then
         grep -F '[FA AC_BLEND]' "$log"
         grep -Eq "^\[FA AC_BLEND\] mode=$mode on=1 .*fallback=0 zero=[1-9].*trimmed=[1-9].* skipped=[1-9].* mism=0$" "$log"
@@ -88,7 +96,16 @@ for mode in 0 3 1 2; do
             grep -Fq 'ac_rel=3(on=1)' "$log"
             grep -Eq '^\[FA AC_BLEND\] .*checks=[1-9]' "$log"
         fi
-        cmp "$tmp/events0" "$tmp/events$mode"
     fi
+    if (( nurbs )); then
+        grep -F '[FA AC_NURBS]' "$log"
+        grep -Eq "^\[FA AC_NURBS\] mode=$nurbs on=1 curves=[1-9][0-9]* rejected=0 .* mism=0$" "$log"
+        if (( nurbs == 2 )); then
+            grep -Eq '^\[FA AC_NURBS\] .* live=0 checks=[1-9]' "$log"
+        else
+            grep -Eq '^\[FA AC_NURBS\] .* live=[1-9][0-9]* checks=0 ' "$log"
+        fi
+    fi
+    if [[ $variant != vanilla ]]; then cmp "$tmp/eventsvanilla" "$tmp/events$variant"; fi
 done
-echo "PASS collector blend, $(wc -l <"$tmp/events0") inventory events matched unmodified Factorio in all three modes"
+echo "PASS collector blend and splines, $(wc -l <"$tmp/eventsvanilla") inventory events matched unmodified Factorio"

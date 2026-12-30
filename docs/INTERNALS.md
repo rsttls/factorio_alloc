@@ -96,6 +96,16 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 - `zero` counts eligible zero extensions. `trimmed` counts reductions, including `partial` reductions at nonzero extension.
 - `saved` out of `rows` counts omitted loop iterations. `skipped` out of `terms` counts omitted weighted angle terms across both lines. Totals cover eligible inputs. In shadow mode all reductions are projections.
 
+## Collector arm splines
+
+`FA_AC_NURBS` targets `AngularUniformSegmentedLine::fromNURBS` in Linux 2.1.28 headless build 88205. The installer checks the ELF build ID, symbol sizes and positions, and fingerprints the full conversion, basis and derivative functions. Both presets leave it off. This experiment and `FA_AC_BLEND` change different stages of collector retargeting.
+
+Mode `1` validates the curve once per conversion. It accepts 3–64 finite, bounded control points and a normalized quadratic knot vector with triple endpoints and strictly increasing spans of at least 1e−12. The conversion frame holds the validated count. Nothing is cached between calls. Unsupported curves, rounding modes other than nearest, and samples outside the open interval (0, 1) use the native loops.
+
+At each interior sample only three consecutive points and two differences contribute. The evaluator finds the knot interval once and accumulates both results in the original order. It retains the native float division, separately rounded reciprocal, 1e−6 cutoff and double intermediates with contraction disabled. The next sample depends on the tangent. Factorio still chooses every step, computes the angles, grows the vectors and applies the arm updates.
+
+Mode `2` runs after Factorio computes both results and compares all four doubles by their bit patterns. Use `FA_AC_NURBS=2 FA_STATS=2` and check for `acn=2(on=1)`, nonzero `checks` and zero `mism` in the output. In `[FA AC_NURBS]`, `curves` counts conversions reaching the loop, `rejected` counts unsupported curves and `fallback` counts samples left to Factorio. `live` counts replacements in mode `1`. For timing, use `FA_STATS=0` and hold the blend mode constant.
+
 ## Chart batching
 
 `FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.
