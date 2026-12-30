@@ -84,31 +84,35 @@ static void check_pair(const char *name, const Source *init, int n,
     free(b);
 }
 
-// Full-power replay and its diagnostic both fall back to dense useDemand
-// under partial power. Compare against vanilla's two roundings independently.
-// 7 * 0.1 rounds up before adding 1. FMA yields 0x1.b333333333333p+0.
-static void check_partial_power(double limit, int mode) {
+// Compare each mode to fixed 2.1.28 results, since sparse replay and its
+// diagnostic both fall back to dense useDemand under partial power.
+static void check_native(int mode, double buffer, double capacity, double limit,
+                         double factor, double demand, double expected) {
     Source src[7] = {0}; // one AVX2 block and three scalar tail elements
     for (int i = 0; i < 7; i++) {
-        src[i].buffer = 1.0;
-        src[i].capacity = limit == DBL_MAX ? 8.0 : 10.0;
+        src[i].buffer = buffer;
+        src[i].capacity = capacity;
     }
     Group g;
     fill_group(&g, src, 7, limit, 0.0, 0);
     float stats = 0;
-    if (mode == 0) {
-        p_dn_gd(&g);
-        p_dn_ud(&g, 0.1, &stats);
-    } else {
-        p_begin();
-        p_sp_gd(&g, mode == 2);
-        p_sp_ud(&g, 0.1, &stats, 1, mode == 2);
+    if (mode) p_begin();
+    double total = mode ? p_sp_gd(&g, mode == 2) : p_dn_gd(&g);
+    if (total != demand || AT(&g, 0x88, double) != demand) die("native demand");
+    if (mode) {
+        p_sp_ud(&g, factor, &stats, 1, mode == 2);
         p_end();
+    } else {
+        p_dn_ud(&g, factor, &stats);
     }
+    int skipped = factor <= 1e-9;
+    if (AT(&g, 0x90, uint8_t) != (!skipped && limit != 0.0)) die("native drainApplied");
+    if (AT(&g, 0x88, double) != (skipped ? demand : -1.0)) die("native demand reset");
     for (int i = 0; i < 7; i++) {
-        if (src[i].buffer != 0x1.b333333333334p+0) {
-            fprintf(stderr, "mode=%d limit=%g lane=%d got=%a\n", mode, limit, i, src[i].buffer);
-            die("partial power must round the product before addition");
+        if (isnan(expected) ? !isnan(src[i].buffer) : memcmp(&src[i].buffer, &expected, 8) != 0) {
+            fprintf(stderr, "mode=%d limit=%g lane=%d got=%a expected=%a\n",
+                    mode, limit, i, src[i].buffer, expected);
+            die("native useDemand");
         }
     }
 }
@@ -130,8 +134,16 @@ int main(void) {
     p_setup((uintptr_t)dummy_stats_slot, 25);
 
     for (int mode = 0; mode <= 2; mode++) {
-        check_partial_power(DBL_MAX, mode);
-        check_partial_power(7.0, mode);
+        // 7 * 0.1 rounds up before adding 1. FMA yields 0x1.b333333333333p+0.
+        check_native(mode, 1, 8, DBL_MAX, 0.1, 49, 0x1.b333333333334p+0);
+        check_native(mode, 1, 10, 7, 0.1, 49, 0x1.b333333333334p+0);
+        // MIN/MAX select the right operand on ties and unordered inputs.
+        check_native(mode, 0, -0.0, DBL_MAX, 0.1, 0, +0.0);
+        check_native(mode, NAN, 8, 7, 0.1, 49, NAN);
+        check_native(mode, 1, NAN, 7, 1, 49, 8);
+        check_native(mode, 1, 8, DBL_MAX, NAN, 49, NAN);
+        check_native(mode, 1, 8, DBL_MAX, 1e-9, 49, 1);
+        check_native(mode, 1, 8, 0, 1, 0, 1);
     }
 
     int sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 64, 1024};
@@ -158,7 +170,7 @@ int main(void) {
         }
     }
 
-    // Edge floats: -0.0, +0.0, subnormal (NaN differs only in operand order vs legacy EN_OPT)
+    // Mixed lanes including signed zero and subnormal values.
     Source edge[8];
     memset(edge, 0, sizeof(edge));
     edge[0].buffer = -0.0; edge[0].capacity = 0.0;

@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <dlfcn.h>
 #include <float.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -141,6 +142,16 @@ static void test_beacon_steady(void) {
     assert(fa_test_en_lazy_gd(&g, &sum) == 1);
     assert(fa_test_en_lazy_ud(&g, 0.5, NULL) == 0);
     assert(fa_test_en_lazy_active_entries() == 0U);
+    fa_test_en_lazy_end(mgr);
+
+    // Native min(delta, limit) selects limit on an unordered comparison.
+    // Probe the beacon scan's vector body and scalar tail independently.
+    init_group(&g, srcs, 67, subs, 1, 9.0, 8.0);
+    srcs[0].buf = srcs[66].buf = NAN;
+    *(uint64_t *)(mgr + 0x40) = 3;
+    fa_test_en_lazy_begin(mgr);
+    assert(fa_test_en_lazy_gd(&g, &sum) == 1);
+    assert(sum == 65.0 * 8.0 + 2.0 * 9.0);
     fa_test_en_lazy_end(mgr);
 }
 
@@ -287,6 +298,7 @@ static void test_blackout_and_midtick_surplus_loss(void) {
 }
 
 int main(void) {
+    if (!__builtin_cpu_supports("avx2")) { puts("SKIP en_lazy needs AVX2"); return 0; }
     load_syms();
     test_beacon_steady();
     test_prefunded_conservation_and_flush();

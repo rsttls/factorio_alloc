@@ -146,6 +146,7 @@ suite_quick() {
     run "detours_cb"                          300 libfa_test.so $T -- $B/detours_cb
     run "cb_ins"                              300 libfa_test.so $T -- $B/cb_ins
     run "eol_trace"                           300 libfa_test.so $T -- $B/eol_trace
+    run "en_lazy"                             300 libfa_test.so $T -- $B/en_lazy
     run "en_sparse"                           300 libfa_test.so $T -- $B/en_sparse
     run "en_window"                           300 libfa_test.so $T -- $B/en_window
 
@@ -212,6 +213,7 @@ suite_full() {
         run "$lib tl_schedule"                    300 $lib $T -- $B/tl_schedule
         run "$lib radar_scan"                     300 $lib $T -- $B/radar_scan
         run "$lib ac_blend"                       300 $lib $T -- $B/ac_blend
+        run "$lib en_lazy"                        300 $lib $T -- $B/en_lazy
         run "$lib en_sparse"                      300 $lib $T -- $B/en_sparse
         run "$lib ac_nurbs"                       300 $lib $T -- $B/ac_nurbs
         run "$lib tl_seek"                        300 $lib $T -- $B/tl_seek

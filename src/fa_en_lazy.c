@@ -540,8 +540,8 @@ static double en_lazy_scan_beacon_check_avx2(uint8_t *beg, uint8_t *end, uint32_
         __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
         __m256i eq = _mm256_cmpeq_epi64(_mm256_castpd_si256(vbuf), _mm256_castpd_si256(vbsz));
         if (_mm256_movemask_pd(_mm256_castsi256_pd(eq)) != 0xF) all_eq = 0;
-        __m256d vt2 = _mm256_max_pd(_mm256_sub_pd(vbuf, vdrain), vzero);
-        __m256d vd = is_dm ? _mm256_sub_pd(vbsz, vt2) : _mm256_min_pd(vlimit, _mm256_sub_pd(vbsz, vt2));
+        __m256d vt2 = _mm256_max_pd(vzero, _mm256_sub_pd(vbuf, vdrain));
+        __m256d vd = is_dm ? _mm256_sub_pd(vbsz, vt2) : _mm256_min_pd(_mm256_sub_pd(vbsz, vt2), vlimit);
         double d[4];
         _mm256_storeu_pd(d, vd);
         sum = (((sum + d[0]) + d[1]) + d[2]) + d[3];
@@ -551,8 +551,8 @@ static double en_lazy_scan_beacon_check_avx2(uint8_t *beg, uint8_t *end, uint32_
         double b = *(const double *)(p + buf_off);
         double s = *(const double *)(p + buf_off + 8U);
         if (memcmp(&b, &s, 8) != 0) all_eq = 0;
-        double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(b - drain), _mm_setzero_pd()));
-        double d = is_dm ? (s - t2) : _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(limit), _mm_set_sd(s - t2)));
+        double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(b - drain)));
+        double d = is_dm ? (s - t2) : _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(s - t2), _mm_set_sd(limit)));
         sum += d;
         p += 48;
     }

@@ -59,6 +59,8 @@ double fa_esg_getdemand_impl(void *g_ptr, int zero_skip, int do_pf) {
     const __m256d vlimit = _mm256_set1_pd(limit);
     const int is_dbl_max = (limit == DBL_MAX);
 
+    // MIN/MAX select their second operand on ties and unordered inputs.
+    // Native getDemand clamps as max(0, buffer - drain), then min(delta, limit).
     if (is_dbl_max) {
         while (p + 192 <= end) {
             if (do_pf) {
@@ -74,7 +76,7 @@ double fa_esg_getdemand_impl(void *g_ptr, int zero_skip, int do_pf) {
             __m256d vbuf = _mm256_unpacklo_pd(a02, a13);
             __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
             __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
-            __m256d vt2 = _mm256_max_pd(vt1, vzero);
+            __m256d vt2 = _mm256_max_pd(vzero, vt1);
             __m256d vd  = _mm256_sub_pd(vbsz, vt2);
             if (zero_skip) {
                 if (_mm256_testz_si256(_mm256_castpd_si256(vd), _mm256_castpd_si256(vd))) {
@@ -101,7 +103,7 @@ double fa_esg_getdemand_impl(void *g_ptr, int zero_skip, int do_pf) {
             double b = *(const double *)(p + buf_off);
             double s = *(const double *)(p + buf_off + 8);
             double t1 = b - drain;
-            double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(t1), _mm_setzero_pd()));
+            double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
             sum += (s - t2);
             p += 48;
         }
@@ -120,9 +122,9 @@ double fa_esg_getdemand_impl(void *g_ptr, int zero_skip, int do_pf) {
             __m256d vbuf = _mm256_unpacklo_pd(a02, a13);
             __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
             __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
-            __m256d vt2 = _mm256_max_pd(vt1, vzero);
+            __m256d vt2 = _mm256_max_pd(vzero, vt1);
             __m256d vt3 = _mm256_sub_pd(vbsz, vt2);
-            __m256d vd  = _mm256_min_pd(vlimit, vt3);
+            __m256d vd  = _mm256_min_pd(vt3, vlimit);
             if (zero_skip) {
                 if (_mm256_testz_si256(_mm256_castpd_si256(vd), _mm256_castpd_si256(vd))) {
                     if (__builtin_expect(cfg_stats >= 2, 0)) {
@@ -148,9 +150,9 @@ double fa_esg_getdemand_impl(void *g_ptr, int zero_skip, int do_pf) {
             double b = *(const double *)(p + buf_off);
             double s = *(const double *)(p + buf_off + 8);
             double t1 = b - drain;
-            double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(t1), _mm_setzero_pd()));
+            double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
             double t3 = s - t2;
-            double d  = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(limit), _mm_set_sd(t3)));
+            double d  = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t3), _mm_set_sd(limit)));
             sum += d;
             p += 48;
         }
@@ -193,7 +195,8 @@ void fa_esg_ud_store_if_changed(uint8_t *p, uint32_t buf_off, double old_b, doub
 __attribute__((target("avx2")))
 static inline __attribute__((always_inline))
 void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
-    if (!(factor > 1e-9)) return;
+    // Native ucomisd/jae skips ordered factors <= 1e-9, including equality.
+    if (factor <= 1e-9) return;
 
     uint8_t *g = (uint8_t *)g_ptr;
     const uint32_t da_off = fa_en.drain_applied_off;
@@ -215,6 +218,8 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
     const int is_dbl_max = (limit == DBL_MAX);
     const int is_fac_one = (factor == 1.0);
 
+    // Unlike getDemand, useDemand selects min(limit, delta) before scaling
+    // and min(capacity, new_buffer) afterwards. Preserve operand order.
     // Case B: limit != DBL_MAX && limit == 0.0 -> skip loop & drainApplied write
     if (!is_dbl_max && limit == 0.0) {
         goto epilogue_only;
@@ -268,9 +273,9 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 __m256d vbuf = _mm256_unpacklo_pd(a02, a13);
                 __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
                 __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
-                __m256d vt2 = _mm256_max_pd(vt1, vzero);
+                __m256d vt2 = _mm256_max_pd(vzero, vt1);
                 __m256d vt3 = _mm256_add_pd(vt2, vlimit);
-                __m256d vnew = _mm256_min_pd(vt3, vbsz);
+                __m256d vnew = _mm256_min_pd(vbsz, vt3);
                 fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
                 p += 192;
             }
@@ -278,9 +283,9 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 double b = *(const double *)(p + buf_off);
                 double s = *(const double *)(p + buf_off + 8);
                 double t1 = b - drain;
-                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(t1), _mm_setzero_pd()));
+                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
                 double t3 = t2 + limit;
-                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t3), _mm_set_sd(s)));
+                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(s), _mm_set_sd(t3)));
                 fa_esg_ud_store_if_changed(p, buf_off, b, nb);
                 p += 48;
             }
@@ -300,11 +305,11 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 __m256d vbuf = _mm256_unpacklo_pd(a02, a13);
                 __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
                 __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
-                __m256d vt2 = _mm256_max_pd(vt1, vzero);
+                __m256d vt2 = _mm256_max_pd(vzero, vt1);
                 __m256d vt3 = _mm256_sub_pd(vbsz, vt2);
                 __m256d vt4 = _mm256_mul_pd(vt3, vfactor);
                 __m256d vt5 = _mm256_add_pd(vt4, vt2);
-                __m256d vnew = _mm256_min_pd(vt5, vbsz);
+                __m256d vnew = _mm256_min_pd(vbsz, vt5);
                 fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
                 p += 192;
             }
@@ -312,11 +317,11 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 double b = *(const double *)(p + buf_off);
                 double s = *(const double *)(p + buf_off + 8);
                 double t1 = b - drain;
-                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(t1), _mm_setzero_pd()));
+                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
                 double t3 = s - t2;
                 double t4 = t3 * factor;
                 double t5 = t4 + t2;
-                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t5), _mm_set_sd(s)));
+                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(s), _mm_set_sd(t5)));
                 fa_esg_ud_store_if_changed(p, buf_off, b, nb);
                 p += 48;
             }
@@ -336,12 +341,12 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 __m256d vbuf = _mm256_unpacklo_pd(a02, a13);
                 __m256d vbsz = _mm256_unpackhi_pd(a02, a13);
                 __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
-                __m256d vt2 = _mm256_max_pd(vt1, vzero);
+                __m256d vt2 = _mm256_max_pd(vzero, vt1);
                 __m256d vt3 = _mm256_sub_pd(vbsz, vt2);
-                __m256d vt4 = _mm256_min_pd(vt3, vlimit);
+                __m256d vt4 = _mm256_min_pd(vlimit, vt3);
                 __m256d vt5 = _mm256_mul_pd(vt4, vfactor);
                 __m256d vt6 = _mm256_add_pd(vt5, vt2);
-                __m256d vnew = _mm256_min_pd(vt6, vbsz);
+                __m256d vnew = _mm256_min_pd(vbsz, vt6);
                 fa_esg_ud_condstore_4(p, buf_off, vbuf, vnew);
                 p += 192;
             }
@@ -349,12 +354,12 @@ void fa_esg_usedemand_impl(void *g_ptr, double factor, void *stats, int do_pf) {
                 double b = *(const double *)(p + buf_off);
                 double s = *(const double *)(p + buf_off + 8);
                 double t1 = b - drain;
-                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(t1), _mm_setzero_pd()));
+                double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
                 double t3 = s - t2;
-                double t4 = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t3), _mm_set_sd(limit)));
+                double t4 = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(limit), _mm_set_sd(t3)));
                 double t5 = t4 * factor;
                 double t6 = t5 + t2;
-                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t6), _mm_set_sd(s)));
+                double nb = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(s), _mm_set_sd(t6)));
                 fa_esg_ud_store_if_changed(p, buf_off, b, nb);
                 p += 48;
             }
@@ -1307,7 +1312,7 @@ static void fa_esg_gd_scan_pure(const EnWinDesc *d, uint32_t *log_dst,
             __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
             __m256d vt2 = _mm256_max_pd(vzero, vt1);
             __m256d vt3 = _mm256_sub_pd(vbsz, vt2);
-            __m256d vd  = _mm256_min_pd(vlimit, vt3);
+            __m256d vd  = _mm256_min_pd(vt3, vlimit);
             if (want_log) {
                 __m256d vexp = _mm256_min_pd(vbsz, _mm256_add_pd(vt2, vlimit));
                 __m256i eq   = _mm256_cmpeq_epi64(_mm256_castpd_si256(vexp), _mm256_castpd_si256(vbuf));
@@ -1335,7 +1340,7 @@ static void fa_esg_gd_scan_pure(const EnWinDesc *d, uint32_t *log_dst,
             double t1 = b - drain;
             double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
             double t3 = s - t2;
-            double dv = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(limit), _mm_set_sd(t3)));
+            double dv = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t3), _mm_set_sd(limit)));
             sum += dv;
             p += 48;
         }
@@ -2107,7 +2112,7 @@ double fa_esg_gd_sparse_impl(void *g_ptr, int zero_skip, int do_pf, int diag_mod
             __m256d vt1 = _mm256_sub_pd(vbuf, vdrain);
             __m256d vt2 = _mm256_max_pd(vzero, vt1);
             __m256d vt3 = _mm256_sub_pd(vbsz, vt2);
-            __m256d vd  = _mm256_min_pd(vlimit, vt3);
+            __m256d vd  = _mm256_min_pd(vt3, vlimit);
             __m256d vexp = _mm256_min_pd(vbsz, _mm256_add_pd(vt2, vlimit));
             __m256i eq   = _mm256_cmpeq_epi64(_mm256_castpd_si256(vexp), _mm256_castpd_si256(vbuf));
             uint32_t ch  = ((uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(eq))) ^ 0xFU;
@@ -2133,7 +2138,7 @@ double fa_esg_gd_sparse_impl(void *g_ptr, int zero_skip, int do_pf, int diag_mod
             double t1 = b - drain;
             double t2 = _mm_cvtsd_f64(_mm_max_sd(_mm_setzero_pd(), _mm_set_sd(t1)));
             double t3 = s - t2;
-            double d  = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(limit), _mm_set_sd(t3)));
+            double d  = _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(t3), _mm_set_sd(limit)));
             sum += d;
             p += 48;
         }
@@ -2177,7 +2182,7 @@ void fa_esg_ud_sparse_impl(void *g_ptr, double factor, void *stats, int do_pf, i
         found = en_sp_take(ctx, g_ptr, &ent);
     }
 
-    if (!(factor > 1e-9)) {
+    if (factor <= 1e-9) {
         if (found) {
             if (__builtin_expect(cfg_stats >= 2, 0)) {
                 __atomic_fetch_add(&en_sp_stat_ud_tiny_factor, 1ULL, __ATOMIC_RELAXED);
