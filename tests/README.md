@@ -88,6 +88,18 @@ Every block is filled with a seeded pattern over its whole usable size and
 verified before it is freed or reallocated. A failing run prints its seed, for example
 `random_single 123 1000000`, and the same seed reproduces it.
 
+## Chart batching
+
+The quick suite checks 24,000 requests and 20,000 queues against independent indexing and bit masks. It exercises negative coordinates, wrapped heads, missing cells, duplicate requests, priority misses, storage limits and equal timestamps. The full suite repeats the test under Clang and UBSan. The case skips CPUs without BMI2.
+
+With a local Linux 2.1.28 headless installation and a built library, run the optional base-only scenario with the command below. An optional second argument selects a different library.
+
+```bash
+./tests/chart_batch.sh /path/to/factorio
+```
+
+The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, combined and preset runs. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs.
+
 ## Inserter belt lookups
 
 The quick suite checks `tl_seek` against absolute item positions for packed, gapped, squashed and wrapped lines, including equal positions and signed range boundaries. It also checks malformed inputs and a deliberately stale gap marker. The full suite repeats the test under Clang and UBSan.

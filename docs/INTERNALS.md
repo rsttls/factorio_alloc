@@ -96,6 +96,15 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 - `zero` counts eligible zero extensions. `trimmed` counts reductions, including `partial` reductions at nonzero extension.
 - `saved` out of `rows` counts omitted loop iterations. `skipped` out of `terms` counts omitted weighted angle terms across both lines. Totals cover eligible inputs. In shadow mode all reductions are projections.
 
+## Chart batching
+
+`FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector and remains off in both presets.
+
+- **Submission** walks the current set of regularly charted chunks in order. A 32-entry window prefetches the two sparse grids. A pending request stays pending. For a known subchart with an existing priority bucket and room at its tail, the code sets the request bit and appends the coordinates. Factorio handles shared charts, missing entries, new priorities and storage growth.
+- **Drain** starts at the front of a bucket with at least eight requests. A 16-entry window looks ahead, then checks each chunk in order. Only a strictly older change tick permits the fast path. It writes the current tick to the subchart, clears the request bit and advances the queue. Equality, a missing chunk or a changed chunk ends the batch. Factorio handles the last item, bucket deletion, iterator changes, actual redraws, callbacks and work limits. No pending queue or chunk pointers are cached across ticks.
+
+Use `1` for both paths, `3` for submission only or `4` for draining only. With `2` the game performs each operation. The shadow checks the native append or duplicate and verifies each predicted clean pop at the next iteration. Set `FA_STATS=2` and check `[FA CHART_BATCH]`. Expect `on=1`, nonzero `submit_checks` and `drain_checks` on a busy chart, `mism=0` and `pending=0`. A force without players may have no chart work. `native` counts delegated submissions. `drained` counts clean pops. In shadow each pop is checked separately, so `batches` differs from live mode.
+
 ## Radar
 
 - `FA_RADAR_OPT=1` uses the `PDEP` instruction to interleave coordinate bits for `Chart::beingProcessed` lookups. `FA_RADAR_SCAN=4` searches chart columns and uses the original ring order to select the first eligible sector. If it encounters an unqueued hole, it retries in ring order.

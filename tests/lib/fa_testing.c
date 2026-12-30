@@ -1034,3 +1034,15 @@ FA_TEST_HOOK int fa_test_tl_seek(const uint8_t *line, int32_t query, int by_inde
     if (r.path != TL_NATIVE && !fa_tl_seek_matches(line, query, by_index, r)) return -1;
     return (int)r.path;
 }
+
+FA_TEST_HOOK int fa_test_chart_submit(uint8_t *chart, uint64_t pos) {
+    FaChartPtr hint = NULL;
+    int mismatch = 0;
+    return chart_submit_one(chart, (const uint8_t *)&pos, &hint, 0, &mismatch);
+}
+
+FA_TEST_HOOK uint32_t fa_test_chart_drain(uint8_t *chart, uint8_t *surf, uint8_t *node,
+                                          uint64_t now, int predict) {
+    FaChartPrediction p;
+    return chart_clean_prefix(chart, surf, node, now, predict ? &p : NULL);
+}
