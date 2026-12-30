@@ -1339,3 +1339,42 @@ Benchmarked the opt-in `AngularUniformSegmentedLine::fromNURBS` single-pass eval
 | **AMD** | **Geomean** | — | **`+0.33%`** | **`+0.91%`** | **`+1.36%`** | |
 
 - **Verdict: CORRECT, VANILLA-DETERMINISTIC & STRONG ADDITIVE WIN ON BOTH CPUs (strong candidates for `FA_ALL_OPT`).** Zero rejections, zero fallbacks, and zero mismatches across **22,850,364 bit-exact shadow checks**, with 100% vanilla-exact checksums across all 72 runs (8 stats + 64 perf). Because `FA_AC_NURBS=1` and `FA_AC_BLEND=2` target distinct stages of collector retargeting, their gains stack cleanly on space-heavy saves: **`+2.72%` Intel / `+2.28%` AMD** on `clux-5M-prom-106`, **`+2.80%` Intel / `+2.98%` AMD** on `mrx8024-8M-prom`, and **`+1.46%` Intel / `+1.36%` AMD geomean**. Note also the updated `FA_ALL_OPT=1` baseline from commit `8f36d3c` (`FA_CB_SKIP=3` + `FA_CHART_BATCH=1`): e.g. `8M-ammo` rose from `184.04 → 215.50` UPS (`+17.1%`) on Intel and `122.53 → 144.65` UPS (`+18.1%`) on AMD vs Exp 41.
+
+---
+
+## Exp 44 — Preset Sweep (`2×1500`): `glibc` vs `falloc` vs `FA_ALL_OPT=1` vs `FA_ALL_OPT=1 + FA_RELAXED=1` (5 Saves)
+
+Benchmarked `2ad95cc` plus the `src/fa_en.c` `fp-contract=off` fix across 5 saves on both Intel and AMD in parallel (`--server intel --server amd`). The `glibc` and `falloc` baselines are reused unchanged from `2ad95cc`; `FA_ALL_OPT=1` and `FA_ALL_OPT=1 + FA_RELAXED=1` were rerun after fixing the FMA contraction bug.
+
+- **Sessions:**
+  - `glibc` / `falloc` (4 original saves): `20261230T101042Z-aeb3a2f3f8eb` (AMD swap `pswpin=4274, pswpout=27867` during glibc runs).
+  - `glibc` / `falloc` (`Megabase_600_Nauvis_done.zip`): `20261230T104143Z-83db909e7747` (AMD minor swap `pswpin=122, pswpout=152`).
+  - `FA_ALL_OPT=1` / `ALL_OPT + RELAXED` (all 5 saves, post-fix): `20261230T111721Z-6f8b5622f95a` (40/40 complete, exit 0; AMD minor swap `pswpin=101, pswpout=908`).
+- **Checksum Verification (`details.json`, 80/80 runs):**
+
+| Save | `glibc` | `falloc` | `FA_ALL_OPT=1` | `ALL_OPT + RELAXED` | Vanilla-exact `ALL_OPT`? |
+|---|---:|---:|---:|---:|---|
+| `Megabase_600_Nauvis_done` | `1148020752` | `1148020752` | `1148020752` | `2816497010` | **YES** (`Intel == AMD`) |
+| `clux-5M-prom-106` | `4212373921` | `4212373921` | `4212373921` | `676772519` | **YES** (`Intel == AMD`) |
+| `dmb_abucnasty` | `1560402840` | `1560402840` | `1560402840` | `737295932` | **YES** (`Intel == AMD`) |
+| `mrx8024-8M-ammo` | `1524464054` | `1524464054` | `1524464054` | `3594836468` | **YES** (`Intel == AMD`) |
+| `mrx8024-8M-prom` | `764029196` | `764029196` | `764029196` | `3263107642` | **YES** (`Intel == AMD`) |
+
+- **Performance (`2×1500`, UPS & Δ% vs `glibc`):**
+
+| Server | Save | `glibc` | `falloc` (Δ%) | `FA_ALL_OPT=1` (Δ%) | `ALL_OPT + RELAXED` (Δ% vs `glibc` / vs `ALL_OPT`) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 121.54 | 145.88 (`+20.03%`) | 186.86 (`+53.75%`) | 191.44 (`+57.52%` / `+2.45%`) |
+| Intel | `clux-5M-prom-106` | 75.13 | 94.99 (`+26.44%`) | 106.14 (`+41.29%`) | 108.17 (`+43.99%` / `+1.91%`) |
+| Intel | `dmb_abucnasty` | 111.37 | 130.08 (`+16.80%`) | 161.79 (`+45.27%`) | 169.08 (`+51.81%` / `+4.50%`) |
+| Intel | `mrx8024-8M-ammo` | 125.25 | 152.56 (`+21.80%`) | 216.12 (`+72.55%`) | 220.97 (`+76.42%` / `+2.25%`) |
+| Intel | `mrx8024-8M-prom` | 47.44 | 60.86 (`+28.29%`) | 71.01 (`+49.70%`) | 72.28 (`+52.36%` / `+1.78%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+22.60%`** | **`+52.14%`** | **`+56.05%` (`+2.57%`)** |
+| AMD | `Megabase_600_Nauvis_done` | 77.45 | 95.12 (`+22.81%`) | 120.32 (`+55.35%`) | 121.89 (`+57.37%` / `+1.30%`) |
+| AMD | `clux-5M-prom-106` | 48.93 | 61.05 (`+24.77%`) | 68.50 (`+40.01%`) | 69.38 (`+41.81%` / `+1.29%`) |
+| AMD | `dmb_abucnasty` | 71.24 | 86.40 (`+21.28%`) | 109.78 (`+54.10%`) | 112.18 (`+57.46%` / `+2.18%`) |
+| AMD | `mrx8024-8M-ammo` | 76.59 | 98.85 (`+29.07%`) | 144.95 (`+89.25%`) | 144.46 (`+88.62%` / `-0.34%`) |
+| AMD | `mrx8024-8M-prom` | 31.69 | 39.74 (`+25.37%`) | 46.16 (`+45.64%`) | 46.75 (`+47.49%` / `+1.27%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+24.63%`** | **`+56.00%`** | **`+57.77%` (`+1.14%`)** |
+
+- **Verdict: 100% VANILLA-EXACT `FA_ALL_OPT=1` & SELF-DETERMINISTIC `FA_RELAXED=1`.** The earlier `Megabase_600_Nauvis_done.zip` divergence (`3078175541` vs vanilla `1148020752`) was caused by GCC `-O3 -march=native` contracting `mul` + `add` into FMA in `src/fa_en.c` (`fa_esg_usedemand_impl`). Adding `#pragma GCC optimize("fp-contract=off")` / `#pragma STDC FP_CONTRACT OFF` restored exact vanilla checksums across **all 5 saves and both CPUs (60/60 runs)** with zero UPS regression. `FA_ALL_OPT=1` reaches **`+52.14%` Intel / `+56.00%` AMD** vs `glibc`; adding `FA_RELAXED=1` reaches **`+56.05%` Intel / `+57.77%` AMD** (cross-CPU identical `Intel == AMD` on all 20/20 runs).

@@ -28,39 +28,35 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-The Intel and AMD comparisons against `main` used the **previous preset**. To select those settings today, use `FA_ALL_OPT=1 FA_CB_SKIP=0 FA_CHART_BATCH=0 FA_AC_BLEND=0 FA_AC_NURBS=0`. Across four saves the previous preset improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
+Measured across 5 saves (`2×1500` ticks, Exp 44, after the `src/fa_en.c` `fp-contract=off` fix). `FA_ALL_OPT=1` improves UPS over stock `glibc` by **+52.14% on Intel** and **+56.00% on AMD** (**+28.91%** and **+31.40%** over `mimalloc` with 1 GiB huge pages); adding `FA_RELAXED=1` reaches **+56.05% on Intel** and **+57.77% on AMD** (**+32.23%** and **+32.90%** over `mimalloc`).
 
-Experiments 28 and 41 measured each addition separately against that baseline. Experiment 43 measured both collector optimizations together with CB skipping and chart batching already enabled. Their gains cannot be added to predict the combined result.
+`mimalloc` was run with `MIMALLOC_PURGE_DELAY=-1 MIMALLOC_ALLOW_THP=1 MIMALLOC_ALLOW_LARGE_OS_PAGES=1` (`18 GiB` huge pages on Intel, `4 GiB` huge pages on AMD). All 5 saves match vanilla `glibc` simulation checksums exactly under `mimalloc`, `falloc`, and `FA_ALL_OPT=1` (`Intel == AMD`). `FA_RELAXED=1` is intentionally self-deterministic (`Intel == AMD`, 20/20 runs) across all 5 saves.
 
-| Addition | Intel | AMD | Experiment |
-|---|---:|---:|---:|
-| `FA_CB_SKIP=3` | +7.72% | +6.83% | 28 |
-| `FA_CHART_BATCH=1` | +0.81% | +1.31% | 41 |
-| `FA_AC_BLEND=2 FA_AC_NURBS=1` | +1.46% | +1.36% | 43 |
+See [EXPERIMENTS.md](EXPERIMENTS.md) for the complete experiment log and checksum table.
 
-The optional `FA_EN_LAZY=3` gained **0.61% on Intel** and **0.41% on AMD** when tested separately. The earlier relaxed configuration with `FA_EN_LAZY=3` gained **11.24% on Intel** and **9.86% on AMD** over the previous preset (Exps 27–29). To reproduce it, use `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3 FA_CHART_BATCH=0 FA_AC_BLEND=0 FA_AC_NURBS=0`.
+### Intel Core i7-12700KF (`2×1500` ticks)
 
-See [EXPERIMENTS.md](EXPERIMENTS.md) for the complete 4-save experiment log and [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the earlier allocator comparison against glibc and mimalloc.
+| Save | `glibc` | `mimalloc` (18G HP) | `falloc` | `FA_ALL_OPT=1` | `ALL_OPT + RELAXED` | `ALL_OPT` vs `glibc` / `mimalloc` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Megabase_600_Nauvis_done` | 121.54 | 141.17 | 145.88 | 186.86 | 191.44 | +53.75% / +32.36% |
+| `clux-5M-prom-106` | 75.13 | 91.78 | 94.99 | 106.14 | 108.17 | +41.29% / +15.65% |
+| `dmb_abucnasty_2026_08_28` | 111.37 | 124.67 | 130.08 | 161.79 | 169.08 | +45.27% / +29.77% |
+| `mrx8024-8M-ammo` | 125.25 | 147.63 | 152.56 | 216.12 | 220.97 | +72.55% / +46.39% |
+| `mrx8024-8M-prom` | 47.44 | 58.00 | 60.86 | 71.01 | 72.28 | +49.70% / +22.42% |
+| **Geomean vs `glibc`** | — | **+18.01%** | **+22.60%** | **+52.14%** | **+56.05%** | — |
+| **Geomean vs `mimalloc`** | — | — | **+3.88%** | **+28.91%** | **+32.23%** | — |
 
-### Intel Core i7-12700KF (previous preset vs `main` vs stock glibc)
+### AMD Ryzen 5 5500 (`2×1500` ticks)
 
-| Save | Stock (glibc) UPS | `main` UPS | Full UPS | Full vs `main` | Full vs stock |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `clux-5M-prom-106` | 75.19 | 96.82 | 99.39 | +2.65% | +32.19% |
-| `dmb_abucnasty_2026_08_28` | 111.99 | 136.42 | 146.30 | +7.24% | +30.64% |
-| `mrx8024-8M-ammo` | 126.26 | 160.41 | 184.63 | +15.09% | +46.23% |
-| `mrx8024-8M-prom` | 47.23 | 61.80 | 65.69 | +6.29% | +39.06% |
-| **Geometric mean gain** | — | — | — | **+7.73%** | **+36.89%** |
-
-### AMD Ryzen 5 5500 (previous preset vs `main`)
-
-| Save | `main` UPS | Full UPS | Full vs `main` |
-| :--- | ---: | ---: | ---: |
-| `clux-5M-prom-106` | 62.27 | 64.16 | +3.04% |
-| `dmb_abucnasty_2026_08_28` | 90.14 | 98.43 | +9.20% |
-| `mrx8024-8M-ammo` | 102.55 | 125.04 | +21.93% |
-| `mrx8024-8M-prom` | 40.42 | 43.11 | +6.64% |
-| **Geometric mean gain** | — | — | **+9.98%** |
+| Save | `glibc` | `mimalloc` (4G HP) | `falloc` | `FA_ALL_OPT=1` | `ALL_OPT + RELAXED` | `ALL_OPT` vs `glibc` / `mimalloc` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Megabase_600_Nauvis_done` | 77.45 | 90.50 | 95.12 | 120.32 | 121.89 | +55.35% / +32.95% |
+| `clux-5M-prom-106` | 48.93 | 58.64 | 61.05 | 68.50 | 69.38 | +40.01% / +16.82% |
+| `dmb_abucnasty_2026_08_28` | 71.24 | 81.91 | 86.40 | 109.78 | 112.18 | +54.10% / +34.03% |
+| `mrx8024-8M-ammo` | 76.59 | 93.65 | 98.85 | 144.95 | 144.46 | +89.25% / +54.79% |
+| `mrx8024-8M-prom` | 31.69 | 37.97 | 39.74 | 46.16 | 46.75 | +45.64% / +21.58% |
+| **Geomean vs `glibc`** | — | **+18.72%** | **+24.63%** | **+56.00%** | **+57.77%** | — |
+| **Geomean vs `mimalloc`** | — | — | **+4.98%** | **+31.40%** | **+32.90%** | — |
 
 ## Compatibility
 
