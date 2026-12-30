@@ -199,7 +199,7 @@ FA_ALL_OPT=1 FA_POOL_GB=-1 \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-This example uses THP. To reproduce the earlier preset used through Exp 42, add `FA_CB_SKIP=0 FA_CHART_BATCH=0`. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
+This example uses THP. To reproduce the Exp 43 baseline, add `FA_AC_BLEND=0 FA_AC_NURBS=0`. For the earlier baseline through Exp 42, also add `FA_CB_SKIP=0 FA_CHART_BATCH=0`. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
 
 ### Vanilla (glibc)
 

@@ -84,7 +84,7 @@ Use `FA_TL_SEEK=2 FA_STATS=2` for a shadow check. This mode compares the predict
 
 ## Collector arm blending
 
-`FA_AC_BLEND` is an opt-in experiment for the recognized Linux 2.1.28 headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. The two presets leave it off. It can run independently of the target search experiment `FA_AC_RELAXED`.
+`FA_ALL_OPT=1` requests `FA_AC_BLEND=2` on the recognized Linux 2.1.28 headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. It can run independently of the target search experiment `FA_AC_RELAXED`.
 
 When an arm acquires a target, the game prepares two temporary arrays of `N` rows, where `N` is the larger of the two angle counts. Each row accumulates angles from the start of each line. The selector reads only the first `K` rows, where `K` is the smaller of the two lengths divided by their respective steps, rounded down after single-precision division and clamped to at least one. After the search the game can move the winning index back before reading the final distance. With a positive minimum retraction count that index stays inside the same prefix. For a single row the only possible winner is zero.
 
@@ -98,7 +98,7 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 
 ## Collector arm splines
 
-`FA_AC_NURBS` targets `AngularUniformSegmentedLine::fromNURBS` in Linux 2.1.28 headless build 88205. The installer checks the ELF build ID, symbol sizes and positions, and fingerprints the full conversion, basis and derivative functions. Both presets leave it off. This experiment and `FA_AC_BLEND` change different stages of collector retargeting.
+`FA_AC_NURBS` targets `AngularUniformSegmentedLine::fromNURBS` in Linux 2.1.28 headless build 88205. The installer checks the ELF build ID, symbol sizes and positions, and fingerprints the full conversion, basis and derivative functions. `FA_ALL_OPT=1` requests `FA_AC_NURBS=1`. It operates independently of `FA_AC_BLEND` at a different stage of collector retargeting.
 
 Mode `1` validates the curve once per conversion. It accepts 3–64 finite, bounded control points and a normalized quadratic knot vector with triple endpoints and strictly increasing spans of at least 1e−12. The conversion frame holds the validated count. Nothing is cached between calls. Unsupported curves, rounding modes other than nearest, and samples outside the open interval (0, 1) use the native loops.
 

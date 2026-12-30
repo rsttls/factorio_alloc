@@ -136,7 +136,7 @@ For an offline gameplay comparison, build the library with `make` and pass a Lin
 ./tests/ac_blend.sh /path/to/factorio
 ```
 
-The scenario supplies three kinds of asteroid chunks in waves to a single collector. It compares every inventory change by tick, item and count with unmodified Factorio. It requires both zero and partial extension coverage, and runs the shadow check alongside `FA_AC_RELAXED=3` to catch conflicts between the hooks. It checks spline shadow mode with `FA_SYM=0`, live splines alone and live splines with `FA_ALL_OPT=1 FA_AC_BLEND=2`. The temporary mod, scenario and logs are removed on exit.
+The scenario supplies three kinds of asteroid chunks in waves to a single collector. It compares every inventory change by tick, item and count with unmodified Factorio. It requires both zero and partial extension coverage, and runs the shadow check alongside `FA_AC_RELAXED=3` to catch conflicts between the hooks. It checks spline shadow mode with `FA_SYM=0` and live splines alone. It verifies that `FA_ALL_OPT=1` activates `FA_AC_BLEND=2` and `FA_AC_NURBS=1` with and without `FA_RELAXED=1`, then disables each feature independently. The temporary mod, scenario and logs are removed on exit.
 
 ## Optional headless radar check
 

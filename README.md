@@ -2,7 +2,7 @@
 
 > **Experimental branch (`2.1.28-experiemental`) targeting Factorio 2.1.28 on x86-64 Linux.** For general use on other versions, see [main](https://github.com/rsttls/factorio_alloc/tree/main). For the stable Factorio 2.1.28 preset, see [2.1.28](https://github.com/rsttls/factorio_alloc/tree/2.1.28).
 >
-> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It now includes `FA_CB_SKIP=3` and `FA_CHART_BATCH=1` on supported builds. Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching enabled.
+> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes `FA_CB_SKIP=3`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2` and `FA_AC_NURBS=1` on supported builds. Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -28,16 +28,17 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-The Intel and AMD comparisons against `main` used the **previous preset**. To select those settings today, use `FA_ALL_OPT=1 FA_CB_SKIP=0 FA_CHART_BATCH=0`. Across four saves the previous preset improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
+The Intel and AMD comparisons against `main` used the **previous preset**. To select those settings today, use `FA_ALL_OPT=1 FA_CB_SKIP=0 FA_CHART_BATCH=0 FA_AC_BLEND=0 FA_AC_NURBS=0`. Across four saves the previous preset improved UPS over an optimized `main` configuration by **7.73% on Intel** and **9.98% on AMD** (geometric means).
 
-The current preset includes two additions measured separately against that baseline. Their gains cannot be added to predict the combined result.
+Experiments 28 and 41 measured each addition separately against that baseline. Experiment 43 measured both collector optimizations together with CB skipping and chart batching already enabled. Their gains cannot be added to predict the combined result.
 
 | Addition | Intel | AMD | Experiment |
 |---|---:|---:|---:|
 | `FA_CB_SKIP=3` | +7.72% | +6.83% | 28 |
 | `FA_CHART_BATCH=1` | +0.81% | +1.31% | 41 |
+| `FA_AC_BLEND=2 FA_AC_NURBS=1` | +1.46% | +1.36% | 43 |
 
-The optional `FA_EN_LAZY=3` gained **0.61% on Intel** and **0.41% on AMD** when tested separately. The earlier relaxed configuration with `FA_EN_LAZY=3` gained **11.24% on Intel** and **9.86% on AMD** over the previous preset (Exps 27–29). To reproduce it, use `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3 FA_CHART_BATCH=0`.
+The optional `FA_EN_LAZY=3` gained **0.61% on Intel** and **0.41% on AMD** when tested separately. The earlier relaxed configuration with `FA_EN_LAZY=3` gained **11.24% on Intel** and **9.86% on AMD** over the previous preset (Exps 27–29). To reproduce it, use `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3 FA_CHART_BATCH=0 FA_AC_BLEND=0 FA_AC_NURBS=0`.
 
 See [EXPERIMENTS.md](EXPERIMENTS.md) for the complete 4-save experiment log and [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the earlier allocator comparison against glibc and mimalloc.
 
@@ -122,9 +123,7 @@ On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTER
 
 For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
 
-For Space Age asteroid collectors, `FA_AC_BLEND=3 FA_STATS=2` checks how many arm blend rows the game needs. Use `1` for fully retracted arms or `2` to include partially extended arms. Both presets leave it off. See [collector arm blending](docs/INTERNALS.md#collector-arm-blending).
-
-`FA_AC_NURBS=1` computes the [collector arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together on Linux 2.1.28 headless. Use `FA_AC_NURBS=2 FA_STATS=2` to compare against Factorio without changing its results. It works with or without `FA_AC_BLEND` and stays off in both presets.
+For Space Age asteroid collectors on Linux 2.1.28 headless, `FA_ALL_OPT=1` limits [blend rows](docs/INTERNALS.md#collector-arm-blending) for fully retracted and partially extended arms (`FA_AC_BLEND=2`) and computes [arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together (`FA_AC_NURBS=1`). Set either flag to `0` to disable it independently. Use `FA_AC_BLEND=3 FA_AC_NURBS=2 FA_STATS=2` to check both predictions against Factorio.
 
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 

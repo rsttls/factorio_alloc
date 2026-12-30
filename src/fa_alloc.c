@@ -77,9 +77,9 @@ static int ensure_init(void) {
         cfg_cn_opt       = target_proc ? env_flag("FA_CN_OPT", 0) : 0;
         cfg_ln_opt       = target_proc ? env_flag("FA_LN_OPT", 0) : 0;
         cfg_ac_opt       = target_proc ? env_flag("FA_AC_OPT", 0) : 0;
-        cfg_ac_blend = target_proc ? env_flag("FA_AC_BLEND", 0) : 0;
+        cfg_ac_blend     = target_proc ? env_flag("FA_AC_BLEND", cfg_all_opt ? 2 : 0) : 0;
         if (cfg_ac_blend < 0 || cfg_ac_blend > 3) cfg_ac_blend = 0;
-        cfg_ac_nurbs = target_proc ? env_flag("FA_AC_NURBS", 0) : 0;
+        cfg_ac_nurbs     = target_proc ? env_flag("FA_AC_NURBS", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_ac_nurbs < 0 || cfg_ac_nurbs > 2) cfg_ac_nurbs = 0;
         cfg_ac_relaxed   = target_proc ? env_flag("FA_AC_RELAXED", 0) : 0;
         if (cfg_ac_relaxed < 0 || cfg_ac_relaxed > 5) cfg_ac_relaxed = 0;

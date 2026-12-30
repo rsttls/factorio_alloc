@@ -13,6 +13,7 @@ At exit, look for the following fields on standard error.
 - `all=1` confirms the `FA_ALL_OPT` preset was requested. Check each feature separately for overrides and installation failures.
 - `rel=1` confirms the `FA_RELAXED` self-deterministic preset was requested.
 - With `FA_ALL_OPT=1`, look for `cbsk=3(on=1)` and `chart=1(on=1)`. CB skipping needs an active `FA_CB_OPT` hook. Chart batching requires BMI2 and the supported Linux 2.1.28 headless build.
+- On the supported Linux 2.1.28 headless build, `FA_ALL_OPT=1` should report `acb=2(on=1) acn=1(on=1)`. Use `FA_STATS=2` to check for collector activity in `[FA AC_BLEND]` and `[FA AC_NURBS]`.
 - Adding `FA_RELAXED=1` changes the expected skip mode to `cbsk=1(on=1)` and enables `eols=7(on=1,p=64)`.
 - `enlz=3(on=1)` reports `FA_EN_LAZY` configuration and activation.
 - `sym=1(20000 funcs)` for the requested function grouping mode and number of loaded function symbols.

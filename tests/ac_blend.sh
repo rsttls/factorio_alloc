@@ -61,21 +61,22 @@ script.on_event(defines.events.on_tick, function(e)
 end)
 EOF
 
-for variant in vanilla blend3 blend1 blend2 shadow live combined; do
+for variant in vanilla blend3 blend1 blend2 shadow live preset relaxed no_blend no_nurbs; do
     mode=0
     nurbs=0
     opts=("LD_PRELOAD=$lib" FA_POOL_GB=-1 FA_STATS=2)
     case "$variant" in
         vanilla) opts=() ;;
-        blend3) mode=3; opts+=(FA_AC_RELAXED=3) ;; # also wraps the target function entry
-        blend1) mode=1 ;;
-        blend2) mode=2 ;;
-        shadow) nurbs=2; opts+=(FA_SYM=0) ;;
-        live) nurbs=1 ;;
-        combined) nurbs=1; mode=2; opts+=(FA_ALL_OPT=1) ;;
+        blend3) mode=3; opts+=(FA_AC_BLEND=3 FA_AC_RELAXED=3) ;; # also wraps the target function entry
+        blend1) mode=1; opts+=(FA_AC_BLEND=1) ;;
+        blend2) mode=2; opts+=(FA_AC_BLEND=2) ;;
+        shadow) nurbs=2; opts+=(FA_AC_NURBS=2 FA_SYM=0) ;;
+        live) nurbs=1; opts+=(FA_AC_NURBS=1) ;;
+        preset) nurbs=1; mode=2; opts+=(FA_ALL_OPT=1) ;;
+        relaxed) nurbs=1; mode=2; opts+=(FA_ALL_OPT=1 FA_RELAXED=1) ;;
+        no_blend) nurbs=1; opts+=(FA_ALL_OPT=1 FA_AC_BLEND=0) ;;
+        no_nurbs) mode=2; opts+=(FA_ALL_OPT=1 FA_AC_NURBS=0) ;;
     esac
-    if (( mode )); then opts+=("FA_AC_BLEND=$mode"); fi
-    if (( nurbs )); then opts+=("FA_AC_NURBS=$nurbs"); fi
     log="$tmp/run$variant.log"
     if ! timeout 90 env -i HOME="$tmp" PATH="$PATH" "${opts[@]}" \
         "$root/bin/x64/factorio" --config "$tmp/config.ini" --mod-directory "$tmp/mods" \
@@ -86,6 +87,9 @@ for variant in vanilla blend3 blend1 blend2 shadow live combined; do
     fi
     sed -n 's/^.*ACITEM /ACITEM /p' "$log" >"$tmp/events$variant"
     [[ -s "$tmp/events$variant" ]]
+    if [[ $variant != vanilla ]]; then
+        grep -Fq "acb=$mode(on=$((mode != 0))) acn=$nurbs(on=$((nurbs != 0)))" "$log"
+    fi
     if (( mode )); then
         grep -F '[FA AC_BLEND]' "$log"
         grep -Eq "^\[FA AC_BLEND\] mode=$mode on=1 .*fallback=0 zero=[1-9].*trimmed=[1-9].* skipped=[1-9].* mism=0$" "$log"
