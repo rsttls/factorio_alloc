@@ -163,7 +163,9 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
         }
 
         if (diag) win_stat_visits++;
-        if (ins_policy == INSM_POL_OFF) {
+        if (ins_policy == EOL_INS_LAB) {
+            fa_ins_lab_update((uint8_t *)cur - 0xb8, iter_ptr, upd);
+        } else if (ins_policy == INSM_POL_OFF) {
             upd((uint8_t *)cur - 0xb8);
         } else {
             uint8_t *e = (uint8_t *)cur - 0xb8;
@@ -200,6 +202,10 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
         w4 = w_new;
     }
     return count;
+}
+
+static uint32_t fa_eol_inserter_win_lab(void *s, void **it) {
+    return eol_win_inserter_k4_impl(s, it, 1, 1, 0, EOL_INS_LAB, 0);
 }
 
 static uint32_t fa_eol_inserter_win_k4(void *s, void **it)    { return eol_win_inserter_k4_impl(s, it, 0, 0, 0, INSM_POL_OFF, 0); }

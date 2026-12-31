@@ -315,6 +315,11 @@ static int   cfg_eol_win      = 0; // 0=off, 1=K4, 2=K6, 3=state1, 4=2hop, 5=all
 static int   eol_win_active   = 0;
 static int   cfg_ins_motion   = 0; // 0=off, 1=both, 2=shadow, 3=drop, 4=pickup
 static int   ins_motion_active = 0;
+static int   cfg_ins_lab; // 0=off, 1=live, 2=shadow
+static int   ins_lab_active, ins_lab_valid;
+static uintptr_t ins_lab_vtable, ins_lab_items;
+static int fa_ins_lab_verify(void);
+static uint32_t fa_eol_inserter_win_lab(void *, void **);
 static uint8_t ins_motion_inactive_reason = 0; // 0=ok/unreq, 1=discover, 2=eol_off, 3=win_inelig, 4=bridge, 5=leg
 
 typedef struct {

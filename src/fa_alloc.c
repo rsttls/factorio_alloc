@@ -87,6 +87,8 @@ static int ensure_init(void) {
         cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
         cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
         cfg_eol_win      = target_proc ? env_flag("FA_EOL_WIN", cfg_all_opt ? 4 : 0) : 0;
+        cfg_ins_lab      = target_proc ? env_flag("FA_INS_LAB", 0) : 0;
+        if (cfg_ins_lab < 0 || cfg_ins_lab > 2) cfg_ins_lab = 0;
         cfg_ins_motion   = target_proc ? env_flag("FA_INS_MOTION", 0) : 0;
         if (cfg_ins_motion < 0 || cfg_ins_motion > 4) cfg_ins_motion = 0;
         cfg_relaxed      = target_proc ? (env_flag("FA_RELAXED", 0) > 0) : 0;
@@ -601,6 +603,7 @@ static void atfork_child(void) {
     fa_eol_dyn_atfork_child();
     eol_sort_atfork_child();
     fa_ins_motion_atfork_child();
+    memset(&ins_lab_stats, 0, sizeof(ins_lab_stats));
     fa_ac_relaxed_atfork_child();
     fa_tl_schedule_atfork_child();
     fa_agt_idle_atfork_child();
@@ -787,6 +790,7 @@ static void on_exit_stats(void) {
         fa_eol_dyn_format_stats(dybuf, sizeof(dybuf));
         if (dybuf[0]) fa_write_stderr(dybuf, strlen(dybuf));
     }
+    if (cfg_stats >= 2 && cfg_ins_lab) fa_ins_lab_report();
     if (cfg_stats >= 2 && cfg_ins_motion > 0) {
         char imbuf[2048];
         fa_ins_motion_format_stats(imbuf, sizeof(imbuf));
@@ -830,7 +834,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -857,7 +861,7 @@ static void on_exit_stats(void) {
         (unsigned long)scout_stat_resyncs, eol_detour_active,
         cfg_eol_opt, eol_opt_count, (unsigned)cfg_eol_mask,
         cfg_eol_win, eol_win_active,
-        cfg_ins_motion, ins_motion_active,
+        cfg_ins_motion, ins_motion_active, cfg_ins_lab, ins_lab_active,
         cfg_ac_relaxed, ac_relaxed_active,
         cfg_ac_blend, ac_blend_active,
         cfg_ac_nurbs, ac_nurbs_active,

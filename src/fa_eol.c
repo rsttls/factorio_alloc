@@ -1605,6 +1605,10 @@ static void install_eol_opt_detours(void) {
                         fn = imfn;
                         eol_win_active = 1;
                         try_insm = 1;
+                    } else if (ins_lab_valid && !cfg_ins_motion && cfg_eol_opt == 2 &&
+                               (cfg_eol_win == 4 || cfg_eol_win == 5)) {
+                        fn = (void *)&fa_eol_inserter_win_lab;
+                        eol_win_active = 1;
                     } else {
                         void *wfn = eol_win_pick_fn(i);
                         if (wfn) { fn = wfn; eol_win_active = 1; }
@@ -1662,6 +1666,7 @@ static void install_eol_opt_detours(void) {
                 }
             }
             int installed = install_eol_one_bridge(&br[i], fn);
+            if (installed && fn == (void *)&fa_eol_inserter_win_lab) ins_lab_active = 1;
             if (try_insm) {
                 if (installed) ins_motion_active = 1;
                 else           ins_motion_inactive_reason = 4U;
