@@ -4,6 +4,12 @@
 
 This branch targets Factorio 2.1.28 on x86-64 Linux. It shares the core allocator, executable remapping and control behavior prefetching with `main`. All optional optimizations are off by default on `2.1.28-experiemental`; setting [`FA_ALL_OPT=1`](CONFIGURATION.md#optional-features-vanilla-exact) enables the verified `2.1.28` preset (with automatic CPUID-based `FA_CB_OPT=1` on Intel and `FA_CB_OPT=2` on AMD).
 
+## Executable identification
+
+The x86-64 Steam and headless executables both report version 2.1.28 build 88205. The Steam launcher at `bin/x64/factorio` selects `bin/x64_/factorio` on x86-64. The allocator reads the main executable's GNU build ID from mapped ELF notes. Steam groups an eight-byte-aligned GNU property with four-byte-aligned notes. The parser advances by each padded record size.
+
+Hooks that require a known build ID accept the verified Steam and headless IDs only. They still check the relevant symbols and instructions. The NURBS, collector fanout and orbital slot hooks compare full functions against fingerprints specific to the detected build because relative addresses differ. A missing ID, a different ID or a failed code check leaves the affected hook off.
+
 ## Core allocator
 
 - **Unified virtual pool.** Reserves up to 128 GiB of virtual address space for Factorio, with lazy 1 GiB HugeTLB backing at the front and seamless overflow into 2 MiB THP. Allocations that exceed the pool can use a separate `mmap` fallback.
@@ -70,7 +76,7 @@ With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` i
 
 ## Inserter belt lookups
 
-`FA_TL_SEEK` is opt-in and independent of `FA_TL_SCHEDULE` and `FA_EOL_WIN`. The installer checks the Linux 2.1.28 headless build ID, the size of `Inserter::update` and the instructions at all five sites. An unsupported build keeps the original code. The flag `tl_seek=1(on=1)` confirms live installation.
+`FA_TL_SEEK` is opt-in and independent of `FA_TL_SCHEDULE` and `FA_EOL_WIN`. The installer checks the Linux 2.1.28 Steam or headless build ID, the size of `Inserter::update` and the instructions at all five sites. An unsupported build keeps the original code. The flag `tl_seek=1(on=1)` confirms live installation.
 
 Mode `1` finds the first item at or beyond the pickup range's lower bound on either lane, including the burner fuel search. It also shortens the separate position lookup for an already selected item. Factorio still handles the upper bound, item priority, filters, lane wakeups and pickup. Searches on lines with fewer than eight items, searches already at the first item and position lookups below index eight stay native.
 
@@ -84,7 +90,7 @@ Use `FA_TL_SEEK=2 FA_STATS=2` for a shadow check. This mode compares the predict
 
 ## Collector arm blending
 
-`FA_ALL_OPT=1` requests `FA_AC_BLEND=2` on the recognized Linux 2.1.28 headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. It can run independently of the target search experiment `FA_AC_RELAXED`.
+`FA_ALL_OPT=1` requests `FA_AC_BLEND=2` on a recognized Linux 2.1.28 Steam or headless build. It checks the ELF build ID, symbol size and instruction patterns in `AsteroidCollectorArm::setAsteroidChunkTarget`. It can run independently of the target search experiment `FA_AC_RELAXED`.
 
 When an arm acquires a target, the game prepares two temporary arrays of `N` rows, where `N` is the larger of the two angle counts. Each row accumulates angles from the start of each line. The selector reads only the first `K` rows, where `K` is the smaller of the two lengths divided by their respective steps, rounded down after single-precision division and clamped to at least one. After the search the game can move the winning index back before reading the final distance. With a positive minimum retraction count that index stays inside the same prefix. For a single row the only possible winner is zero.
 
@@ -98,7 +104,7 @@ Use `FA_AC_BLEND=3 FA_STATS=2` to check the mode 2 prediction after the native s
 
 ## Collector arm splines
 
-`FA_AC_NURBS` targets `AngularUniformSegmentedLine::fromNURBS` in Linux 2.1.28 headless build 88205. The installer checks the ELF build ID, symbol sizes and positions, and fingerprints the full conversion, basis and derivative functions. `FA_ALL_OPT=1` requests `FA_AC_NURBS=1`. It operates independently of `FA_AC_BLEND` at a different stage of collector retargeting.
+`FA_AC_NURBS` targets `AngularUniformSegmentedLine::fromNURBS` in Linux 2.1.28 build 88205 (Steam and headless). The installer checks the ELF build ID, symbol sizes and positions, and fingerprints the full conversion, basis and derivative functions. `FA_ALL_OPT=1` requests `FA_AC_NURBS=1`. It operates independently of `FA_AC_BLEND` at a different stage of collector retargeting.
 
 Mode `1` validates the curve once per conversion. It accepts 3–64 finite, bounded control points and a normalized quadratic knot vector with triple endpoints and strictly increasing spans of at least 1e−12. The conversion frame holds the validated count. Nothing is cached between calls. Unsupported curves, rounding modes other than nearest, and samples outside the open interval (0, 1) use the native loops.
 
@@ -108,7 +114,7 @@ Mode `2` runs after Factorio computes both results and compares all four doubles
 
 ## Orbital cargo slots
 
-`FA_ORBIT_SLOTS=1` caches `SpacePlatformRequestsCache::getUsedSlotCount` at the two calls inside `OrbitalLogistics::canLaunchMixedRocket`. The Linux 2.1.28 headless installer checks the build ID, all three function fingerprints and both call targets. Slot counts depend on the item stack sizes, which are fixed during one `OrbitalLogistics::update`. Each update starts with an empty cache. Calls outside the update, nested updates and competing threads use native counts.
+`FA_ORBIT_SLOTS=1` caches `SpacePlatformRequestsCache::getUsedSlotCount` at the two calls inside `OrbitalLogistics::canLaunchMixedRocket`. The installer checks the build ID, all three function fingerprints and both call targets. Slot counts depend on the item stack sizes, which are fixed during one `OrbitalLogistics::update`. Each update starts with an empty cache. Calls outside the update, nested updates and competing threads use native counts.
 
 Each entry owns byte copies of the two logistic point ranges and the additional cargo range. A hit requires the same logistic point, the same three lengths and identical contents, including quality and quantity. The table has 16 buckets with separate entries for empty and nonempty cargo. Collisions evict an entry. Fewer than eight or more than 640 combined records bypass the cache. Factorio computes every miss and handles all subsequent launch decisions.
 
@@ -116,7 +122,7 @@ Each entry owns byte copies of the two logistic point ranges and the additional 
 
 ## Collector fanout
 
-`FA_AC_FANOUT` targets the ordered collector loop in `CreateAsteroidChunkEffectItem::applyInternal` on Linux 2.1.28 headless. Enable it independently of the arm and spline options. The hook requires AVX2, the expected build ID, matching function fingerprints and call targets. Fast-math builds skip installation.
+`FA_AC_FANOUT` targets the ordered collector loop in `CreateAsteroidChunkEffectItem::applyInternal` on Linux 2.1.28 (Steam and headless). Enable it independently of the arm and spline options. The hook requires AVX2, the expected build ID, matching function fingerprints and call targets. Fast-math builds skip installation.
 
 Mode `1` snapshots the ordered collector pointers, centers and quality-adjusted squared radii for **one effect**. The first offset always walks the tree. Subsequent offsets in this function only generate a position, read asteroid motion, append a chunk and offer it to collectors. The code reads the new chunk and platform velocity again after each append because the vector can relocate. The last offset releases the scratch space. A later impact always rebuilds it, including a same-tick replacement with identical tree size. Nested calls, busy scratch, changed tree bounds and counts outside 4–2,048 use Factorio’s loop.
 
@@ -126,7 +132,7 @@ The projection uses four doubles per vector, a scalar tail and separate multiply
 
 ## Chart batching
 
-`FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.
+`FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 (Steam and headless). Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.
 
 - **Submission** walks the current set of regularly charted chunks in order. A 32-entry window prefetches the two sparse grids. A pending request stays pending. For a known subchart with an existing priority bucket and room at its tail, the code sets the request bit and appends the coordinates. Factorio handles shared charts, missing entries, new priorities and storage growth.
 - **Drain** starts at the front of a bucket with at least eight requests. A 16-entry window looks ahead, then checks each chunk in order. Only a strictly older change tick permits the fast path. It writes the current tick to the subchart, clears the request bit and advances the queue. Equality, a missing chunk or a changed chunk ends the batch. Factorio handles the last item, bucket deletion, iterator changes, actual redraws, callbacks and work limits. No pending queue or chunk pointers are cached across ticks.
@@ -137,7 +143,7 @@ Use `1` for both paths, `3` for submission only or `4` for draining only. With `
 
 ## Pollution prefetch
 
-`FA_POLLUTION_PREFETCH=1` observes the diffusion branch of `Surface::update` on Linux 2.1.28 headless. The installer checks the build ID, symbol sizes, instructions and activation call before patching. The hook runs after the game decides to diffuse pollution. Factorio still does all absorption, neighbor creation, arithmetic, activation and random draws in native order.
+`FA_POLLUTION_PREFETCH=1` observes the diffusion branch of `Surface::update` on Linux 2.1.28 (Steam and headless). The installer checks the build ID, symbol sizes, instructions and activation call before patching. The hook runs after the game decides to diffuse pollution. Factorio still does all absorption, neighbor creation, arithmetic, activation and random draws in native order.
 
 Each surface rotates through 64 lists. On the first visit the hook records the current node and four neighbor addresses from the live chunk grid. On the next rotation it issues x86 prefetch hints 12 positions ahead. It rebuilds changed positions and refreshes one stripe of otherwise stable entries per rotation. It only uses old addresses as integer identities and prefetch operands. Removing a chunk or reusing its address can waste a hint, but cannot select a neighbor or skip an update.
 
@@ -151,7 +157,7 @@ With `FA_STATS=2`, look for `[FA POLLUTION_PREFETCH] on=1`. This indicates that 
 
 ### Experimental radar queue
 
-`FA_RADAR_QUEUE` is off in both presets. It requires the recognized Linux 2.1.28 headless build, BMI2 and scan mode 4. The queue only selects the sector. Factorio still handles chart requests, sharing and events.
+`FA_RADAR_QUEUE` is off in both presets. It requires a recognized Linux 2.1.28 Steam or headless build, BMI2 and scan mode 4. The queue only selects the sector. Factorio still handles chart requests, sharing and events.
 
 The cache holds up to 256 squares (about 3.7 MiB) keyed by chart, surface, center and radius. Each heap orders chunks by last charted tick and original ring rank. Cached ticks are lower bounds while charting advances. Refreshing a stale minimum and repeating until the minimum is current gives the same tie winner as a full scan. Pending minima move out of the heap until their live request bits clear. The search reads current grid and request storage every time.
 

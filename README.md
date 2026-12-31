@@ -97,6 +97,8 @@ realpath libfactorio_alloc.so
 
 ### Steam
 
+The x86-64 Steam and headless releases of Factorio 2.1.28 (build 88205) have different ELF build IDs. The library detects each automatically. With `FA_ALL_OPT=1 FA_STATS=1`, check for `acb=2(on=1)`, `acn=1(on=1)` and, on BMI2 CPUs, `chart=1(on=1)`. See [local compatibility tests](tests/README.md#linux-build-compatibility).
+
 Open Factorio's properties in your Steam library and enter the following under **Launch Options** for the vanilla-exact preset (auto-selects `FA_CB_OPT=1` on Intel and `FA_CB_OPT=2` on AMD):
 
 ```bash
@@ -113,9 +115,9 @@ Replace `/absolute/path/to/` with the actual location of the library. If Steam L
 
 Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
-`FA_ALL_OPT=1` enables [chart batching](docs/INTERNALS.md#chart-batching) for base Factorio and Space Age on the supported Linux 2.1.28 headless build with BMI2. Use `FA_CHART_BATCH=2 FA_STATS=2` to check predictions against Factorio, `FA_CHART_BATCH=5` to isolate lookahead with native queue handling, or `FA_CHART_BATCH=0` to disable it.
+`FA_ALL_OPT=1` enables [chart batching](docs/INTERNALS.md#chart-batching) for base Factorio and Space Age on a supported Linux 2.1.28 Steam or headless build with BMI2. Use `FA_CHART_BATCH=2 FA_STATS=2` to check predictions against Factorio, `FA_CHART_BATCH=5` to isolate lookahead with native queue handling, or `FA_CHART_BATCH=0` to disable it.
 
-On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on the supported Linux 2.1.28 headless build. Both presets leave it off. Allow at least 64 ticks for the first pass.
+On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on a supported Linux 2.1.28 Steam or headless build. Both presets leave it off. Allow at least 64 ticks for the first pass.
 
 For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
 
@@ -123,7 +125,7 @@ On rocket-heavy Space Age saves, try `FA_ORBIT_SLOTS=1` to reuse [cargo slot cou
 
 For Space Age platforms with many collectors, `FA_AC_FANOUT=1` tests [new chunks against collectors](docs/INTERNALS.md#collector-fanout) four at a time on AVX2 CPUs. This experiment is opt-in. Use `FA_AC_FANOUT=2 FA_STATS=2` to compare each offer against Factorio.
 
-For Space Age asteroid collectors on Linux 2.1.28 headless, `FA_ALL_OPT=1` limits [blend rows](docs/INTERNALS.md#collector-arm-blending) for fully retracted and partially extended arms (`FA_AC_BLEND=2`) and computes [arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together (`FA_AC_NURBS=1`). Set either flag to `0` to disable it independently. Use `FA_AC_BLEND=3 FA_AC_NURBS=2 FA_STATS=2` to check both predictions against Factorio.
+For Space Age asteroid collectors on Linux 2.1.28 (Steam and headless), `FA_ALL_OPT=1` limits [blend rows](docs/INTERNALS.md#collector-arm-blending) for fully retracted and partially extended arms (`FA_AC_BLEND=2`) and computes [arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together (`FA_AC_NURBS=1`). Set either flag to `0` to disable it independently. Use `FA_AC_BLEND=3 FA_AC_NURBS=2 FA_STATS=2` to check both predictions against Factorio.
 
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 
@@ -135,7 +137,7 @@ From your Factorio installation directory:
 FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so ./bin/x64/factorio
 ```
 
-For headless servers, append your usual server arguments. Add `FA_STATS=1` before the command to see which optimizations activated.
+The separate graphical standalone build has not been verified. Hooks that require a recognized build ID stay off on unknown executables. For headless servers, append your usual server arguments. Add `FA_STATS=1` before the command to see which optimizations activated.
 
 ### Removing falloc
 
