@@ -1412,3 +1412,41 @@ Benchmarked the three new opt-in experiments on `fc2b59d` (`a89eae3`, `f3dc42c`,
 - **Notes:** AMD rep ranges overlap for `FA_ORBIT_SLOTS=1` vs `base` on `dmb_abucnasty` (`109.46/110.48` vs `109.92/109.31`) and `Megabase_600` (`121.10/119.74` vs `120.34/120.18`).
 - **Stage C:** Skipped because only `FA_ORBIT_SLOTS=1` finished positive on both CPUs.
 - **Verdict: CORRECT & VANILLA-EXACT, KEEP ALL OPT-IN.** `FA_ORBIT_SLOTS=1` is the sole winner (`+0.59%` Intel / `+0.04%` AMD geomean; `+2.15%` Intel `abucnasty`), modest overall. `FA_AC_FANOUT=1` regressed overall (`-0.79%` Intel / `-0.30%` AMD) despite small AMD space-save gains (`clux +0.27%`, `8M-prom +0.78%`). `FA_CHART_BATCH=5` regressed vs `FA_ALL_OPT=1`'s `FA_CHART_BATCH=1` (`-0.34%` Intel / `-0.61%` AMD, `8M-ammo -1.59% / -2.42%`), confirming that batching/draining—not prefetching alone—drives the `FA_CHART_BATCH=1` speedup.
+
+---
+
+## Exp 46 — `FA_INS_LAB=1/2` (5 Saves)
+
+Benchmarked the new opt-in inserter-to-lab rejection shortcut on `fd4a725` (`79e1925`, `a6f3cbf`, `fd4a725`) on top of `FA_ALL_OPT=1` across all 5 saves.
+
+- **Stage A — Shadow & Counter Diagnostics (Intel, `1×500`, `FA_ALL_OPT=1 FA_STATS=2`, `20261231T193402Z-340d641d8e91`, 10/10 complete, exit 0):**
+  - **`FA_INS_LAB=2` (shadow):** `valid=1 on=1`, `mism=0 bad=0x0` across **366,342** checks across all 5 saves.
+  - **`FA_INS_LAB=1` (live counters):** `valid=1 on=1`, identical `visits`, `skipped == candidates`, whole-save checksums matched shadow/native on all 5 saves.
+
+| Save | `visits` | `candidates` (%) | Shadow `checks` (`mism` / `bad`) | Live `skipped` | Live `writes` |
+|---|---:|---:|---:|---:|---:|
+| `clux-5M-prom-106` | 4,065,662 | 266,746 (`6.56%`) | 266,746 (`0` / `0x0`) | 266,746 | 532,797 |
+| `mrx8024-8M-ammo` | 2,012,787 | 66,615 (`3.31%`) | 66,615 (`0` / `0x0`) | 66,615 | 130,720 |
+| `dmb_abucnasty` | 2,637,326 | 20,752 (`0.79%`) | 20,752 (`0` / `0x0`) | 20,752 | 41,504 |
+| `mrx8024-8M-prom` | 5,337,093 | 11,285 (`0.21%`) | 11,285 (`0` / `0x0`) | 11,285 | 21,431 |
+| `Megabase_600_Nauvis_done` | 2,342,628 | 944 (`0.04%`) | 944 (`0` / `0x0`) | 944 | 1,888 |
+
+- **Stage B — Live Performance (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261231T193836Z-cc199032f867`, 40/40 complete, exit 0):**
+  - **Checksums (`1500` ticks, 40/40 vanilla-exact, `Intel == AMD`):** `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+
+| Server | Save | `base` (`FA_ALL_OPT=1`) | `FA_INS_LAB=1` (Δ% / CV%) |
+|---|---|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 188.37 | 188.61 (`+0.13%` / `0.02%`) |
+| Intel | `clux-5M-prom-106` | 106.90 | 105.74 (`-1.08%` / `0.11%`) |
+| Intel | `dmb_abucnasty` | 162.89 | 162.58 (`-0.19%` / `0.00%`) |
+| Intel | `mrx8024-8M-ammo` | 218.16 | 217.34 (`-0.37%` / `0.04%`) |
+| Intel | `mrx8024-8M-prom` | 71.41 | 71.29 (`-0.16%` / `0.10%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`-0.34%`** |
+| AMD | `Megabase_600_Nauvis_done` | 121.87 | 121.35 (`-0.42%` / `0.01%`) |
+| AMD | `clux-5M-prom-106` | 69.12 | 68.24 (`-1.27%` / `0.35%`) |
+| AMD | `dmb_abucnasty` | 108.87 | 109.52 (`+0.60%` / `0.76%`) |
+| AMD | `mrx8024-8M-ammo` | 147.46 | 147.10 (`-0.24%` / `0.05%`) |
+| AMD | `mrx8024-8M-prom` | 46.81 | 46.54 (`-0.57%` / `0.29%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`-0.39%`** |
+
+- **Verdict: CORRECT & VANILLA-EXACT, KEEP OPT-IN (OFF).** Shadow verification passed cleanly (`366,342` checks, `mism=0 bad=0x0`) and live mode matched vanilla checksums on all 40/40 runs across both CPUs. However, `FA_INS_LAB=1` regressed slightly on both CPUs (`-0.34%` Intel / `-0.39%` AMD geomean), with the largest slowdown on `clux-5M-prom-106` (`-1.08%` / `-1.27%`), the save with the highest candidate rate (`6.56%`). The per-visit guard checks and connector tick stores (~2 writes per skipped visit) cost slightly more than Factorio's native update path.
