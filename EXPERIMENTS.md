@@ -1545,3 +1545,53 @@ Benchmarked the opt-in SSE2 inserter motion fast path (`src/fa_ins_motion.c`) on
 | **AMD** | **Geomean (5 saves)** | — | **`+0.15%`** | **`-0.05%`** | **`+0.11%`** |
 
 - **Verdict: CORRECT & VANILLA-EXACT, NEUTRAL / KEEP OPT-IN.** Shadow verification passed (`7,309,904` verified checks, `unv=0 mm=0`) and all 80/80 live runs matched vanilla checksums (`Intel == AMD`). However, performance is flat on Intel (`-0.01%` / `-0.02%` / `-0.00%`) and within noise on AMD (`+0.15%` / `-0.05%` / `+0.11%`). Keep off in `FA_ALL_OPT`.
+
+---
+
+## Exp 49 — Full-Stack Sweeps: `all_opt` vs `all_opt_max` vs Relaxed Variants (5 Saves)
+
+Benchmarked all positive opt-in gains from `RANKING.md` and Exp 47 stacked on top of `FA_ALL_OPT=1` across all 5 saves on both Intel and AMD in parallel (`2×1500`, `FA_STATS=0`).
+
+- **Extra flags in `all_opt_max` (all 9 vanilla-exact):** `FA_CRAFT_FLOW=1 FA_CRAFT_ITEMS=1 FA_CRAFT_STEP=1 FA_EN_LAZY=3 FA_RADAR_QUEUE=1 FA_ORBIT_SLOTS=1 FA_REPACK=2 FA_TL_SCHEDULE=1 FA_PACK_21=3`.
+  - Excluded: `FA_COLOC_OPT` (separate branch), `FA_POLLUTION_PREFETCH=1` (Intel `-0.18%`), `FA_CRAFT_OPT=3` (conflicts with `FA_CRAFT_STEP=1`).
+
+- **Stage A — `all_opt` vs `all_opt_max` (`20261231T215756Z-7101ef8d9b69`, 40/40 complete, exit 0, strict checksums):**
+  - **Checksums:** 40/40 **vanilla-exact** (`Intel == AMD`).
+
+| Server | Save | `all_opt` | `all_opt_max` (Δ% / CV%) |
+|---|---|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 188.78 | 193.42 (`+2.46%` / `0.07%`) |
+| Intel | `clux-5M-prom-106` | 106.44 | 108.12 (`+1.58%` / `0.05%`) |
+| Intel | `dmb_abucnasty` | 163.04 | 170.74 (`+4.72%` / `0.17%`) |
+| Intel | `mrx8024-8M-ammo` | 217.87 | 225.70 (`+3.59%` / `0.06%`) |
+| Intel | `mrx8024-8M-prom` | 71.35 | 72.69 (`+1.88%` / `0.08%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+2.84%`** |
+| AMD | `Megabase_600_Nauvis_done` | 120.88 | 122.68 (`+1.48%` / `0.57%`) |
+| AMD | `clux-5M-prom-106` | 68.75 | 69.39 (`+0.94%` / `0.61%`) |
+| AMD | `dmb_abucnasty` | 110.19 | 114.26 (`+3.70%` / `1.11%`) |
+| AMD | `mrx8024-8M-ammo` | 146.98 | 149.12 (`+1.46%` / `0.24%`) |
+| AMD | `mrx8024-8M-prom` | 46.47 | 46.75 (`+0.59%` / `0.01%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+1.63%`** |
+
+- **Stage B — `all_opt_max` vs `all_opt_max_rel` (`+ FA_RELAXED=1`) vs `all_opt_max_rel_s2` (`+ FA_RELAXED=1 FA_EOL_SORT=2`) (`20261231T222508Z-aac67f6e67ae`, 60/60 complete, exit 0, `--allow-checksum-mismatch`):**
+
+| Server | Save | `all_opt_max` | `all_opt_max_rel` (Δ%) | `all_opt_max_rel_s2` (Δ%) |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.22 | 198.70 (`+2.84%`) | 199.73 (`+3.37%`) |
+| Intel | `clux-5M-prom-106` | 108.11 | 110.26 (`+1.99%`) | 111.03 (`+2.70%`) |
+| Intel | `dmb_abucnasty` | 170.98 | 178.24 (`+4.24%`) | 179.35 (`+4.89%`) |
+| Intel | `mrx8024-8M-ammo` | 225.52 | 230.77 (`+2.33%`) | 232.07 (`+2.90%`) |
+| Intel | `mrx8024-8M-prom` | 72.74 | 74.31 (`+2.16%`) | 74.94 (`+3.03%`) |
+| **Intel** | **Geomean (vs `all_opt_max` / vs Exp 44 `glibc`)** | — / **`+57.51%`** | **`+2.71%`** / **`+61.78%`** | **`+3.38%`** / **`+62.83%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.80 | 124.76 (`+1.60%`) | 126.20 (`+2.77%`) |
+| AMD | `clux-5M-prom-106` | 69.23 | 70.15 (`+1.34%`) | 71.37 (`+3.10%`) |
+| AMD | `dmb_abucnasty` | 115.85 | 117.74 (`+1.63%`) | 121.44 (`+4.82%`) |
+| AMD | `mrx8024-8M-ammo` | 148.70 | 149.98 (`+0.86%`) | 152.36 (`+2.45%`) |
+| AMD | `mrx8024-8M-prom` | 46.81 | 47.45 (`+1.36%`) | 47.88 (`+2.29%`) |
+| **AMD** | **Geomean (vs `all_opt_max` / vs Exp 44 `glibc`)** | — / **`+59.93%`** | **`+1.36%`** / **`+62.10%`** | **`+3.08%`** / **`+64.86%`** |
+
+- **Checksum Verification:**
+  - `all_opt_max`: 20/20 **vanilla-exact** (`Intel == AMD`).
+  - `all_opt_max_rel`: 20/20 **self-deterministic** (`Intel == AMD`), matching Exp 44 `ALL_OPT + RELAXED` checksums (`Megabase_600=2816497010`, `clux=676772519`, `abucnasty=737295932`, `8M-ammo=3594836468`, `8M-prom=3263107642`).
+  - `all_opt_max_rel_s2`: matched on `Megabase_600` (`2394598511`), `abucnasty` (`1058768676`), and `8M-ammo` (`1550997685`); expected address-order drift on `clux` and `8M-prom`.
+- **Verdict: STRONG STACKING GAINS.** The 9 extra vanilla-exact flags add **`+2.84%` Intel / `+1.63%` AMD** over `FA_ALL_OPT=1` (`+57.51%` / `+59.93%` vs Exp 44 `glibc`), surpassing the previous `ALL_OPT + RELAXED` preset while staying 100% vanilla-exact. Adding `FA_RELAXED=1` reaches **`+61.78%` Intel / `+62.10%` AMD** self-deterministic (`Intel == AMD`). Peak experimental (`+ FA_EOL_SORT=2`) reaches **`+62.83%` Intel / `+64.86%` AMD** vs `glibc` with address-order drift on 2/5 saves.
