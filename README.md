@@ -119,6 +119,8 @@ On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTER
 
 For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
 
+On rocket-heavy Space Age saves, try `FA_ORBIT_SLOTS=1` to reuse [cargo slot counts](docs/INTERNALS.md#orbital-cargo-slots) during a logistics update. This experiment is opt-in. Use `FA_ORBIT_SLOTS=2 FA_STATS=2` to verify cache hits against Factorio.
+
 For Space Age asteroid collectors on Linux 2.1.28 headless, `FA_ALL_OPT=1` limits [blend rows](docs/INTERNALS.md#collector-arm-blending) for fully retracted and partially extended arms (`FA_AC_BLEND=2`) and computes [arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together (`FA_AC_NURBS=1`). Set either flag to `0` to disable it independently. Use `FA_AC_BLEND=3 FA_AC_NURBS=2 FA_STATS=2` to check both predictions against Factorio.
 
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.

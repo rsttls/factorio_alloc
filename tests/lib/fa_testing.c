@@ -1069,3 +1069,21 @@ FA_TEST_HOOK void fa_test_poll_step(FaPollHistory *h, uint8_t *surface, uint64_t
     out[6] = h->evictions;
     memcpy(out + 7, s->rows[s->used - 1].neighbor, 4 * sizeof(uintptr_t));
 }
+
+FA_TEST_HOOK void fa_test_orbit_begin(OrbitCount native, int mode) {
+    orbit_native = native;
+    cfg_orbit_slots = mode;
+    orbit_enter();
+}
+
+FA_TEST_HOOK void fa_test_orbit_end(void) {
+    orbit_leave();
+}
+
+FA_TEST_HOOK uint32_t fa_test_orbit_count(const uint8_t *point, uintptr_t first, uintptr_t last) {
+    return orbit_count(point, first, last);
+}
+
+FA_TEST_HOOK unsigned long fa_test_orbit_mismatch(void) {
+    return orbit_stats.mismatch;
+}

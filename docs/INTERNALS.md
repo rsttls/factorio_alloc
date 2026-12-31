@@ -106,6 +106,14 @@ At each interior sample only three consecutive points and two differences contri
 
 Mode `2` runs after Factorio computes both results and compares all four doubles by their bit patterns. Use `FA_AC_NURBS=2 FA_STATS=2` and check for `acn=2(on=1)`, nonzero `checks` and zero `mism` in the output. In `[FA AC_NURBS]`, `curves` counts conversions reaching the loop, `rejected` counts unsupported curves and `fallback` counts samples left to Factorio. `live` counts replacements in mode `1`. For timing, use `FA_STATS=0` and hold the blend mode constant.
 
+## Orbital cargo slots
+
+`FA_ORBIT_SLOTS=1` caches `SpacePlatformRequestsCache::getUsedSlotCount` at the two calls inside `OrbitalLogistics::canLaunchMixedRocket`. The Linux 2.1.28 headless installer checks the build ID, all three function fingerprints and both call targets. Slot counts depend on the item stack sizes, which are fixed during one `OrbitalLogistics::update`. Each update starts with an empty cache. Calls outside the update, nested updates and competing threads use native counts.
+
+Each entry owns byte copies of the two logistic point ranges and the additional cargo range. A hit requires the same logistic point, the same three lengths and identical contents, including quality and quantity. The table has 16 buckets with separate entries for empty and nonempty cargo. Collisions evict an entry. Fewer than eight or more than 640 combined records bypass the cache. Factorio computes every miss and handles all subsequent launch decisions.
+
+`FA_ORBIT_SLOTS=2 FA_STATS=2` returns the native result on every hit. Check `[FA ORBIT_SLOTS]` for `on=1`, `hits=checks` with nonzero counts, and `mism=0`. In mode `1`, `hits` counts avoided calls.
+
 ## Chart batching
 
 `FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.

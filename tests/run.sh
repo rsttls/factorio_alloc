@@ -125,6 +125,7 @@ suite_quick() {
     run "ac_relaxed FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ac_relaxed
     run "ac_blend"                            300 libfa_test.so $T -- $B/ac_blend
     run "ac_nurbs"                            300 libfa_test.so $T -- $B/ac_nurbs
+    run "orbit_slots"                         300 libfa_test.so $T -- $B/orbit_slots
     run "tl_seek"                             300 libfa_test.so $T -- $B/tl_seek
     run "chart_batch"                         300 libfa_test.so $T -- $B/chart_batch
     run "pollution_prefetch"                  300 libfa_test.so $T -- $B/pollution_prefetch
@@ -216,6 +217,7 @@ suite_full() {
         run "$lib en_lazy"                        300 $lib $T -- $B/en_lazy
         run "$lib en_sparse"                      300 $lib $T -- $B/en_sparse
         run "$lib ac_nurbs"                       300 $lib $T -- $B/ac_nurbs
+        run "$lib orbit_slots"                    300 $lib $T -- $B/orbit_slots
         run "$lib tl_seek"                        300 $lib $T -- $B/tl_seek
         run "$lib chart_batch"                    300 $lib $T -- $B/chart_batch
         run "$lib pollution_prefetch"             300 $lib $T -- $B/pollution_prefetch
