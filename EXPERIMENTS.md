@@ -1378,3 +1378,37 @@ Benchmarked `2ad95cc` plus the `src/fa_en.c` `fp-contract=off` fix across 5 save
 | **AMD** | **Geomean (5 saves)** | — | **`+24.63%`** | **`+56.00%`** | **`+57.77%` (`+1.14%`)** |
 
 - **Verdict: 100% VANILLA-EXACT `FA_ALL_OPT=1` & SELF-DETERMINISTIC `FA_RELAXED=1`.** The earlier `Megabase_600_Nauvis_done.zip` divergence (`3078175541` vs vanilla `1148020752`) was caused by GCC `-O3 -march=native` contracting `mul` + `add` into FMA in `src/fa_en.c` (`fa_esg_usedemand_impl`). Adding `#pragma GCC optimize("fp-contract=off")` / `#pragma STDC FP_CONTRACT OFF` restored exact vanilla checksums across **all 5 saves and both CPUs (60/60 runs)** with zero UPS regression. `FA_ALL_OPT=1` reaches **`+52.14%` Intel / `+56.00%` AMD** vs `glibc`; adding `FA_RELAXED=1` reaches **`+56.05%` Intel / `+57.77%` AMD** (cross-CPU identical `Intel == AMD` on all 20/20 runs).
+
+---
+
+## Exp 45 — `FA_ORBIT_SLOTS=1/2`, `FA_AC_FANOUT=1/2`, `FA_CHART_BATCH=5` (5 Saves)
+
+Benchmarked the three new opt-in experiments on `fc2b59d` (`a89eae3`, `f3dc42c`, `fc2b59d`) on top of `FA_ALL_OPT=1` across all 5 saves on both Intel and AMD in parallel (`--server intel --server amd`).
+
+- **Stage A — Shadow Verification (`1×1000`, `FA_ALL_OPT=1 FA_STATS=2`, `20261231T072336Z-ac9b647fe032`, 30/30 complete, exit 0; AMD swap `pswpin=1131, pswpout=10576`):**
+  - **`FA_ORBIT_SLOTS=2`:** `on=1`, `mism=0` across **3,498,412** checks/CPU (**6,996,824** total). Hit rate: `dmb_abucnasty` 99.8% (`3,078,000` hits / `6,000` misses), `Megabase_600` 98.0% (`188,541` / `3,759`), `8M-prom` 92.3% (`139,321` / `11,643`, `bypass=64,042`), `clux` 63.4% (`92,550` / `53,331`); `8M-ammo` bypassed all `708,000` calls.
+  - **`FA_AC_FANOUT=2`:** `on=1`, `mism=0` across **615,572** checks/CPU (**1,231,144** total). `8M-prom`: `180,828` builds, `74,398,176` pairs, `3,856,686` offers, `bypass=1,248`; `clux`: `124,271` builds, `51,084,602` pairs, `2,645,249` offers, `bypass=1,462`.
+  - **`FA_CHART_BATCH=5`:** `on=1`, `mism=0`, `pending=0`, `pipelined == requests == native` across **2,505,360** requests/CPU (**5,010,720** total).
+  - **Checksums (`1000` ticks, 30/30 exact, `Intel == AMD`):** `Megabase_600=4015301344`, `clux=3977785850`, `abucnasty=1434922569`, `8M-ammo=946855692`, `8M-prom=2076321789`.
+
+- **Stage B — Separate Performance (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261231T073341Z-98bac5be1d7e`, 80/80 complete, exit 0; AMD swap `pswpin=2, pswpout=0`):**
+  - **Checksums (`1500` ticks, 80/80 vanilla-exact, `Intel == AMD`):** `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+
+| Server | Save | `base` (`FA_ALL_OPT=1`) | `FA_ORBIT_SLOTS=1` (Δ%) | `FA_AC_FANOUT=1` (Δ%) | `FA_CHART_BATCH=5` (Δ%) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 187.08 | 188.19 (`+0.59%`) | 184.45 (`-1.41%`) | 187.19 (`+0.06%`) |
+| Intel | `clux-5M-prom-106` | 106.13 | 106.34 (`+0.19%`) | 104.82 (`-1.24%`) | 106.21 (`+0.07%`) |
+| Intel | `dmb_abucnasty` | 161.80 | 165.29 (`+2.15%`) | 161.34 (`-0.29%`) | 161.80 (`-0.00%`) |
+| Intel | `mrx8024-8M-ammo` | 216.27 | 216.24 (`-0.01%`) | 215.74 (`-0.24%`) | 212.83 (`-1.59%`) |
+| Intel | `mrx8024-8M-prom` | 71.05 | 71.08 (`+0.04%`) | 70.49 (`-0.78%`) | 70.88 (`-0.23%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+0.59%`** | **`-0.79%`** | **`-0.34%`** |
+| AMD | `Megabase_600_Nauvis_done` | 120.42 | 120.26 (`-0.13%`) | 119.63 (`-0.65%`) | 119.69 (`-0.60%`) |
+| AMD | `clux-5M-prom-106` | 68.36 | 68.55 (`+0.27%`) | 68.54 (`+0.27%`) | 68.34 (`-0.03%`) |
+| AMD | `dmb_abucnasty` | 109.97 | 109.61 (`-0.32%`) | 108.30 (`-1.52%`) | 110.04 (`+0.06%`) |
+| AMD | `mrx8024-8M-ammo` | 144.98 | 145.17 (`+0.13%`) | 144.46 (`-0.36%`) | 141.48 (`-2.42%`) |
+| AMD | `mrx8024-8M-prom` | 46.02 | 46.15 (`+0.28%`) | 46.38 (`+0.78%`) | 45.99 (`-0.06%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+0.04%`** | **`-0.30%`** | **`-0.61%`** |
+
+- **Notes:** AMD rep ranges overlap for `FA_ORBIT_SLOTS=1` vs `base` on `dmb_abucnasty` (`109.46/110.48` vs `109.92/109.31`) and `Megabase_600` (`121.10/119.74` vs `120.34/120.18`).
+- **Stage C:** Skipped because only `FA_ORBIT_SLOTS=1` finished positive on both CPUs.
+- **Verdict: CORRECT & VANILLA-EXACT, KEEP ALL OPT-IN.** `FA_ORBIT_SLOTS=1` is the sole winner (`+0.59%` Intel / `+0.04%` AMD geomean; `+2.15%` Intel `abucnasty`), modest overall. `FA_AC_FANOUT=1` regressed overall (`-0.79%` Intel / `-0.30%` AMD) despite small AMD space-save gains (`clux +0.27%`, `8M-prom +0.78%`). `FA_CHART_BATCH=5` regressed vs `FA_ALL_OPT=1`'s `FA_CHART_BATCH=1` (`-0.34%` Intel / `-0.61%` AMD, `8M-ammo -1.59% / -2.42%`), confirming that batching/draining—not prefetching alone—drives the `FA_CHART_BATCH=1` speedup.
