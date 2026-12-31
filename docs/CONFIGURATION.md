@@ -43,6 +43,8 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 
 ### Optional features (vanilla-exact)
 
+The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`full`), Steam and headless. [Executable identification](INTERNALS.md#executable-identification) is automatic.
+
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
 | `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2` and `FA_AC_NURBS=1`. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
@@ -63,11 +65,11 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 | `FA_EOL_MASK` | `0` | Yes | Bitmask override for `FA_EOL_OPT` (decimal or `0x` hex). Zero uses the mode's default lists. Bits 0–7 select inserters, assembling machines, furnaces, labs, asteroids, projectiles, asteroid collectors and radars, respectively. |
 | `FA_RADAR_OPT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | BMI2 `PDEP` replacement for `Chart::beingProcessed` (`0` off, `1` in-place stub, `2` shadow verify, `3` C detour). |
 | `FA_RADAR_SCAN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
-| `FA_CHART_BATCH` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 (Steam and headless) with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only, `4` drains only and `5` prefetches while Factorio handles every request. Independent of radar options. |
-| `FA_AC_BLEND` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28 (Steam and headless), Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
-| `FA_ORBIT_SLOTS` | `0` | Yes | Linux 2.1.28 (Steam and headless), Space Age. `1` reuses [cargo slot counts](INTERNALS.md#orbital-cargo-slots) within one logistics update. `2` checks each hit against Factorio. Enable `FA_STATS=2` for counters. |
-| `FA_AC_FANOUT` | `0` | Yes | Linux 2.1.28 (Steam and headless), Space Age with AVX2. `1` projects [new chunks against collectors](INTERNALS.md#collector-fanout) in groups of four. `2` compares the native offer stream. Use `FA_STATS=2` for counters. |
-| `FA_AC_NURBS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28 (Steam and headless), Space Age. `1` evaluates [quadratic arm splines](INTERNALS.md#collector-arm-splines) in one pass. `2` compares the point and tangent bit for bit while keeping native results. Independent of `FA_AC_BLEND`. |
+| `FA_CHART_BATCH` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only, `4` drains only and `5` prefetches while Factorio handles every request. Independent of radar options. |
+| `FA_AC_BLEND` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
+| `FA_ORBIT_SLOTS` | `0` | Yes | Linux 2.1.28, Space Age. `1` reuses [cargo slot counts](INTERNALS.md#orbital-cargo-slots) within one logistics update. `2` checks each hit against Factorio. Enable `FA_STATS=2` for counters. |
+| `FA_AC_FANOUT` | `0` | Yes | Linux 2.1.28, Space Age with AVX2. `1` projects [new chunks against collectors](INTERNALS.md#collector-fanout) in groups of four. `2` compares the native offer stream. Use `FA_STATS=2` for counters. |
+| `FA_AC_NURBS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. `1` evaluates [quadratic arm splines](INTERNALS.md#collector-arm-splines) in one pass. `2` compares the point and tangent bit for bit while keeping native results. Independent of `FA_AC_BLEND`. |
 | `FA_RADAR_QUEUE` | `0` | Yes | Experimental Linux 2.1.28 radar cache for fully charted areas. `1` uses the queue, `2` checks its choices and returns the existing scan result. Both select `FA_RADAR_SCAN=4` if unset. An explicit scan mode other than `4` disables the queue. Requires BMI2 and matching chart hooks. See [radar diagnostics](INTERNALS.md#radar). |
 
 When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. Use `FA_ALL_OPT=1 FA_AC_BLEND=0 FA_AC_NURBS=0` for the Exp 43 baseline. Add `FA_CB_SKIP=0 FA_CHART_BATCH=0` for the baseline through Exp 42.
@@ -106,8 +108,8 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28 (Steam and headless). The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
-| `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28 (Steam and headless). Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
+| `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
+| `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |
 | `FA_EOL_DYN` | `0` | Yes | Dynamic lazy-scout prefetch table + `FA_EOL_OPT` hook (`0`–`5`, Exp 24). |
