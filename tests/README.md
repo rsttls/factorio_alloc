@@ -92,21 +92,21 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 
 ## Linux build compatibility
 
-The offline `decoder_patch` case checks mixed ELF notes, truncated records, unknown IDs and rejection of the other build's code fingerprint.
+The offline `decoder_patch` case checks mixed ELF notes, truncated records, unknown IDs and rejection of fingerprints from either of the other builds.
 
-With local Factorio 2.1.28 build 88205 installations on an x86-64-v3 CPU, run the launcher checks below. Supply either directory or both in any order. The script runs only `--version` and checks hook activation, explicit overrides and discovery with `FA_SYM=0`. It does not download the game or run a save.
+With local Factorio 2.1.28 build 88205 installations on an x86-64-v3 CPU, run the launcher checks below. Pass one or more installation directories in any order. The graphical standalone release reports `full`. The script runs only `--version` and checks preset and experimental hook activation, explicit overrides and discovery with `FA_SYM=0`. It does not download the game or run a save.
 
 ```bash
 make all portable
-./tests/linux_builds.sh /path/to/headless /path/to/steam/Factorio
-FA_TEST_LIB=./libfactorio_alloc_portable.so ./tests/linux_builds.sh /path/to/steam/Factorio
+./tests/linux_builds.sh /path/to/standalone /path/to/headless /path/to/steam/Factorio
+FA_TEST_LIB=./libfactorio_alloc_portable.so ./tests/linux_builds.sh /path/to/standalone
 ```
 
 ## Chart batching
 
 The quick suite checks 24,000 requests and 20,000 queues against independent indexing and bit masks. It exercises negative coordinates, wrapped heads, missing cells, duplicate requests, priority misses, storage limits and equal timestamps. The full suite repeats the test under Clang and UBSan. The case skips CPUs without BMI2.
 
-With a local Linux 2.1.28 Steam or headless installation and a built library, run the optional base-only scenario with the command below. An optional second argument selects a different library.
+With a local Linux 2.1.28 installation and a built library, run the optional base-only scenario with the command below. An optional second argument selects a different library.
 
 ```bash
 ./tests/chart_batch.sh /path/to/factorio
@@ -118,7 +118,7 @@ The scenario includes a player, powered radars, force sharing, chart clearing an
 
 The quick suite checks the history with negative coordinates, inaccessible previous addresses, tick wrap, shrinking lists, empty rotations, capacity limits and surface eviction. The full suite repeats the checks with Clang and UBSan.
 
-To compare base-game pollution with unmodified Linux 2.1.28 (Steam or headless), run the following with a local installation. The optional second argument selects the library.
+To compare base-game pollution with unmodified Linux 2.1.28, run the following with a local installation. The optional second argument selects the library.
 
 ```bash
 ./tests/pollution_prefetch.sh /path/to/factorio
@@ -130,7 +130,7 @@ The scenario pollutes a grid, adds a second source, then clears and reseeds it. 
 
 The quick suite checks `tl_seek` against absolute item positions for packed, gapped, squashed and wrapped lines, including equal positions and signed range boundaries. It also checks malformed inputs and a deliberately stale gap marker. The full suite repeats the test under Clang and UBSan.
 
-For the optional offline regression, build with `make` and supply a local Linux 2.1.28 Steam or headless installation. An optional second argument selects a different built library.
+For the optional offline regression, build with `make` and supply a local Linux 2.1.28 installation. An optional second argument selects a different built library.
 
 ```bash
 ./tests/tl_seek.sh /path/to/factorio
@@ -144,7 +144,7 @@ The quick suite checks `ac_blend` on 50,000 seeded inputs, including values adja
 
 The `ac_nurbs` test compares position and tangent against an independent full basis recurrence on 600 seeded curves. It covers internal knots and their neighboring floats, tiny weights, coincident points, invalid inputs and a one-bit discrepancy in each output component.
 
-For an offline gameplay comparison, build the library with `make` and pass a Linux 2.1.28 Steam or headless installation with Space Age. The optional second argument selects a different built library.
+For an offline gameplay comparison, build the library with `make` and pass a Linux 2.1.28 installation with Space Age. The optional second argument selects a different built library.
 
 ```bash
 ./tests/ac_blend.sh /path/to/factorio
@@ -154,7 +154,7 @@ The scenario supplies three kinds of asteroid chunks in waves to a single collec
 
 ## Optional radar check
 
-After building the allocator with `make` from the repository root, run the following command from that directory on a BMI2 CPU with a local Linux 2.1.28 Steam or headless installation.
+After building the allocator with `make` from the repository root, run the following command from that directory on a BMI2 CPU with a local Linux 2.1.28 installation.
 
 ```bash
 ./tests/radar_queue.sh /path/to/factorio

@@ -2,10 +2,10 @@
 # Offline Space Age regression. Generated platform, mod and logs stay local.
 set -euo pipefail
 ulimit -c 0
-root=$(realpath "${1:?pass the Linux 2.1.28 Steam or headless directory}")
+root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 if [[ ! -x "$root/bin/x64/factorio" || ! -d "$root/data/space-age" || ! -f "$lib" ]]; then
-    echo "Expected a Steam or headless installation with Space Age and a built allocator" >&2
+    echo "Expected a Linux 2.1.28 installation with Space Age and a built allocator" >&2
     exit 1
 fi
 tmp=$(mktemp -d)

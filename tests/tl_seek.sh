@@ -2,10 +2,10 @@
 # Offline inserter regression. Keep the scenario, mod and logs local.
 set -euo pipefail
 ulimit -c 0
-root=$(realpath "${1:?pass the Linux 2.1.28 Steam or headless directory}")
+root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 if [[ ! -x "$root/bin/x64/factorio" || ! -d "$root/data/base" || ! -f "$lib" ]]; then
-    echo "Expected a Steam or headless installation and a built allocator" >&2
+    echo "Expected a Linux 2.1.28 installation and a built allocator" >&2
     exit 1
 fi
 tmp=$(mktemp -d)

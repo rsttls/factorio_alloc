@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
-root=$(realpath "${1:?pass the Linux 2.1.28 Steam or headless directory}")
+root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 [[ -x "$root/bin/x64/factorio" && -d "$root/data/base" && -f "$lib" ]]
 tmp=$(mktemp -d)

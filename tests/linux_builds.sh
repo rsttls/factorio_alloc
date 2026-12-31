@@ -18,7 +18,7 @@ probe() {
         tail -n 5 "$tmp/log" >&2
         exit 1
     fi
-    grep -Eq '^Version: 2\.1\.28 \(build 88205, linux64, (steam|headless)\)' "$tmp/log" ||
+    grep -Eq '^Version: 2\.1\.28 \(build 88205, linux64, (steam|full|headless)\)' "$tmp/log" ||
         { echo "Unexpected game build at $exe" >&2; exit 1; }
     flags=$(grep '^\[FA\] huge: .*flags: ' "$tmp/log") ||
         { echo "Missing allocator statistics at $exe" >&2; exit 1; }
@@ -41,6 +41,10 @@ for root in "$@"; do
         FA_TL_SEEK=2 FA_POLLUTION_PREFETCH=1
     require_flags 'cbsk=1(on=1)' 'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' \
         'acf=2(on=1)' 'orbit=2(on=1)' 'rq=2(on=1)' 'tl_seek=2(on=1)' 'pollpf=1(on=1)'
+    # Exercise the remaining build-ID checks separately from the other
+    # inserter hooks. --version only checks installation, never a game tick.
+    probe FA_INS_MOTION=1 FA_CRAFT_MID=1 FA_TL_SCHEDULE=1 FA_AGT_IDLE=1 FA_SURFACE_PHASE=1
+    require_flags 'insm=1(on=1)' 'cmid=1(on=0x3)' 'tl_s=1(on=1)' 'agt_i=1(on=1)' 'sph=1(on=1,'
     probe FA_AC_BLEND=0 FA_AC_NURBS=0 FA_CHART_BATCH=0
     require_flags 'acb=0(on=0)' 'acn=0(on=0)' 'chart=0(on=0)'
     echo "PASS $exe"
