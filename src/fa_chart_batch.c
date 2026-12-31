@@ -278,46 +278,34 @@ static void fa_chart_report(void) {
     fa_write_stderr(buf, strlen(buf));
 }
 
-static uintptr_t chart_symbol(const char *name, size_t length) {
-    const SymEntry *sym = fa_sym_find_exact(name);
-    if (!sym || sym->end - sym->start != length) return 0;
-    return exe_load_bias + sym->start;
-}
-
-static int chart_call_matches(const uint8_t *p, uintptr_t target) {
-    int32_t disp;
-    memcpy(&disp, p + 1, 4);
-    return p[0] == 0xe8 && (uintptr_t)(p + 5) + (intptr_t)disp == target;
-}
-
 static int chart_validate(const uint8_t *map, uintptr_t req, uintptr_t next, uintptr_t erase,
                           const uint8_t *internal, uintptr_t set) {
     if (!map || !req || !next || !erase || !internal || !set) return 0;
     const uint8_t *submit = map + 0x27b0, *drain = map + 0x29ab;
     return !memcmp(submit, "\x49\x8d\x76\x20\x48\x8b\x7d\xc0", 8) &&
-        chart_call_matches(submit + 8, req) &&
-        !memcmp(submit + 13, "\x4c\x89\xf7", 3) && chart_call_matches(submit + 16, next) &&
+        fa_call_matches(submit + 8, req) &&
+        !memcmp(submit + 13, "\x4c\x89\xf7", 3) && fa_call_matches(submit + 16, next) &&
         !memcmp(submit + 21, "\x49\x89\xc6\x48\x39\xd8\x75\xe3\x48\x8b\x45\xc0", 12) &&
         !memcmp((const uint8_t *)req + 0x11, "\xba\x01\0\0\0", 5) &&
-        chart_call_matches((const uint8_t *)req + 0x16, (uintptr_t)internal) &&
-        chart_call_matches(internal + 0xb8, set) &&
+        fa_call_matches((const uint8_t *)req + 0x16, (uintptr_t)internal) &&
+        fa_call_matches(internal + 0xb8, set) &&
         !memcmp(internal + 0x370, "\x41\x89\x4f\x38\x29\xd0\x48\x8b\x0b\x49\x89\x0c\xc6", 13) &&
         !memcmp(drain, "\x44\x8b\x8d\xd8\xfe\xff\xff\x41\x8b\x46\x34\x44\x01\xc8", 14) &&
         !memcmp(map + 0x2b99, "\x49\x8b\x86\xa0\x14\0\0\x48\x8b\x8d\x90\xfe\xff\xff"
                 "\x48\x3b\x01\x0f\x82\xab\xfd\xff\xff", 23) &&
         !memcmp(map + 0x295b, "\x48\x8b\x85\x70\xff\xff\xff\x48\x8b\x80\xd0\0\0\0"
                 "\x48\x8b\x80\x90\x01\0\0\x48\x89\x01", 24) &&
-        chart_call_matches(map + 0x298a, erase);
+        fa_call_matches(map + 0x298a, erase);
 }
 
 static int fa_chart_install(void) {
     if (!fa_has_bmi2() || !sym_table || !fa_build_id_2128(exe_build_id, exe_build_id_valid)) return 0;
-    uintptr_t map = chart_symbol("_ZN3Map13runUpdateTickEP10LuaContext", 0x4c49);
-    uintptr_t req = chart_symbol("_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE", 0x104);
-    uintptr_t next = chart_symbol("_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base", 0x49);
-    uintptr_t erase = chart_symbol("_ZN38ChartRequestsByPriorityMappingIterator16eraseAndIncreaseEm", 0x150);
-    uintptr_t internal = chart_symbol("_ZN5Chart27requestToChartChunkInternalERK13ChunkPositionNS_8PriorityE", 0x413);
-    uintptr_t set = chart_symbol("_ZN14InfiniteBitset3setEmb", 0x142);
+    uintptr_t map = fa_symbol_at_size("_ZN3Map13runUpdateTickEP10LuaContext", 0x4c49);
+    uintptr_t req = fa_symbol_at_size("_ZN5Chart19requestToChartChunkERK13ChunkPositionNS_8PriorityE", 0x104);
+    uintptr_t next = fa_symbol_at_size("_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base", 0x49);
+    uintptr_t erase = fa_symbol_at_size("_ZN38ChartRequestsByPriorityMappingIterator16eraseAndIncreaseEm", 0x150);
+    uintptr_t internal = fa_symbol_at_size("_ZN5Chart27requestToChartChunkInternalERK13ChunkPositionNS_8PriorityE", 0x413);
+    uintptr_t set = fa_symbol_at_size("_ZN14InfiniteBitset3setEmb", 0x142);
     if (!chart_validate((const uint8_t *)map, req, next, erase, (const uint8_t *)internal, set)) return 0;
     uint8_t *page = fa_rscan_alloc_near(map);
     if (!page) return 0;

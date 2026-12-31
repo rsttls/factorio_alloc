@@ -119,8 +119,8 @@ static void fa_poll_report(void) {
 
 static int fa_poll_install(void) {
     if (!sym_table || !fa_build_id_2128(exe_build_id, exe_build_id_valid)) return 0;
-    const uint8_t *p = (const uint8_t *)chart_symbol("_ZN7Surface6updateEv", 0xa59a);
-    uintptr_t activate = chart_symbol("_ZN5Chunk25activateChunkForPollutionEv", 0x14a);
+    const uint8_t *p = (const uint8_t *)fa_symbol_at_size("_ZN7Surface6updateEv", 0xa59a);
+    uintptr_t activate = fa_symbol_at_size("_ZN5Chunk25activateChunkForPollutionEv", 0x14a);
     if (!p || !activate ||
         memcmp(p + 0x33f4, "\x48\x8b\x83\xd0\0\0\0\x48\x8b\x80\x90\x01\0\0\x83\xe0\x3f", 17) ||
         memcmp(p + 0x341c, "\x48\x89\x8d\xa0\xfd\xff\xff", 7) ||
@@ -129,7 +129,7 @@ static int fa_poll_install(void) {
         memcmp(p + 0x3d6e, "\x48\x8b\x85\x60\xff\xff\xff\x48\x8b\x80\x38\x14\0\0", 14) ||
         memcmp(p + 0x3dc3, "\x4c\x8b\xba\x30\x14\0\0", 7) ||
         memcmp(p + 0x3e4d, "\x41\x0f\xb6\x86\x24\x14\0\0\x3c\x31", 10) ||
-        !chart_call_matches(p + 0x3f14, activate)) return 0;
+        !fa_call_matches(p + 0x3f14, activate)) return 0;
 
     uintptr_t site = (uintptr_t)(p + 0x3d49);
     uint8_t *page = fa_rscan_alloc_near(site);

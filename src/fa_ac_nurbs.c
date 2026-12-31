@@ -129,21 +129,15 @@ static void fa_acn_report(void) {
 
 // Check every instruction, including frame usage, branches and relative
 // calls, against the three symbols from build 88205 before changing any.
-static uint64_t fa_acn_fingerprint(const uint8_t *p, size_t n) {
-    uint64_t h = UINT64_C(14695981039346656037);
-    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * UINT64_C(1099511628211);
-    return h;
-}
-
 static int fa_acn_install(uintptr_t target, int mode) {
 #ifdef __FAST_MATH__
     return 0;
 #endif
     const uint8_t *p = (const uint8_t *)target;
     if (!p || (mode != 1 && mode != 2) ||
-        fa_acn_fingerprint(p, 0x64b) != UINT64_C(0x4662c4556f735bb0) ||
-        fa_acn_fingerprint(p + 0x11b0, 0x2d5) != UINT64_C(0x77ae81718df1ecd8) ||
-        fa_acn_fingerprint(p + 0x1490, 0x22c) != UINT64_C(0xd80318d4cb3fc326)) return 0;
+        fa_code_fingerprint(p, 0x64b) != UINT64_C(0x4662c4556f735bb0) ||
+        fa_code_fingerprint(p + 0x11b0, 0x2d5) != UINT64_C(0x77ae81718df1ecd8) ||
+        fa_code_fingerprint(p + 0x1490, 0x22c) != UINT64_C(0xd80318d4cb3fc326)) return 0;
 
     uint8_t *page = fa_rscan_alloc_near(target);
     if (!page) return 0;

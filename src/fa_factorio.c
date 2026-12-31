@@ -1183,6 +1183,24 @@ static const SymEntry *fa_sym_find_exact(const char *name) {
     return NULL;
 }
 
+static uint64_t fa_code_fingerprint(const uint8_t *p, size_t n) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * UINT64_C(1099511628211);
+    return h;
+}
+
+static uintptr_t fa_symbol_at_size(const char *name, size_t length) {
+    const SymEntry *sym = fa_sym_find_exact(name);
+    if (!sym || sym->end - sym->start != length) return 0;
+    return exe_load_bias + sym->start;
+}
+
+static int fa_call_matches(const uint8_t *p, uintptr_t target) {
+    int32_t disp;
+    memcpy(&disp, p + 1, 4);
+    return p[0] == 0xe8 && (uintptr_t)(p + 5) + (intptr_t)disp == target;
+}
+
 static uintptr_t fa_find_sec_vtable(uintptr_t ztv_addr, size_t ztv_size,
                                     int64_t expected_delta, uintptr_t expected_thn,
                                     uint32_t vt_idx) {
