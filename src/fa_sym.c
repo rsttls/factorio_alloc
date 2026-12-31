@@ -111,7 +111,7 @@ static void sym_init(void) {
     fa_tl_mgr_ztv_size = 0;
     fa_tl_ctx_ztv_addr = 0;
     fa_tl_ctx_ztv_size = 0;
-    ins_lab_vtable = ins_lab_items = 0;
+    ins_lab_vtable = fa_item_list_obj_addr = 0;
     fa_dyn.vt_tbelt = 0;
     fa_dyn.vt_ubelt = 0;
     fa_dyn.vt_splitter = 0;
@@ -193,7 +193,7 @@ static void sym_init(void) {
             } else if (strcmp(oname, "_ZTV3Lab") == 0 && syms[i].st_size >= 0x1190U) {
                 ins_lab_vtable = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZN13PrototypeListI13ItemPrototypeE16indexToPrototypeE") == 0 && syms[i].st_size == 24U) {
-                ins_lab_items = exe_load_bias + (uintptr_t)syms[i].st_value;
+                fa_item_list_obj_addr = exe_load_bias + (uintptr_t)syms[i].st_value;
             } else if (strcmp(oname, "_ZTV13TransportBelt") == 0 && syms[i].st_size >= 32U) {
                 fa_dyn.vt_tbelt = exe_load_bias + (uintptr_t)syms[i].st_value + 0x10U;
             } else if (strcmp(oname, "_ZTV15UndergroundBelt") == 0 && syms[i].st_size >= 32U) {

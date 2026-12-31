@@ -10,7 +10,7 @@ static struct {
 // Verify before any detours (including TL_SEEK) can change Inserter::update.
 static int fa_ins_lab_verify(void) {
     FaBuild2128 build = fa_build_id_2128(exe_build_id, exe_build_id_valid);
-    if (!build || !fa_ins_st.valid || !ins_lab_vtable || !ins_lab_items ||
+    if (!build || !fa_ins_st.valid || !ins_lab_vtable || !fa_item_list_obj_addr ||
         !fa_cb_skip.elec_es_vtable || !fa_dyn.vt_tbelt || !fa_dyn.vt_tline ||
         fa_dyn.belt_left_off != IL_CONNECTOR || fa_dyn.belt_right_off != IL_CONNECTOR + IL_STRIDE)
         return 0;
@@ -55,7 +55,7 @@ static inline const uint8_t *il_ptr(const uint8_t *p) {
 // Live research and cached overload multiplier. Zero is also the fail-closed
 // result for an unrecognized layout or an unusable limit.
 static uint32_t il_limit(const uint8_t *lab, uint16_t id) {
-    const uint8_t *vec = (const uint8_t *)ins_lab_items;
+    const uint8_t *vec = (const uint8_t *)fa_item_list_obj_addr;
     uintptr_t begin = insm_ld_ptr(vec), end = insm_ld_ptr(vec + 8);
     if (!begin || end < begin || id >= (end - begin) / 8) return 0;
     const uint8_t *item = il_ptr((const uint8_t *)begin + 8U * id);
