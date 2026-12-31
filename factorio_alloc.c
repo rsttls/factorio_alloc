@@ -69,6 +69,7 @@
 #include "src/fa_orbit_slots.c"
 #include "src/fa_ac_fanout.c"
 #include "src/fa_craft.c"
+#include "src/fa_craft_flow.c"
 #include "src/fa_tl_seek.c"
 #include "src/fa_tl_schedule.c"
 #include "src/fa_agt_idle.c"
