@@ -129,6 +129,8 @@ For Space Age platforms with many collectors, `FA_AC_FANOUT=1` tests [new chunks
 
 For Space Age asteroid collectors on Linux 2.1.28, `FA_ALL_OPT=1` limits [blend rows](docs/INTERNALS.md#collector-arm-blending) for fully retracted and partially extended arms (`FA_AC_BLEND=2`) and computes [arm position and tangent](docs/INTERNALS.md#collector-arm-splines) together (`FA_AC_NURBS=1`). Set either flag to `0` to disable it independently. Use `FA_AC_BLEND=3 FA_AC_NURBS=2 FA_STATS=2` to check both predictions against Factorio.
 
+For [inserters feeding labs from belts](docs/INTERNALS.md#inserters-feeding-labs), use `FA_ALL_OPT=1 FA_INS_LAB=2 FA_STATS=2` to check predictions while Factorio performs every update. Mode `1` skips eligible failed pickups. Both presets leave this experiment off. Live checksum equivalence is unverified.
+
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 
 ### Standalone and headless Factorio

@@ -74,6 +74,18 @@ With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends m
 
 With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
 
+## Inserters feeding labs
+
+`FA_INS_LAB` uses the existing inserter window on the three recognized Linux 2.1.28 builds. It checks the build ID, method fingerprints, vtables and belt layout. Use `FA_ALL_OPT=1` or enable `FA_EOL_OPT=2 FA_EOL_WIN=4` explicitly. Window `5` also works. The inserter list must be selected. A requested `FA_INS_MOTION` or an active dynamic inserter loop takes precedence.
+
+At each visit, an electric inserter must already be at pickup with an empty hand, both lanes enabled and no tracked item. The shortcut checks both live pickup intervals on an ordinary belt. Each reachable lane must contain a single item ID and quality with no per-item objects. The lab must have room for some science input while rejecting every offered pack. The check uses current stacks, research ingredients and overload multiplier. It retains no decision across visits.
+
+The live path also requires evidence that the inserter stays awake. It refreshes each nonempty connector's access tick in pickup order. An activation sentinel, a possible transfer, an uncertain sleep decision or any other failed check leaves the original update in charge.
+
+With `FA_INS_LAB=2 FA_STATS=2`, look for `on=1`, nonzero `checks` and `mism=0` in `[FA INS_LAB]`. Shadow mode runs Factorio's update once and checks predicted changes. The `bad` mask records differences in the iterator (1), inserter (2), energy (4), lab (8), stacks (16), belt including connector ticks (32) and line headers (64 and 128). It does not cover every game object.
+
+With `FA_INS_LAB=1 FA_STATS=2`, `skipped` counts omitted updates and `writes` counts connector stores. Check whole-save checksums separately. Neither mode is enabled by a preset.
+
 ## Inserter belt lookups
 
 `FA_TL_SEEK` is opt-in and independent of `FA_TL_SCHEDULE` and `FA_EOL_WIN`. The installer checks the Linux 2.1.28 build ID, the size of `Inserter::update` and the instructions at all five sites. An unsupported build keeps the original code. The flag `tl_seek=1(on=1)` confirms live installation.
