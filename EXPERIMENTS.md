@@ -1450,3 +1450,98 @@ Benchmarked the new opt-in inserter-to-lab rejection shortcut on `fd4a725` (`79e
 | **AMD** | **Geomean (5 saves)** | — | **`-0.39%`** |
 
 - **Verdict: CORRECT & VANILLA-EXACT, KEEP OPT-IN (OFF).** Shadow verification passed cleanly (`366,342` checks, `mism=0 bad=0x0`) and live mode matched vanilla checksums on all 40/40 runs across both CPUs. However, `FA_INS_LAB=1` regressed slightly on both CPUs (`-0.34%` Intel / `-0.39%` AMD geomean), with the largest slowdown on `clux-5M-prom-106` (`-1.08%` / `-1.27%`), the save with the highest candidate rate (`6.56%`). The per-visit guard checks and connector tick stores (~2 writes per skipped visit) cost slightly more than Factorio's native update path.
+
+---
+
+## Exp 47 — `FA_CRAFT_FLOW=1/2`, `FA_CRAFT_ITEMS=1/2`, `FA_CRAFT_STEP=1/2` (5 Saves)
+
+Benchmarked the three new opt-in crafting experiments on `4436e77` (plus working-tree `citems_take`/`citems_give` live/diag split in `src/fa_craft_items.c`) on top of `FA_ALL_OPT=1` across all 5 saves.
+
+- **Stage A — Shadow Verification (Intel, `1×500`, `FA_ALL_OPT=1 FA_CRAFT_STEP=2 FA_CRAFT_ITEMS=2 FA_CRAFT_FLOW=2 FA_STATS=2`, `20261231T201313Z-b8912d5df797`, 5/5 complete, exit 0):**
+  - **`FA_CRAFT_FLOW=2`:** `on=1`, `mism=0` across **15,439,149** hits (`267,855` misses, **98.3%** hit rate).
+  - **`FA_CRAFT_STEP=2`:** `on=1`, `mism=0 bad=0x0` across **9,424,464** checks (`checks == fast`).
+  - **`FA_CRAFT_ITEMS=2`:** `on=1`, `mism=0` across **15,108,856** checks (`checks == take + give`).
+
+| Save | `FLOW` hits / misses | `STEP` visits / fast (`mism`/`bad`) | `ITEMS` take / give / fallback (`mism`) |
+|---|---:|---:|---:|
+| `clux-5M-prom-106` | 3,191,352 / 78,097 | 2,627,309 / 1,674,678 (`0`/`0x0`) | 761,828 / 1,893,188 / 483,087 (`0`) |
+| `dmb_abucnasty` | 2,317,667 / 31,002 | 3,149,574 / 1,399,703 (`0`/`0x0`) | 1,066,083 / 1,962,327 / 490,947 (`0`) |
+| `mrx8024-8M-ammo` | 1,978,220 / 20,115 | 2,400,309 / 1,404,453 (`0`/`0x0`) | 914,957 / 1,397,206 / 143,777 (`0`) |
+| `mrx8024-8M-prom` | 5,138,546 / 122,976 | 4,194,260 / 2,706,760 (`0`/`0x0`) | 1,610,341 / 3,297,335 / 673,315 (`0`) |
+| `Megabase_600_Nauvis_done` | 2,813,364 / 15,665 | 3,009,031 / 2,238,870 (`0`/`0x0`) | 756,534 / 1,449,057 / 351,463 (`0`) |
+
+- **Stage B — Separate Performance (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261231T201548Z-83597489dabe`, 80/80 complete, exit 0):**
+  - **Checksums (`1500` ticks, 80/80 vanilla-exact, `Intel == AMD`):** `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+
+| Server | Save | `base` | `FA_CRAFT_STEP=1` (Δ%) | `FA_CRAFT_ITEMS=1` (Δ%) | `FA_CRAFT_FLOW=1` (Δ%) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 188.36 | 188.86 (`+0.26%`) | 188.79 (`+0.23%`) | 189.66 (`+0.69%`) |
+| Intel | `clux-5M-prom-106` | 106.69 | 106.73 (`+0.04%`) | 106.96 (`+0.25%`) | 107.20 (`+0.48%`) |
+| Intel | `dmb_abucnasty` | 162.92 | 162.83 (`-0.05%`) | 163.60 (`+0.42%`) | 163.61 (`+0.43%`) |
+| Intel | `mrx8024-8M-ammo` | 217.30 | 217.82 (`+0.24%`) | 217.90 (`+0.28%`) | 218.75 (`+0.67%`) |
+| Intel | `mrx8024-8M-prom` | 71.32 | 71.37 (`+0.06%`) | 71.57 (`+0.34%`) | 71.69 (`+0.52%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+0.11%`** | **`+0.30%`** | **`+0.56%`** |
+| AMD | `Megabase_600_Nauvis_done` | 119.81 | 121.30 (`+1.24%`) | 120.96 (`+0.96%`) | 121.90 (`+1.74%`) |
+| AMD | `clux-5M-prom-106` | 68.85 | 68.87 (`+0.03%`) | 69.17 (`+0.47%`) | 69.35 (`+0.73%`) |
+| AMD | `dmb_abucnasty` | 109.53 | 109.25 (`-0.25%`) | 111.39 (`+1.70%`) | 110.16 (`+0.58%`) |
+| AMD | `mrx8024-8M-ammo` | 147.27 | 146.92 (`-0.24%`) | 147.12 (`-0.10%`) | 147.83 (`+0.38%`) |
+| AMD | `mrx8024-8M-prom` | 46.60 | 46.49 (`-0.24%`) | 46.80 (`+0.43%`) | 46.76 (`+0.34%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+0.11%`** | **`+0.69%`** | **`+0.75%`** |
+
+- **Stage C — Combined Performance (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261231T204307Z-4cc9b446f813`, 60/60 complete, exit 0):**
+  - **Checksums (`1500` ticks, 60/60 vanilla-exact, `Intel == AMD`):** all 5 saves match vanilla exactly.
+  - **Note:** AMD `base` on `mrx8024-8M-ammo` had one noisy rep (`143.02`, CV `4.34%` vs `147.27` in Stage B), inflating AMD's `8M-ammo` delta. Intel CVs were all `<0.26%`.
+
+| Server | Save | `base` | `FLOW + ITEMS` (Δ%) | `FLOW + ITEMS + STEP` (Δ%) |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 188.62 | 189.67 (`+0.56%`) | 189.86 (`+0.66%`) |
+| Intel | `clux-5M-prom-106` | 106.77 | 107.47 (`+0.65%`) | 107.51 (`+0.70%`) |
+| Intel | `dmb_abucnasty` | 162.80 | 164.52 (`+1.05%`) | 164.64 (`+1.13%`) |
+| Intel | `mrx8024-8M-ammo` | 217.81 | 218.84 (`+0.47%`) | 218.92 (`+0.51%`) |
+| Intel | `mrx8024-8M-prom` | 71.35 | 71.93 (`+0.82%`) | 71.91 (`+0.79%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+0.71%`** | **`+0.76%`** |
+| AMD | `Megabase_600_Nauvis_done` | 121.05 | 122.61 (`+1.29%`) | 122.29 (`+1.02%`) |
+| AMD | `clux-5M-prom-106` | 69.05 | 69.10 (`+0.08%`) | 69.39 (`+0.49%`) |
+| AMD | `dmb_abucnasty` | 110.69 | 110.20 (`-0.44%`) | 111.42 (`+0.67%`) |
+| AMD | `mrx8024-8M-ammo` | 143.02 | 148.77 (`+4.02%`*) | 147.81 (`+3.35%`*) |
+| AMD | `mrx8024-8M-prom` | 46.45 | 46.93 (`+1.04%`) | 47.02 (`+1.22%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+1.19%`** | **`+1.34%`** |
+
+- **Verdict: CORRECT, VANILLA-EXACT & POSITIVE.** All three crafting optimizations passed shadow verification with zero mismatches and matched vanilla checksums across **140/140** live runs (`Intel == AMD`). `FA_CRAFT_FLOW=1` (`+0.56%` Intel / `+0.75%` AMD) and `FA_CRAFT_ITEMS=1` (`+0.30%` / `+0.69%`) are clear wins; `FA_CRAFT_STEP=1` adds a small incremental lift (`+0.11%` / `+0.11%` alone). Combined, all three reach **`+0.76%` Intel / `+1.34%` AMD** geomean over `FA_ALL_OPT=1` (with `Intel` rock-solid at `<0.26%` CV).
+
+---
+
+## Exp 48 — `FA_INS_MOTION=1/2/3/4` (5 Saves)
+
+Benchmarked the opt-in SSE2 inserter motion fast path (`src/fa_ins_motion.c`) on `4436e77` on top of `FA_ALL_OPT=1` across all 5 saves (`1` both legs, `2` shadow, `3` drop only, `4` pickup only).
+
+- **Stage A — Shadow Verification (Intel, `1×500`, `FA_ALL_OPT=1 FA_INS_MOTION=2 FA_STATS=2`, `20261231T210342Z-3067b7993037`, 5/5 complete, exit 0):**
+  - `on=1`, `reason=0`, `bid=1 vc=1 vd=1 vp=1 err=0 perr=0`, **`unv=0, mm=0`** across **3,951,255** drop hits and **3,358,649** pickup hits (**7,309,904** total verified checks).
+
+| Save | `visits` | Drop `hit` / `miss` (`mm`) | Pickup `hit` / `miss` (`mm`) |
+|---|---:|---:|---:|
+| `clux-5M-prom-106` | 4,065,662 | 944,492 / 630,136 (`0`) | 778,054 / 1,712,980 (`0`) |
+| `dmb_abucnasty` | 2,637,326 | 580,127 / 416,917 (`0`) | 494,866 / 1,145,416 (`0`) |
+| `mrx8024-8M-ammo` | 2,012,787 | 461,777 / 364,251 (`0`) | 413,907 / 772,852 (`0`) |
+| `mrx8024-8M-prom` | 5,337,093 | 1,387,404 / 886,448 (`0`) | 1,188,605 / 1,874,636 (`0`) |
+| `Megabase_600_Nauvis_done` | 2,342,628 | 577,455 / 449,828 (`0`) | 483,217 / 832,128 (`0`) |
+
+- **Stage B — Live Performance (`2×1500`, `FA_ALL_OPT=1 FA_STATS=0`, `20261231T210618Z-54e053da6258`, 80/80 complete, exit 0):**
+  - **Checksums (`1500` ticks, 80/80 vanilla-exact, `Intel == AMD`):** `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+
+| Server | Save | `base` | `1` (both, Δ%) | `3` (drop, Δ%) | `4` (pickup, Δ%) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 188.44 | 188.47 (`+0.01%`) | 188.44 (`-0.00%`) | 188.84 (`+0.21%`) |
+| Intel | `clux-5M-prom-106` | 106.65 | 106.66 (`+0.01%`) | 106.65 (`+0.01%`) | 106.52 (`-0.12%`) |
+| Intel | `dmb_abucnasty` | 162.92 | 162.76 (`-0.10%`) | 162.72 (`-0.12%`) | 162.73 (`-0.12%`) |
+| Intel | `mrx8024-8M-ammo` | 217.56 | 217.60 (`+0.02%`) | 217.61 (`+0.02%`) | 217.60 (`+0.02%`) |
+| Intel | `mrx8024-8M-prom` | 71.35 | 71.35 (`+0.00%`) | 71.34 (`-0.01%`) | 71.34 (`-0.01%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`-0.01%`** | **`-0.02%`** | **`-0.00%`** |
+| AMD | `Megabase_600_Nauvis_done` | 121.49 | 121.32 (`-0.14%`) | 121.00 (`-0.40%`) | 121.22 (`-0.22%`) |
+| AMD | `clux-5M-prom-106` | 68.68 | 69.11 (`+0.64%`) | 69.16 (`+0.69%`) | 69.14 (`+0.67%`) |
+| AMD | `dmb_abucnasty` | 109.90 | 110.48 (`+0.53%`) | 110.19 (`+0.27%`) | 110.30 (`+0.36%`) |
+| AMD | `mrx8024-8M-ammo` | 147.56 | 147.11 (`-0.30%`) | 146.21 (`-0.91%`) | 147.27 (`-0.20%`) |
+| AMD | `mrx8024-8M-prom` | 46.58 | 46.60 (`+0.04%`) | 46.63 (`+0.10%`) | 46.54 (`-0.08%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+0.15%`** | **`-0.05%`** | **`+0.11%`** |
+
+- **Verdict: CORRECT & VANILLA-EXACT, NEUTRAL / KEEP OPT-IN.** Shadow verification passed (`7,309,904` verified checks, `unv=0 mm=0`) and all 80/80 live runs matched vanilla checksums (`Intel == AMD`). However, performance is flat on Intel (`-0.01%` / `-0.02%` / `-0.00%`) and within noise on AMD (`+0.15%` / `-0.05%` / `+0.11%`). Keep off in `FA_ALL_OPT`.
