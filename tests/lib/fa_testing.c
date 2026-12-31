@@ -322,6 +322,10 @@ size_t fa_test_prologue_len(const uint8_t *code, size_t max_len) {
     return fa_decode_prologue_len(code, max_len);
 }
 
+int fa_test_note_build_id(const uint8_t *notes, size_t len, uint8_t out[20]) {
+    return fa_note_build_id(notes, len, out);
+}
+
 size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len) {
     X86Insn ins;
     if (!x86_decode_insn(code, max_len, &ins)) return 0;

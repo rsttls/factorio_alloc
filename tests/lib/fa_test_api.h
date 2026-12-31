@@ -40,6 +40,7 @@ FA_TEST_HOOK int  fa_test_slab_pages(const void *p);
 FA_TEST_HOOK int  fa_test_class_slots(uint32_t *out, int max);
 FA_TEST_HOOK void fa_test_info(FaTestInfo *out);
 FA_TEST_HOOK size_t fa_test_prologue_len(const uint8_t *code, size_t max_len);
+FA_TEST_HOOK int fa_test_note_build_id(const uint8_t *notes, size_t len, uint8_t out[20]);
 FA_TEST_HOOK size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len);
 FA_TEST_HOOK int    fa_test_decode_cbm(const uint8_t *code, size_t len, uint32_t *out_fields7);
 FA_TEST_HOOK int    fa_test_decode_cbm_fin(const uint8_t *code, size_t len, uintptr_t finish_addr, uint32_t *out_fields7);

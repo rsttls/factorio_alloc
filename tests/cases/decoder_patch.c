@@ -1,6 +1,31 @@
 // Tests for the x86 decoder, CB layout discovery, and detour patching guards.
 #include "common.h"
 
+static void test_elf_notes(void) {
+    // One segment with a GNU property, a padded FDO descriptor and a
+    // build ID that starts four bytes short of an eight-byte boundary.
+    uint8_t notes[88] = {
+        4,0,0,0, 16,0,0,0, 5,0,0,0, 'G','N','U',0,
+        [32] = 4,0,0,0, 3,0,0,0, 1,0,0,0, 'F','D','O',0, 1,2,3,0,
+        [52] = 4,0,0,0, 20,0,0,0, 3,0,0,0, 'G','N','U',0,
+        1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20
+    };
+    uint8_t out[20];
+    for (size_t n = 0; n < sizeof(notes); ++n)
+        CHECK(!fa_test_note_build_id(notes, n, out), "truncated ELF notes at %zu", n);
+    CHECK(fa_test_note_build_id(notes, sizeof(notes), out) && !memcmp(out, notes + 68, 20),
+          "mixed property and four-byte notes");
+    CHECK(fa_test_note_build_id(notes + 52, 36, out) && !memcmp(out, notes + 68, 20),
+          "single GNU build ID");
+    notes[64] = 'X';
+    CHECK(!fa_test_note_build_id(notes, sizeof(notes), out), "wrong owner");
+    notes[64] = 'G';
+    memset(notes + 36, 0xff, 4);
+    CHECK(!fa_test_note_build_id(notes, sizeof(notes), out), "oversized descriptor");
+    memset(notes + 32, 0xff, 4);
+    CHECK(!fa_test_note_build_id(notes, sizeof(notes), out), "oversized name");
+}
+
 static void check_truncated_fail(const uint8_t *buf, size_t full_len, const char *label, FaTestInsn *out) {
     FaTestInsn tmp;
     for (size_t l = 0; l < full_len; l++) {
@@ -530,6 +555,7 @@ int main(void) {
         return test_finish("decoder_patch");
     }
 
+    test_elf_notes();
     test_x86_decoder();
     test_assembled_lengths();
     test_prologue_and_patching();

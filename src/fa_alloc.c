@@ -4,6 +4,30 @@
 
 static void register_fork_handlers(void);
 
+// Steam combines an 8-aligned GNU property with 4-aligned ABI, dlopen
+// and build-ID notes in one PT_NOTE. Segment p_align does not specify the
+// padding of each record. The property descriptor already spans whole
+// 8-byte units, so the GNU/Linux 4-byte note walk handles it too.
+static int fa_note_build_id(const uint8_t *notes, size_t len, uint8_t out[20]) {
+    while (len >= sizeof(Elf64_Nhdr)) {
+        Elf64_Nhdr nh;
+        memcpy(&nh, notes, sizeof(nh));
+        notes += sizeof(nh);
+        len -= sizeof(nh);
+        size_t names = ((size_t)nh.n_namesz + 3) & ~(size_t)3;
+        size_t desc = ((size_t)nh.n_descsz + 3) & ~(size_t)3;
+        if (names > len || desc > len - names) return 0;
+        if (nh.n_type == NT_GNU_BUILD_ID && nh.n_namesz == 4 && nh.n_descsz == 20 &&
+            !memcmp(notes, "GNU\0", 4)) {
+            memcpy(out, notes + names, 20);
+            return 1;
+        }
+        notes += names + desc;
+        len -= names + desc;
+    }
+    return 0;
+}
+
 // Returns 0 when this thread allocates inside its own initialization. Another library
 // can replace open or read and do that, such blocks come straight from the OS.
 static int ensure_init(void) {
@@ -229,27 +253,18 @@ static int ensure_init(void) {
                             exe_r_end[exe_r_count]   = e;
                             exe_r_count++;
                         }
-                    } else if (phdr[i].p_type == PT_NOTE && !exe_build_id_valid && phdr[i].p_memsz >= sizeof(Elf64_Nhdr)) {
+                    } else if (phdr[i].p_type == PT_NOTE && !exe_build_id_valid) {
                         uintptr_t ns = exe_load_bias + (uintptr_t)phdr[i].p_vaddr;
-                        size_t nlen = (size_t)phdr[i].p_memsz;
-                        size_t align = (phdr[i].p_align == 8) ? 8U : 4U;
-                        size_t off = 0;
-                        while (off + sizeof(Elf64_Nhdr) <= nlen) {
-                            Elf64_Nhdr nh;
-                            memcpy(&nh, (const void *)(ns + off), sizeof(nh));
-                            size_t name_off = off + sizeof(Elf64_Nhdr);
-                            size_t name_al  = (nh.n_namesz + align - 1U) & ~(align - 1U);
-                            if (name_al > nlen - name_off) break;
-                            size_t desc_off = name_off + name_al;
-                            size_t desc_al  = (nh.n_descsz + align - 1U) & ~(align - 1U);
-                            if (desc_al > nlen - desc_off) break;
-                            if (nh.n_type == 3U && nh.n_namesz == 4U && nh.n_descsz == 20U &&
-                                memcmp((const void *)(ns + name_off), "GNU\0", 4) == 0) {
-                                memcpy(exe_build_id, (const void *)(ns + desc_off), 20);
-                                exe_build_id_valid = 1;
-                                break;
-                            }
-                            off = desc_off + desc_al;
+                        size_t nlen = (size_t)phdr[i].p_filesz;
+                        // PT_NOTE need not be mapped. Only inspect file-backed bytes
+                        // inside a readable load segment of the main executable.
+                        for (unsigned long j = 0; j < phnum; ++j) {
+                            if (phdr[j].p_type != PT_LOAD || !(phdr[j].p_flags & PF_R) ||
+                                phdr[i].p_vaddr < phdr[j].p_vaddr) continue;
+                            uint64_t delta = phdr[i].p_vaddr - phdr[j].p_vaddr;
+                            if (delta > phdr[j].p_filesz || nlen > phdr[j].p_filesz - delta) continue;
+                            exe_build_id_valid = fa_note_build_id((const uint8_t *)ns, nlen, exe_build_id);
+                            break;
                         }
                     }
                 }
