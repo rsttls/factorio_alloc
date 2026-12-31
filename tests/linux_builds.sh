@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Local x86-64-v3 integration check. Use the public launcher so Steam's
+# shell wrapper and the actual game executable both see LD_PRELOAD.
+set -euo pipefail
+ulimit -c 0
+if (( !$# )); then
+    echo "Usage: $0 /path/to/factorio [/path/to/another/factorio ...]" >&2
+    exit 2
+fi
+lib=$(realpath "${FA_TEST_LIB:-$(dirname "$0")/../libfactorio_alloc.so}")
+[[ -f "$lib" ]] || { echo "Missing $lib" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+probe() {
+    if ! timeout 30 env -i HOME="$tmp" PATH="$PATH" FA_POOL_GB=-1 FA_STATS=1 \
+        LD_PRELOAD="$lib" FA_ALL_OPT=1 "$@" "$exe" --version >"$tmp/log" 2>&1; then
+        tail -n 5 "$tmp/log" >&2
+        exit 1
+    fi
+    grep -Eq '^Version: 2\.1\.28 \(build 88205, linux64, (steam|headless)\)' "$tmp/log" ||
+        { echo "Unexpected game build at $exe" >&2; exit 1; }
+    flags=$(grep '^\[FA\] huge: .*flags: ' "$tmp/log") ||
+        { echo "Missing allocator statistics at $exe" >&2; exit 1; }
+}
+
+require_flags() {
+    for flag in "$@"; do
+        [[ "$flags" == *" $flag"* ]] ||
+            { echo "FAIL $exe, expected $flag" >&2; exit 1; }
+    done
+}
+
+for root in "$@"; do
+    exe=$(realpath "$root/bin/x64/factorio")
+    probe
+    require_flags 'cbsk=3(on=1)' 'en=1(on=1,' 'ensp=1(on=1,' 'enw=1(on=1)' \
+        'eol_opt=2(n=8,' 'eolw=4(on=1)' 'radar=1(on=1)' 'rscan=4(on=1)' \
+        'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' 'acf=0(on=0)' 'orbit=0(on=0)'
+    probe FA_SYM=0 FA_RELAXED=1 FA_AC_FANOUT=2 FA_ORBIT_SLOTS=2 FA_RADAR_QUEUE=2 \
+        FA_TL_SEEK=2 FA_POLLUTION_PREFETCH=1
+    require_flags 'cbsk=1(on=1)' 'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' \
+        'acf=2(on=1)' 'orbit=2(on=1)' 'rq=2(on=1)' 'tl_seek=2(on=1)' 'pollpf=1(on=1)'
+    probe FA_AC_BLEND=0 FA_AC_NURBS=0 FA_CHART_BATCH=0
+    require_flags 'acb=0(on=0)' 'acn=0(on=0)' 'chart=0(on=0)'
+    echo "PASS $exe"
+done
