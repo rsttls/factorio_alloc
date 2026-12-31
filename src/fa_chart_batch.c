@@ -4,7 +4,7 @@
 static int chart_batch_active;
 static struct {
     unsigned long requests, appended, duplicate, native, drained, batches;
-    unsigned long submit_checks, drain_checks, mismatch;
+    unsigned long submit_checks, drain_checks, mismatch, pipelined;
 } chart_stats;
 
 typedef uint8_t *FaChartPtr;
@@ -133,26 +133,34 @@ static void chart_submit(FaChartPtr chart, FaChartPtr it, FaChartPtr end) {
             counts[CHART_NATIVE]++;
         }
     } else {
-        const uint8_t *ring[32];
+        // Mode 5 isolates the 16-request lookahead. Both paths keep value
+        // copies, never pointers into set nodes across a native request.
+        const int pipe_only = cfg_chart_batch == 5;
+        const size_t window = pipe_only ? 16 : 32;
+        const size_t delay = pipe_only ? 6 : 12;
+        uint64_t ring[32];
         FaChartPtr last = NULL;
         size_t in = 0, out = 0;
         while (it != end || out != in) {
             if (it != end) {
-                const uint8_t *xy = it + 32;
-                ring[in++ & 31] = xy;
-                uint64_t pos = chart_u64(xy);
+                uint64_t pos = chart_u64(it + 32);
+                ring[in++ & 31] = pos;
                 __builtin_prefetch(chart_cell(chart, pos));
                 __builtin_prefetch(chart_cell(surf, pos));
                 it = chart_next(it);
-                if (in >= 12) {
-                    pos = chart_u64(ring[(in - 12) & 31]);
+                if (in >= delay) {
+                    pos = ring[(in - delay) & 31];
                     __builtin_prefetch(chart_at(chart, pos));
                     FaChartPtr c = chart_at(surf, pos);
                     if (c) __builtin_prefetch(c + 0x14a0);
                 }
-                if (in - out < 32) continue;
+                if (in - out < window) continue;
             }
-            const uint8_t *xy = ring[out++ & 31];
+            const uint8_t *xy = (const uint8_t *)&ring[out++ & 31];
+            if (pipe_only) {
+                chart_request(chart, xy);
+                continue;
+            }
             int mismatch = 0;
             int action = chart_submit_one(chart, xy, &last, shadow, &mismatch);
             if (action == CHART_NATIVE) {
@@ -161,6 +169,10 @@ static void chart_submit(FaChartPtr chart, FaChartPtr it, FaChartPtr end) {
             }
             if (mismatch) last = NULL;
             if (diag) { counts[action]++; errors += mismatch; }
+        }
+        if (pipe_only && diag) {
+            counts[CHART_NATIVE] += out;
+            chart_stats.pipelined += out;
         }
     }
     if (diag) {
@@ -270,10 +282,10 @@ static void fa_chart_report(void) {
     char buf[480];
     snprintf(buf, sizeof(buf),
         "[FA CHART_BATCH] mode=%d on=%d requests=%lu appended=%lu dup=%lu native=%lu "
-        "drained=%lu batches=%lu submit_checks=%lu drain_checks=%lu mism=%lu pending=%d\n",
+        "drained=%lu batches=%lu pipelined=%lu submit_checks=%lu drain_checks=%lu mism=%lu pending=%d\n",
         cfg_chart_batch, chart_batch_active, chart_stats.requests, chart_stats.appended,
         chart_stats.duplicate, chart_stats.native, chart_stats.drained, chart_stats.batches,
-        chart_stats.submit_checks, chart_stats.drain_checks, chart_stats.mismatch,
+        chart_stats.pipelined, chart_stats.submit_checks, chart_stats.drain_checks, chart_stats.mismatch,
         chart_pending.count != 0);
     fa_write_stderr(buf, strlen(buf));
 }
@@ -324,7 +336,7 @@ static int fa_chart_install(void) {
         rs_bytes(&e, "\x49\x89\xde", 3); // r14 = end. Resume reloads rax.
         rs_jmp_abs(&e, site + 29);
     }
-    if (cfg_chart_batch != 3) {
+    if (cfg_chart_batch != 3 && cfg_chart_batch != 5) {
         rs_align16(&e);
         uintptr_t site = map + 0x29ab;
         patches[count++] = (FaRsPatch){site, rs_pc(&e), 7};

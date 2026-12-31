@@ -91,7 +91,7 @@ static int ensure_init(void) {
         cfg_radar_opt    = target_proc ? env_flag("FA_RADAR_OPT", cfg_all_opt ? 1 : 0) : 0;
         cfg_pollution_prefetch = target_proc && env_flag("FA_POLLUTION_PREFETCH", 0) == 1;
         cfg_chart_batch  = target_proc ? env_flag("FA_CHART_BATCH", cfg_all_opt ? 1 : 0) : 0;
-        if (cfg_chart_batch < 0 || cfg_chart_batch > 4) cfg_chart_batch = 0;
+        if (cfg_chart_batch < 0 || cfg_chart_batch > 5) cfg_chart_batch = 0;
         cfg_radar_queue  = target_proc ? env_flag("FA_RADAR_QUEUE", 0) : 0;
         if (cfg_radar_queue < 0 || cfg_radar_queue > 2) cfg_radar_queue = 0;
         cfg_radar_scan   = target_proc ? env_flag("FA_RADAR_SCAN", (cfg_all_opt || cfg_radar_queue) ? 4 : 0) : 0;

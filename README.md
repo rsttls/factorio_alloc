@@ -113,7 +113,7 @@ Replace `/absolute/path/to/` with the actual location of the library. If Steam L
 
 Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [configuration](docs/CONFIGURATION.md) for the full list of variables.
 
-`FA_ALL_OPT=1` enables [chart batching](docs/INTERNALS.md#chart-batching) for base Factorio and Space Age on the supported Linux 2.1.28 headless build with BMI2. Use `FA_CHART_BATCH=2 FA_STATS=2` to check predictions against Factorio or `FA_CHART_BATCH=0` to disable it.
+`FA_ALL_OPT=1` enables [chart batching](docs/INTERNALS.md#chart-batching) for base Factorio and Space Age on the supported Linux 2.1.28 headless build with BMI2. Use `FA_CHART_BATCH=2 FA_STATS=2` to check predictions against Factorio, `FA_CHART_BATCH=5` to isolate lookahead with native queue handling, or `FA_CHART_BATCH=0` to disable it.
 
 On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on the supported Linux 2.1.28 headless build. Both presets leave it off. Allow at least 64 ticks for the first pass.
 

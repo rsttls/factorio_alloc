@@ -100,7 +100,7 @@ With a local Linux 2.1.28 headless installation and a built library, run the opt
 ./tests/chart_batch.sh /path/to/factorio
 ```
 
-The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, combined and preset runs. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs. It verifies that `FA_ALL_OPT=1` activates chart batching and CB skip mode 3, adding `FA_RELAXED=1` selects mode 1, and both features stay off with explicit zero overrides or no preset.
+The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, prefetch-only, combined and preset runs. In mode 5 it requires active lookahead, every request submitted by Factorio and zero direct queue changes. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs. It verifies that `FA_ALL_OPT=1` activates chart batching and CB skip mode 3, adding `FA_RELAXED=1` selects mode 1, and both features stay off with explicit zero overrides or no preset.
 
 ## Pollution prefetch
 

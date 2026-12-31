@@ -69,7 +69,7 @@ script.on_event(defines.events.on_tick,function(e)
   if e.tick == 365 then script.finish_test(true) end
 end)
 EOF_LUA
-for mode in 0 2 3 4 1 preset relaxed override allocator; do
+for mode in 0 2 3 4 5 1 preset relaxed override allocator; do
     opts=("LD_PRELOAD=$lib" FA_STATS=1)
     case "$mode" in
         0) opts=() ;;
@@ -107,6 +107,12 @@ for mode in 0 2 3 4 1 preset relaxed override allocator; do
     line=$(grep -F '[FA CHART_BATCH]' "$log")
     echo "$line"
     [[ $line == *"mode=$mode on=1 "* && $line == *'mism=0 pending=0' ]]
+    if (( mode == 5 )); then
+        [[ $line =~ requests=([1-9][0-9]*) ]]
+        [[ $line == *"appended=0 dup=0 native=${BASH_REMATCH[1]} drained=0 batches=0 "* ]]
+        [[ $line =~ pipelined=[1-9] ]]
+        continue
+    fi
     if (( mode != 4 )); then
         [[ $line =~ appended=[1-9] && $line =~ dup=[1-9] && $line =~ native=[1-9] ]]
     fi

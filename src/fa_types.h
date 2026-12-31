@@ -517,7 +517,7 @@ static int            cfg_radar_opt    = 0;  // 0=off, 1=in-place BMI2, 2=diag v
 static int            radar_opt_active = 0;
 static int            cfg_radar_scan   = 0;  // 0=off, 1=ordered axes, 2=shadow diag, 3=ordered+pf, 4=columns, 5=columns+pf
 static int            cfg_pollution_prefetch;
-static int            cfg_chart_batch; // 0=off, 1=both, 2=shadow, 3=submit, 4=drain
+static int            cfg_chart_batch; // 0=off, 1=both, 2=shadow, 3=submit, 4=drain, 5=prefetch only
 static int            cfg_radar_queue  = 0;  // 0=off, 1=live, 2=shadow against scan 4
 static int            radar_scan_active = 0;
 static int            cfg_craft_opt    = 0;  // 0=off, 1=live full, 2=diag shadow, 3=live fused, 4=checked 1-entry cache
