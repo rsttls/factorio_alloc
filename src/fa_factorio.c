@@ -5156,12 +5156,34 @@ static int fa_ins_motion_read_u32(const FaInsReadRange *rr, int nrr, uintptr_t a
     return 1;
 }
 
-static int fa_build_id_2128(const uint8_t bid[20], int bid_valid) {
-    static const uint8_t want[20] = {
+// Both x86-64 releases report 88205. Keep their code identities distinct
+// even when a decoder accepts the same instruction layout in both.
+typedef enum { FA_BUILD_UNKNOWN, FA_BUILD_HEADLESS, FA_BUILD_STEAM } FaBuild2128;
+
+static FaBuild2128 fa_build_id_2128(const uint8_t bid[20], int bid_valid) {
+    static const uint8_t headless[20] = {
         0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
         0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd
     };
-    return bid_valid && bid && memcmp(bid, want, 20U) == 0;
+    static const uint8_t steam[20] = {
+        0x27, 0x26, 0x45, 0xc6, 0x32, 0xd5, 0x58, 0x85, 0x40, 0x2e,
+        0xc8, 0xb7, 0x04, 0x74, 0x3b, 0x1c, 0x69, 0xdf, 0xe6, 0xc0
+    };
+    if (!bid_valid || !bid) return FA_BUILD_UNKNOWN;
+    if (!memcmp(bid, headless, sizeof(headless))) return FA_BUILD_HEADLESS;
+    if (!memcmp(bid, steam, sizeof(steam))) return FA_BUILD_STEAM;
+    return FA_BUILD_UNKNOWN;
+}
+
+// Relative addresses are part of the full-function fingerprint. Accept only
+// the expected bytes for the executable identified above.
+static int fa_code_matches_2128(FaBuild2128 build, const uint8_t *code, size_t len,
+                                uint64_t headless, uint64_t steam) {
+    switch (build) {
+    case FA_BUILD_HEADLESS: return fa_code_fingerprint(code, len) == headless;
+    case FA_BUILD_STEAM:    return fa_code_fingerprint(code, len) == steam;
+    default:                return 0;
+    }
 }
 
 static uintptr_t fa_ins_rel32_target(const uint8_t *code, uintptr_t base, size_t disp_off, size_t next_off) {
@@ -5955,11 +5977,7 @@ static int fa_decode_tl_schedule_buf(
 }
 
 static int fa_decode_tl_schedule(void) {
-    static const uint8_t k_bid[20] = {
-        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
-        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
-    };
-    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid) != FA_BUILD_UNKNOWN;
     const SymEntry *s_prep = fa_sym_find_exact("_ZN20TransportLineManager7prepareE7MapTickj");
     const SymEntry *s_upd  = fa_sym_find_exact("_ZN20TransportLineManager6updateEj");
     const SymEntry *s_fin  = fa_sym_find_exact("_ZN20TransportLineManager6finishEv");
@@ -6255,11 +6273,7 @@ static int fa_agt_decode_buf(
 }
 
 static int fa_decode_agt_idle(void) {
-    static const uint8_t k_bid[20] = {
-        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
-        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
-    };
-    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid) != FA_BUILD_UNKNOWN;
     const SymEntry *s_upd  = fa_sym_find_exact("_ZN17AgriculturalTower6updateEv");
     const SymEntry *s_try  = fa_sym_find_exact("_ZN17AgriculturalTower16tryObtainingTaskEv");
     const SymEntry *s_can  = fa_sym_find_exact("_ZNK17AgriculturalTower19canExecutePlantTaskERKNS_4TaskE");
@@ -6314,12 +6328,8 @@ static int fa_sphase_no_interior_branch(const uint8_t *code, size_t len, uintptr
 }
 
 static int fa_decode_surface_phase(void) {
-    static const uint8_t k_bid[20] = {
-        0x8e,0x96,0xf8,0x6f,0xca,0x72,0xe2,0x43,0x94,0x9c,
-        0xba,0x5b,0x63,0x7b,0x30,0x9a,0xee,0x0c,0x84,0xdd
-    };
     memset(&fa_surface_phase, 0, sizeof(fa_surface_phase));
-    int bid_ok = exe_build_id_valid && (memcmp(exe_build_id, k_bid, 20) == 0);
+    int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid) != FA_BUILD_UNKNOWN;
     fa_surface_phase.build_id_ok = (uint8_t)(bid_ok ? 1U : 0U);
     if (!bid_ok) { fa_surface_phase.fail_step = 1U; return 0; }
 
@@ -7073,7 +7083,7 @@ static void fa_factorio_discover(void) {
                     rr[i].start = exe_r_start[i];
                     rr[i].end   = exe_r_end[i];
                 }
-                int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid);
+                int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid) != FA_BUILD_UNKNOWN;
                 uintptr_t ua = exe_load_bias + (uintptr_t)s_cm_upd->start;
                 size_t    ul = (size_t)(s_cm_upd->end - s_cm_upd->start);
                 uintptr_t aa = exe_load_bias + (uintptr_t)s_cm_asm_use->start;
@@ -7154,7 +7164,7 @@ static void fa_factorio_discover(void) {
                 rr[i].start = exe_r_start[i];
                 rr[i].end   = exe_r_end[i];
             }
-            int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid);
+            int bid_ok = fa_build_id_2128(exe_build_id, exe_build_id_valid) != FA_BUILD_UNKNOWN;
             (void)fa_decode_ins_motion((const uint8_t *)fa_eol_syms.inserter_upd, ins_upd_len, fa_eol_syms.inserter_upd,
                                        (const uint8_t *)mv_addr, mv_len, mv_addr,
                                        (const uint8_t *)tf_addr, tf_len, tf_addr,

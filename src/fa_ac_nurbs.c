@@ -133,11 +133,15 @@ static int fa_acn_install(uintptr_t target, int mode) {
 #ifdef __FAST_MATH__
     return 0;
 #endif
+    FaBuild2128 build = fa_build_id_2128(exe_build_id, exe_build_id_valid);
     const uint8_t *p = (const uint8_t *)target;
     if (!p || (mode != 1 && mode != 2) ||
-        fa_code_fingerprint(p, 0x64b) != UINT64_C(0x4662c4556f735bb0) ||
-        fa_code_fingerprint(p + 0x11b0, 0x2d5) != UINT64_C(0x77ae81718df1ecd8) ||
-        fa_code_fingerprint(p + 0x1490, 0x22c) != UINT64_C(0xd80318d4cb3fc326)) return 0;
+        !fa_code_matches_2128(build, p, 0x64b,
+                              UINT64_C(0x4662c4556f735bb0), UINT64_C(0xda1a4e30875e1a1b)) ||
+        !fa_code_matches_2128(build, p + 0x11b0, 0x2d5,
+                              UINT64_C(0x77ae81718df1ecd8), UINT64_C(0x0661739fca6ac032)) ||
+        !fa_code_matches_2128(build, p + 0x1490, 0x22c,
+                              UINT64_C(0xd80318d4cb3fc326), UINT64_C(0xe751cb2b8f30778c))) return 0;
 
     uint8_t *page = fa_rscan_alloc_near(target);
     if (!page) return 0;

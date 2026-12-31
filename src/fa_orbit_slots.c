@@ -102,16 +102,20 @@ static void orbit_report(void) {
 }
 
 static int orbit_install(void) {
-    if (!sym_table || !fa_build_id_2128(exe_build_id, exe_build_id_valid)) return 0;
+    FaBuild2128 build = fa_build_id_2128(exe_build_id, exe_build_id_valid);
+    if (!sym_table || !build) return 0;
     uintptr_t update = fa_symbol_at_size("_ZN16OrbitalLogistics6updateEv", 0x4302);
     uintptr_t launch = fa_symbol_at_size("_ZN16OrbitalLogistics20canLaunchMixedRocketERK10RocketSilo"
         "RK7FlatMapI13IDWithQualityI2IDI13ItemPrototypetEEjSt4lessIvEERK13SpacePlatform", 0x5a6);
     uintptr_t count = fa_symbol_at_size("_ZN26SpacePlatformRequestsCache16getUsedSlotCountERK13LogisticPoint"
         "RK7FlatMapI13IDWithQualityI2IDI13ItemPrototypetEEjSt4lessIvEE", 0x6b0);
     if (!update || !launch || !count ||
-        fa_code_fingerprint((const uint8_t *)update, 0x4302) != UINT64_C(0x47014e03a037ed4b) ||
-        fa_code_fingerprint((const uint8_t *)launch, 0x5a6) != UINT64_C(0x9ef969f8d61ca4c5) ||
-        fa_code_fingerprint((const uint8_t *)count, 0x6b0) != UINT64_C(0xefe1543edc1d46fd) ||
+        !fa_code_matches_2128(build, (const uint8_t *)update, 0x4302,
+                              UINT64_C(0x47014e03a037ed4b), UINT64_C(0x14ad71174db341f8)) ||
+        !fa_code_matches_2128(build, (const uint8_t *)launch, 0x5a6,
+                              UINT64_C(0x9ef969f8d61ca4c5), UINT64_C(0x75434b031c284e68)) ||
+        !fa_code_matches_2128(build, (const uint8_t *)count, 0x6b0,
+                              UINT64_C(0xefe1543edc1d46fd), UINT64_C(0xca2e039633271c59)) ||
         !fa_call_matches((const uint8_t *)launch + 0x2fc, count) ||
         !fa_call_matches((const uint8_t *)launch + 0x326, count)) return 0;
 

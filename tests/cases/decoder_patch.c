@@ -26,6 +26,28 @@ static void test_elf_notes(void) {
     CHECK(!fa_test_note_build_id(notes, sizeof(notes), out), "oversized name");
 }
 
+static void test_build_id(void) {
+    uint8_t ids[2][20] = {
+        { 0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
+          0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd },
+        { 0x27, 0x26, 0x45, 0xc6, 0x32, 0xd5, 0x58, 0x85, 0x40, 0x2e,
+          0xc8, 0xb7, 0x04, 0x74, 0x3b, 0x1c, 0x69, 0xdf, 0xe6, 0xc0 }
+    };
+    for (int i = 0; i < 2; i++) {
+        uint8_t *bid = ids[i], sample = i + 1;
+        CHECK(fa_test_build_fingerprint(bid, 1, sample), "known executable %d", i);
+        CHECK(!fa_test_build_fingerprint(bid, 1, 2 - i), "other executable's code");
+        CHECK(!fa_test_build_fingerprint(bid, 1, 0), "unknown code");
+        CHECK(!fa_test_build_fingerprint(bid, 0, sample), "missing build ID");
+        CHECK(!fa_test_build_fingerprint(NULL, 1, sample), "null build ID");
+        for (int j = 0; j < 20; j++) {
+            bid[j] ^= 1U;
+            CHECK(!fa_test_build_fingerprint(bid, 1, sample), "changed build ID byte %d", j);
+            bid[j] ^= 1U;
+        }
+    }
+}
+
 static void check_truncated_fail(const uint8_t *buf, size_t full_len, const char *label, FaTestInsn *out) {
     FaTestInsn tmp;
     for (size_t l = 0; l < full_len; l++) {
@@ -556,6 +578,7 @@ int main(void) {
     }
 
     test_elf_notes();
+    test_build_id();
     test_x86_decoder();
     test_assembled_lengths();
     test_prologue_and_patching();

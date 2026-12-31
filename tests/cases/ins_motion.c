@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef int (*bid_fn)(const uint8_t bid[20], int valid);
 typedef int (*oracle_fn)(int32_t px, int32_t py, uint32_t ori, double dist, double pvx, double pvy);
 typedef int (*predict_fn)(const uint8_t *e, int policy, uintptr_t vt, int vd, int vp,
                           uint8_t *leg, uint8_t *rej, uint16_t *fm, uint16_t *f1,
@@ -89,17 +88,6 @@ static void assert_eq_u64(uint64_t got, uint64_t want, const char *msg) {
                 (unsigned long long)got, (unsigned long long)want);
         exit(1);
     }
-}
-
-static void test_build_id(bid_fn fn) {
-    uint8_t bid[20] = {
-        0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
-        0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd
-    };
-    if (!fn(bid, 1)) { fprintf(stderr, "FAIL valid build id rejected\n"); exit(1); }
-    if (fn(bid, 0))  { fprintf(stderr, "FAIL invalid build id flag accepted\n"); exit(1); }
-    bid[19] ^= 1U;
-    if (fn(bid, 1))  { fprintf(stderr, "FAIL wrong build id accepted\n"); exit(1); }
 }
 
 static void test_direction_and_arrival(predict_fn pred) {
@@ -361,16 +349,14 @@ static void test_walk_and_shadow(walk_fn walk) {
 }
 
 int main(void) {
-    bid_fn bfn = (bid_fn)dlsym(RTLD_DEFAULT, "fa_test_ins_motion_build_id");
     oracle_fn ofn = (oracle_fn)dlsym(RTLD_DEFAULT, "fa_test_ins_motion_pickup_oracle");
     predict_fn pfn = (predict_fn)dlsym(RTLD_DEFAULT, "fa_test_ins_motion_predict");
     pred_commit_fn pcfn = (pred_commit_fn)dlsym(RTLD_DEFAULT, "fa_test_ins_motion_predict_commit");
     walk_fn wfn = (walk_fn)dlsym(RTLD_DEFAULT, "fa_test_ins_motion_walk");
-    if (!bfn || !ofn || !pfn || !pcfn || !wfn) {
+    if (!ofn || !pfn || !pcfn || !wfn) {
         fprintf(stderr, "FAIL missing fa_test_ins_motion_* hooks\n");
         return 1;
     }
-    test_build_id(bfn);
     test_direction_and_arrival(pfn);
     test_stores_and_canaries(pcfn);
     test_pickup_geometry(pfn, ofn);

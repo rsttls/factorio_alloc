@@ -326,6 +326,13 @@ int fa_test_note_build_id(const uint8_t *notes, size_t len, uint8_t out[20]) {
     return fa_note_build_id(notes, len, out);
 }
 
+int fa_test_build_fingerprint(const uint8_t bid[20], int valid, uint8_t sample) {
+    // Synthetic one-byte functions. Each build must reject the other's code.
+    const uint8_t headless = 1, steam = 2;
+    return fa_code_matches_2128(fa_build_id_2128(bid, valid), &sample, 1,
+                                 fa_code_fingerprint(&headless, 1), fa_code_fingerprint(&steam, 1));
+}
+
 size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len) {
     X86Insn ins;
     if (!x86_decode_insn(code, max_len, &ins)) return 0;
@@ -689,10 +696,6 @@ FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_of
     fa_eol_pos = saved_pos;
     fa_ins_st  = saved_ins;
     return rc;
-}
-
-FA_TEST_HOOK int fa_test_ins_motion_build_id(const uint8_t bid[20], int valid) {
-    return fa_build_id_2128(bid, valid);
 }
 
 FA_TEST_HOOK int fa_test_ins_motion_pickup_oracle(int32_t pos_x, int32_t pos_y,
