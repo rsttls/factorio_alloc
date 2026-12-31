@@ -1087,3 +1087,18 @@ FA_TEST_HOOK uint32_t fa_test_orbit_count(const uint8_t *point, uintptr_t first,
 FA_TEST_HOOK unsigned long fa_test_orbit_mismatch(void) {
     return orbit_stats.mismatch;
 }
+
+static uint8_t *fa_test_acf_next(uint8_t *node) {
+    return acf_ptr(node); // Synthetic in-order successor at +0.
+}
+
+FA_TEST_HOOK int fa_test_acf_spawn(uint8_t *platform, uint8_t *chunk, uint8_t *frame,
+                                    uint8_t *offset, uint8_t ***qualities, ac_add_chunk_fn add) {
+    acf_quality_table = qualities;
+    acf_next = fa_test_acf_next;
+    acf_add = add;
+    cfg_ac_fanout = 1;
+    int live = acf_spawn(platform, chunk, frame, offset);
+    acf_finish(frame, offset);
+    return live;
+}

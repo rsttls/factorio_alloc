@@ -114,6 +114,16 @@ Each entry owns byte copies of the two logistic point ranges and the additional 
 
 `FA_ORBIT_SLOTS=2 FA_STATS=2` returns the native result on every hit. Check `[FA ORBIT_SLOTS]` for `on=1`, `hits=checks` with nonzero counts, and `mism=0`. In mode `1`, `hits` counts avoided calls.
 
+## Collector fanout
+
+`FA_AC_FANOUT` targets the ordered collector loop in `CreateAsteroidChunkEffectItem::applyInternal` on Linux 2.1.28 headless. Enable it independently of the arm and spline options. The hook requires AVX2, the expected build ID, matching function fingerprints and call targets. Fast-math builds skip installation.
+
+Mode `1` snapshots the ordered collector pointers, centers and quality-adjusted squared radii for **one effect**. The first offset always walks the tree. Subsequent offsets in this function only generate a position, read asteroid motion, append a chunk and offer it to collectors. The code reads the new chunk and platform velocity again after each append because the vector can relocate. The last offset releases the scratch space. A later impact always rebuilds it, including a same-tick replacement with identical tree size. Nested calls, busy scratch, changed tree bounds and counts outside 4–2,048 use Factorio’s loop.
+
+The projection uses four doubles per vector, a scalar tail and separate multiply and add rounding. Surviving lanes call the original `addProspectiveChunk` in tree order, including zero-tick arrivals. Factorio owns all filters, duplicate checks and targeter updates. The hook can fall back only before its first offer for that chunk.
+
+`FA_AC_FANOUT=2 FA_STATS=2` rechecks every reused geometry snapshot, compares each predicted offer against the native collector, chunk and arrival tick, and verifies the final offer count. `[FA AC_FANOUT]` reports `builds` and `reused` in chunks, `pairs` in collector visits, `checks` in shadowed chunks and `mism` in discrepancies. Check for `on=1`, nonzero `offers` and `checks`, and `mism=0`.
+
 ## Chart batching
 
 `FA_CHART_BATCH` targets the force chart loop in `Map::runUpdateTick` on Linux 2.1.28 headless. Both base Factorio and Space Age use it. It requires BMI2, the expected executable build ID, matching function sizes, call targets and instruction sequences. It is independent of the radar sector selector. `FA_ALL_OPT=1` selects mode `1` even when combined with `FA_RELAXED=1`.
