@@ -327,10 +327,11 @@ int fa_test_note_build_id(const uint8_t *notes, size_t len, uint8_t out[20]) {
 }
 
 int fa_test_build_fingerprint(const uint8_t bid[20], int valid, uint8_t sample) {
-    // Synthetic one-byte functions. Each build must reject the other's code.
-    const uint8_t headless = 1, steam = 2;
+    // Synthetic one-byte functions. Each build must reject all other samples.
+    const uint8_t headless = 1, steam = 2, full = 3;
     return fa_code_matches_2128(fa_build_id_2128(bid, valid), &sample, 1,
-                                 fa_code_fingerprint(&headless, 1), fa_code_fingerprint(&steam, 1));
+                                 fa_code_fingerprint(&headless, 1), fa_code_fingerprint(&steam, 1),
+                                 fa_code_fingerprint(&full, 1));
 }
 
 size_t fa_test_decode_insn_len(const uint8_t *code, size_t max_len) {

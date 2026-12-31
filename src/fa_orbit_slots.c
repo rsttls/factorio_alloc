@@ -111,11 +111,11 @@ static int orbit_install(void) {
         "RK7FlatMapI13IDWithQualityI2IDI13ItemPrototypetEEjSt4lessIvEE", 0x6b0);
     if (!update || !launch || !count ||
         !fa_code_matches_2128(build, (const uint8_t *)update, 0x4302,
-                              UINT64_C(0x47014e03a037ed4b), UINT64_C(0x14ad71174db341f8)) ||
+                              UINT64_C(0x47014e03a037ed4b), UINT64_C(0x14ad71174db341f8), UINT64_C(0x695b12e4663b54e6)) ||
         !fa_code_matches_2128(build, (const uint8_t *)launch, 0x5a6,
-                              UINT64_C(0x9ef969f8d61ca4c5), UINT64_C(0x75434b031c284e68)) ||
+                              UINT64_C(0x9ef969f8d61ca4c5), UINT64_C(0x75434b031c284e68), UINT64_C(0x470fcebca7ea5c68)) ||
         !fa_code_matches_2128(build, (const uint8_t *)count, 0x6b0,
-                              UINT64_C(0xefe1543edc1d46fd), UINT64_C(0xca2e039633271c59)) ||
+                              UINT64_C(0xefe1543edc1d46fd), UINT64_C(0xca2e039633271c59), UINT64_C(0x0196ccebe42a7eb7)) ||
         !fa_call_matches((const uint8_t *)launch + 0x2fc, count) ||
         !fa_call_matches((const uint8_t *)launch + 0x326, count)) return 0;
 

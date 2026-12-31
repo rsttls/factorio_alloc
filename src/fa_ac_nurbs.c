@@ -137,11 +137,11 @@ static int fa_acn_install(uintptr_t target, int mode) {
     const uint8_t *p = (const uint8_t *)target;
     if (!p || (mode != 1 && mode != 2) ||
         !fa_code_matches_2128(build, p, 0x64b,
-                              UINT64_C(0x4662c4556f735bb0), UINT64_C(0xda1a4e30875e1a1b)) ||
+                              UINT64_C(0x4662c4556f735bb0), UINT64_C(0xda1a4e30875e1a1b), UINT64_C(0x14eb82d2e11e63cf)) ||
         !fa_code_matches_2128(build, p + 0x11b0, 0x2d5,
-                              UINT64_C(0x77ae81718df1ecd8), UINT64_C(0x0661739fca6ac032)) ||
+                              UINT64_C(0x77ae81718df1ecd8), UINT64_C(0x0661739fca6ac032), UINT64_C(0x7f01c0cd4dd69f31)) ||
         !fa_code_matches_2128(build, p + 0x1490, 0x22c,
-                              UINT64_C(0xd80318d4cb3fc326), UINT64_C(0xe751cb2b8f30778c))) return 0;
+                              UINT64_C(0xd80318d4cb3fc326), UINT64_C(0xe751cb2b8f30778c), UINT64_C(0x80213566f5711202))) return 0;
 
     uint8_t *page = fa_rscan_alloc_near(target);
     if (!page) return 0;

@@ -236,9 +236,9 @@ static int acf_install(void) {
     uintptr_t next = fa_symbol_at_size("_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base", 0x49);
     if (!apply || !add || !next ||
         !fa_code_matches_2128(build, (const uint8_t *)apply, 0x683,
-                              UINT64_C(0x2d423a5296c6ec88), UINT64_C(0x6b1f48956579aabe)) ||
+                              UINT64_C(0x2d423a5296c6ec88), UINT64_C(0x6b1f48956579aabe), UINT64_C(0x45382d667a5665eb)) ||
         !fa_code_matches_2128(build, (const uint8_t *)add, 0x3b7,
-                              UINT64_C(0x70e1ba3cb36709e8), UINT64_C(0xfb2f6bd6553e24cd)) ||
+                              UINT64_C(0x70e1ba3cb36709e8), UINT64_C(0xfb2f6bd6553e24cd), UINT64_C(0x80cd7b755b5300ee)) ||
         !fa_call_matches((const uint8_t *)apply + 0x4a7, add) ||
         !fa_call_matches((const uint8_t *)apply + 0x4c3, next)) return 0;
 

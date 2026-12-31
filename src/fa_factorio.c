@@ -5156,9 +5156,9 @@ static int fa_ins_motion_read_u32(const FaInsReadRange *rr, int nrr, uintptr_t a
     return 1;
 }
 
-// Both x86-64 releases report 88205. Keep their code identities distinct
-// even when a decoder accepts the same instruction layout in both.
-typedef enum { FA_BUILD_UNKNOWN, FA_BUILD_HEADLESS, FA_BUILD_STEAM } FaBuild2128;
+// All three x86-64 releases report 88205. Keep separate code identities
+// even when a decoder accepts the same instruction layout across builds.
+typedef enum { FA_BUILD_UNKNOWN, FA_BUILD_HEADLESS, FA_BUILD_STEAM, FA_BUILD_FULL } FaBuild2128;
 
 static FaBuild2128 fa_build_id_2128(const uint8_t bid[20], int bid_valid) {
     static const uint8_t headless[20] = {
@@ -5169,19 +5169,26 @@ static FaBuild2128 fa_build_id_2128(const uint8_t bid[20], int bid_valid) {
         0x27, 0x26, 0x45, 0xc6, 0x32, 0xd5, 0x58, 0x85, 0x40, 0x2e,
         0xc8, 0xb7, 0x04, 0x74, 0x3b, 0x1c, 0x69, 0xdf, 0xe6, 0xc0
     };
+    // Factorio calls the standalone graphical Linux edition "full".
+    static const uint8_t full[20] = {
+        0x84, 0xdf, 0x54, 0xbc, 0x49, 0xb3, 0x4f, 0x00, 0x27, 0xa3,
+        0x1b, 0x8d, 0x2f, 0x29, 0x06, 0xe8, 0xe2, 0xc1, 0x83, 0xa7
+    };
     if (!bid_valid || !bid) return FA_BUILD_UNKNOWN;
     if (!memcmp(bid, headless, sizeof(headless))) return FA_BUILD_HEADLESS;
     if (!memcmp(bid, steam, sizeof(steam))) return FA_BUILD_STEAM;
+    if (!memcmp(bid, full, sizeof(full))) return FA_BUILD_FULL;
     return FA_BUILD_UNKNOWN;
 }
 
 // Relative addresses are part of the full-function fingerprint. Accept only
 // the expected bytes for the executable identified above.
 static int fa_code_matches_2128(FaBuild2128 build, const uint8_t *code, size_t len,
-                                uint64_t headless, uint64_t steam) {
+                                uint64_t headless, uint64_t steam, uint64_t full) {
     switch (build) {
     case FA_BUILD_HEADLESS: return fa_code_fingerprint(code, len) == headless;
     case FA_BUILD_STEAM:    return fa_code_fingerprint(code, len) == steam;
+    case FA_BUILD_FULL:     return fa_code_fingerprint(code, len) == full;
     default:                return 0;
     }
 }

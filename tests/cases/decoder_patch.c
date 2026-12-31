@@ -27,17 +27,20 @@ static void test_elf_notes(void) {
 }
 
 static void test_build_id(void) {
-    uint8_t ids[2][20] = {
+    uint8_t ids[][20] = {
         { 0x8e, 0x96, 0xf8, 0x6f, 0xca, 0x72, 0xe2, 0x43, 0x94, 0x9c,
           0xba, 0x5b, 0x63, 0x7b, 0x30, 0x9a, 0xee, 0x0c, 0x84, 0xdd },
         { 0x27, 0x26, 0x45, 0xc6, 0x32, 0xd5, 0x58, 0x85, 0x40, 0x2e,
-          0xc8, 0xb7, 0x04, 0x74, 0x3b, 0x1c, 0x69, 0xdf, 0xe6, 0xc0 }
+          0xc8, 0xb7, 0x04, 0x74, 0x3b, 0x1c, 0x69, 0xdf, 0xe6, 0xc0 },
+        { 0x84, 0xdf, 0x54, 0xbc, 0x49, 0xb3, 0x4f, 0x00, 0x27, 0xa3,
+          0x1b, 0x8d, 0x2f, 0x29, 0x06, 0xe8, 0xe2, 0xc1, 0x83, 0xa7 }
     };
-    for (int i = 0; i < 2; i++) {
+    const size_t count = sizeof(ids) / sizeof(ids[0]);
+    for (size_t i = 0; i < count; i++) {
         uint8_t *bid = ids[i], sample = i + 1;
-        CHECK(fa_test_build_fingerprint(bid, 1, sample), "known executable %d", i);
-        CHECK(!fa_test_build_fingerprint(bid, 1, 2 - i), "other executable's code");
-        CHECK(!fa_test_build_fingerprint(bid, 1, 0), "unknown code");
+        for (size_t code = 0; code <= count; code++)
+            CHECK(fa_test_build_fingerprint(bid, 1, code) == (code == sample),
+                  "build %zu with code sample %zu", i, code);
         CHECK(!fa_test_build_fingerprint(bid, 0, sample), "missing build ID");
         CHECK(!fa_test_build_fingerprint(NULL, 1, sample), "null build ID");
         for (int j = 0; j < 20; j++) {
