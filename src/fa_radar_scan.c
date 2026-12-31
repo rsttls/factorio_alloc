@@ -743,12 +743,15 @@ typedef struct {
     size_t len;
 } FaRsPatch;
 
-// Constructor only. Make every site writable before publishing any jump.
-// A partial shadow or queue install would leave unmatched hooks in the game.
-static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
+// Constructor only. Make all sites writable before publishing any branch.
+// The first ncalls sites redirect existing direct calls, preserving their
+// return addresses and unwind frames. The remaining sites are jumps.
+static int fa_patch_branches(const FaRsPatch *sites, size_t count, size_t ncalls) {
+    if (ncalls > count) return 0;
     size_t ready = 0;
     for (; ready < count; ready++) {
         const FaRsPatch *p = &sites[ready];
+        if (ready < ncalls && (p->len != 5U || *(const uint8_t *)p->site != 0xe8)) break;
         int64_t rel = (int64_t)p->target - (int64_t)(p->site + 5U);
         if (p->len < 5U || p->len > 16U || rel < INT32_MIN || rel > INT32_MAX) break;
         uintptr_t pg = p->site & ~4095ULL;
@@ -760,7 +763,7 @@ static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
             const FaRsPatch *p = &sites[i];
             uint8_t *dst = (uint8_t *)p->site;
             int32_t rel = (int32_t)((int64_t)p->target - (int64_t)(p->site + 5U));
-            dst[0] = 0xe9;
+            dst[0] = i < ncalls ? 0xe8 : 0xe9;
             memcpy(dst + 1, &rel, 4);
             memset(dst + 5, 0x90, p->len - 5U);
             __builtin___clear_cache((char *)dst, (char *)dst + p->len);
@@ -771,6 +774,10 @@ static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
         (void)mprotect((void *)pg, sites[i].site - pg + sites[i].len, PROT_READ | PROT_EXEC);
     }
     return ready == count;
+}
+
+static int fa_rscan_patch_all(const FaRsPatch *sites, size_t count) {
+    return fa_patch_branches(sites, count, 0);
 }
 
 #include "fa_radar_queue.c"
