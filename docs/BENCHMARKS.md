@@ -199,7 +199,7 @@ FA_ALL_OPT=1 FA_POOL_GB=-1 \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-This example uses THP and the expanded Exp 49 preset. To reproduce the original `all_opt` stack or older baselines, see the [explicit overrides](CONFIGURATION.md#optional-features-vanilla-exact). To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
+This example uses THP and the current preset. To reproduce the original `all_opt` stack or older baselines, see the [explicit overrides](CONFIGURATION.md#optional-features-vanilla-exact). To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
 
 ### Vanilla (glibc)
 

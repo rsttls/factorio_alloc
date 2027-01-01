@@ -2,7 +2,7 @@
 
 > **Experimental branch (`2.1.28-experiemental`) targeting Factorio 2.1.28 on x86-64 Linux.** For general use on other versions, see [main](https://github.com/rsttls/factorio_alloc/tree/main). For the stable Factorio 2.1.28 preset, see [2.1.28](https://github.com/rsttls/factorio_alloc/tree/2.1.28).
 >
-> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes the complete vanilla-exact `all_opt_max` stack from Exp 49 on supported builds. See the [full preset](docs/CONFIGURATION.md#optional-features-vanilla-exact). Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
+> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes the complete vanilla-exact `all_opt_max` stack from Exp 49 and three later options (Exp 54) on supported builds. See the [full preset](docs/CONFIGURATION.md#optional-features-vanilla-exact). Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -27,6 +27,8 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 **Performance gains depend on your CPU, save, game version, and configuration.**
 
 ## Performance
+
+In Exp 54, adding `FA_EOL_PRED=1`, `FA_AC_SPAWN=1` and `FA_INS_STACKS=1` improved UPS by a further **+1.78% on Intel** and **+2.06% on AMD** over the preset below, with vanilla checksums on all five saves. `FA_ALL_OPT=1` now includes them.
 
 In Exp 49, the expanded `FA_ALL_OPT=1` preset matched vanilla checksums across five saves on Intel and AMD. The nine added modes improved UPS by **+2.84% on Intel** and **+1.63% on AMD** over the previous preset. Compared with the Exp 44 glibc results, the expanded preset reached **+57.51% on Intel** and **+59.93% on AMD**. Adding `FA_RELAXED=1` reached **+61.78%** and **+62.10%**, respectively, with matching Intel and AMD checksums. See [Exp 49](EXPERIMENTS.md#exp-49--full-stack-sweeps-all_opt-vs-all_opt_max-vs-relaxed-variants-5-saves).
 

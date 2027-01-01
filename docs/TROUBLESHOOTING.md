@@ -22,7 +22,8 @@ At exit, look for the following fields on standard error.
 - `cbw=1(state=0x1d8)` when the optional state write hint is active, with the decoded byte offset.
 - `[FA DISCOVER]` with the decoded CB layout or `cbm:off` when discovery was unsuccessful.
 - `en`, `ensp`, `enw` and `enlz` for the shared energy hooks, sparse replay, parallel windows and lazy groups. Each `on` flag reports whether installation succeeded. Without AVX2, expect `on=0` for all four even with `FA_ALL_OPT=1`. On AVX2 CPUs you can see `en=0(on=1)` if sparse replay, parallel windows or lazy groups still need the shared hooks.
-- `eol_opt=2(n=8,m=0x0)` when all eight entity loops were installed in mode 2. A smaller count can result from a mask or an unrecognized loop.
+- `eol_opt=2(n=9,m=0x0)` when all entity loops were installed in mode 2, eight of them with `FA_EOL_PRED=0`. A smaller count can result from a mask or an unrecognized loop.
+- `eolp=1(on=2)`, `ac_spawn=1(on=1)` and `ins_stacks=1(on=1)` for the predicted lab and thruster loops, the collector search and the inserter stack search.
 - `eolw=4(on=1)` when `FA_EOL_WIN` is active.
 - `radar`, `rscan` and `rq` for chart lookups, sector search and the radar queue. Without BMI2, expect `on=0` for all three even with `FA_ALL_OPT=1`.
 

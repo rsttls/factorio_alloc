@@ -47,7 +47,7 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2`, `FA_AC_NURBS=1`, `FA_CRAFT_FLOW=1`, `FA_CRAFT_ITEMS=1`, `FA_CRAFT_STEP=1`, `FA_EN_LAZY=3`, `FA_RADAR_QUEUE=1`, `FA_ORBIT_SLOTS=1`, `FA_REPACK=2`, `FA_TL_SCHEDULE=1` and `FA_PACK_21=3`. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
+| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2`, `FA_AC_NURBS=1`, `FA_CRAFT_FLOW=1`, `FA_CRAFT_ITEMS=1`, `FA_CRAFT_STEP=1`, `FA_EN_LAZY=3`, `FA_RADAR_QUEUE=1`, `FA_ORBIT_SLOTS=1`, `FA_REPACK=2`, `FA_TL_SCHEDULE=1`, `FA_PACK_21=3`, `FA_EOL_PRED=1`, `FA_AC_SPAWN=1` and `FA_INS_STACKS=1`. The last two stay off by default when `FA_AC_FANOUT` or `FA_INS_LAB`, respectively, is set, as these work on the same code. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
 | `FA_HUGE_TEXT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` (`2` AMD / `1` Intel w/ `FA_ALL_OPT`) | Yes | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Yes | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -80,11 +80,12 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 | `FA_TL_SCHED_WIN` | `256` | Yes | Maximum suffix promotion window (clamped to `1`–`256`). |
 | `FA_TL_SCHED_THRESH` | `64` | Yes | Minimum group count for scheduling (clamped to `1`–`65536`). |
 
-When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. Exp 49 called this expanded preset `all_opt_max`. To reproduce its original `all_opt` baseline, set `FA_ALL_OPT=1` and disable the nine added modes:
+When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. For the preset of Exp 49 to 55, called `all_opt_max` in Exp 49, also set `FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0`. To reproduce the original `all_opt` baseline of Exp 49, disable the nine modes added there as well:
 
 ```bash
 FA_CRAFT_FLOW=0 FA_CRAFT_ITEMS=0 FA_CRAFT_STEP=0 FA_EN_LAZY=0 \
-FA_RADAR_QUEUE=0 FA_ORBIT_SLOTS=0 FA_REPACK=0 FA_TL_SCHEDULE=0 FA_PACK_21=0
+FA_RADAR_QUEUE=0 FA_ORBIT_SLOTS=0 FA_REPACK=0 FA_TL_SCHEDULE=0 FA_PACK_21=0 \
+FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0
 ```
 
 For the Exp 43 baseline, also set `FA_AC_BLEND=0 FA_AC_NURBS=0`. For the baseline through Exp 42, also set `FA_CB_SKIP=0 FA_CHART_BATCH=0`.
@@ -124,11 +125,11 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | :--- | :---: | :---: | :--- |
 | `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
 | `FA_INS_LAB` | `0` | Unverified | Skip [rejected belt-to-lab pickups](INTERNALS.md#inserters-feeding-labs). `1` live, `2` shadow. Requires the inserter loop with `FA_EOL_OPT=2 FA_EOL_WIN=4` or window `5`. Leave `FA_INS_MOTION` and `FA_EOL_DYN` off. |
-| `FA_EOL_PRED` | `0` | Yes | [Order-predicted prefetch](INTERNALS.md#entity-updates) for the thruster and lab loops. `1` live, `2` live with prediction counters. Vanilla-exact. Requires `FA_EOL_OPT=2` with `FA_EOL_WIN` `0` or `4`, `FA_EOL_DYN` and `FA_EOL_TRACE` off. |
+| `FA_EOL_PRED` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | [Order-predicted prefetch](INTERNALS.md#entity-updates) for the thruster and lab loops. `1` live, `2` live with prediction counters. Vanilla-exact. Requires `FA_EOL_OPT=2` with `FA_EOL_WIN` `0` or `4`, `FA_EOL_DYN` and `FA_EOL_TRACE` off. |
 | `FA_EOL_PRED_MASK` | `0` | Yes | Limits `FA_EOL_PRED` to single loops, same bits as `FA_EOL_MASK` (labs `0x8`, thrusters `0x1000`). Zero selects both. |
 | `FA_SP_CHUNKS` | `0` | Yes | Linux 2.1.28, Space Age. Moves and checks [asteroid chunks](INTERNALS.md#asteroid-chunks) of space platforms in blocks. `1` live, `2` shadow, native results are compared. Vanilla-exact. Not together with `FA_SP_OPT`. |
-| `FA_AC_SPAWN` | `0` | Yes | Linux 2.1.28, Space Age. Vectorised [collector search](INTERNALS.md#asteroid-chunks) for new asteroid chunks. `1` live, `2` shadow, native calls are compared. Vanilla-exact. |
-| `FA_INS_STACKS` | `0` | Yes | Linux 2.1.28. Inserters taking from an inventory [pass over empty and repeated stacks](INTERNALS.md#inserter-stack-search) four at a time. `1` live, `2` shadow. Not together with `FA_INS_LAB`. Vanilla-exact. |
+| `FA_AC_SPAWN` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. Vectorised [collector search](INTERNALS.md#asteroid-chunks) for new asteroid chunks. `1` live, `2` shadow, native calls are compared. Vanilla-exact. |
+| `FA_INS_STACKS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28. Inserters taking from an inventory [pass over empty and repeated stacks](INTERNALS.md#inserter-stack-search) four at a time. `1` live, `2` shadow. Not together with `FA_INS_LAB`. Vanilla-exact. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |
