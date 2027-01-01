@@ -235,6 +235,44 @@ static void test_sort_modes(void) {
     free(ents);
 }
 
+// Mode 10: the order of loading, then entities without a rank by unit number
+static void test_load_order(void) {
+    int (*sort_fn)(void *, int, uint32_t, int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                   uint64_t *, uint64_t *, uint64_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_list");
+    int (*reset)(void) = dlsym(RTLD_DEFAULT, "fa_test_eol_rank_reset");
+    void (*add)(uint64_t) = dlsym(RTLD_DEFAULT, "fa_test_eol_rank_add");
+    assert(sort_fn && reset && add && reset());
+    enum { N = 512, RANKED = 400 };
+    const uint64_t base = UINT64_C(17000000000);    // above 32 bits, as in real saves
+    FakeEnt *ents = calloc(N, sizeof(*ents));
+    assert(ents);
+    uint64_t ab, sk, alr;
+    Node sent;
+    for (int map = 0; map < 2; map++) {
+        const size_t step = map ? 7U : 3U;
+        for (size_t i = 0; i < N; i++) ents[i].unit_num = base + i;
+        for (size_t i = 0; i < RANKED; i++) add(base + i * step % RANKED);
+        build_scrambled_ring(&sent, ents, N);
+        assert(sort_fn(&sent, 0, 0xb8U, 10, 0x50U, 0x54U, 0xa0U, 0, 0, &ab, &sk, &alr) == 1);
+        assert(!ab && verify_ring(&sent, N));
+        size_t i = 0;
+        for (Node *c = sent.next; c != &sent; c = c->next, i++) {
+            const FakeEnt *e = (const FakeEnt *)((const uint8_t *)c - 0xb8U);
+            assert(e->unit_num == base + (i < RANKED ? i * step % RANKED : i));
+        }
+        assert(sort_fn(&sent, 0, 0xb8U, 10, 0x50U, 0x54U, 0xa0U, 0, 0, &ab, &sk, &alr) == 0 && alr == 1);
+        assert(reset());
+    }
+    // More entities than ranks: no endless search, and the rest sorts by unit number
+    for (uint64_t u = 1; u <= UINT64_C(1100000); u++) add(u);
+    for (size_t i = 0; i < N; i++) ents[i].unit_num = UINT64_C(1099000) + i;
+    build_scrambled_ring(&sent, ents, N);
+    assert(sort_fn(&sent, 0, 0xb8U, 10, 0x50U, 0x54U, 0xa0U, 0, 0, &ab, &sk, &alr) == 1);
+    for (Node *c = sent.next; c->next != &sent; c = c->next) assert(c < c->next);
+    assert(reset());
+    free(ents);
+}
+
 // A new map starts the schedule over, more entities of the same map do not
 static void test_schedule_per_map(void) {
     uint32_t (*schedule)(void *, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_schedule");
@@ -257,6 +295,7 @@ int main(void) {
     test_decoder_synthetic();
     test_decoder_real_factorio();
     test_sort_modes();
+    test_load_order();
     test_schedule_per_map();
     printf("PASS eol_sort\n");
     return 0;

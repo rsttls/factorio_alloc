@@ -321,6 +321,7 @@ static int   ins_motion_active = 0;
 static int   cfg_ins_lab; // 0=off, 1=live, 2=shadow
 static int   ins_lab_active, ins_lab_valid;
 static uintptr_t ins_lab_vtable;
+static uintptr_t eol_rank_vt_inserter, eol_rank_vt_acoll;
 static uintptr_t fa_item_list_obj_addr;
 static int fa_ins_lab_verify(void);
 static uint32_t fa_eol_inserter_win_lab(void *, void **);

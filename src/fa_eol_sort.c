@@ -15,6 +15,8 @@
 //   7 = Address-independent row-major (cx, cy) + unitNumber (skips Projectile & Radar)
 //   8 = Address-independent unitNumber only (skips Projectile & Radar)
 //   9 = Address-independent row-major (cy, cx) + unitNumber (skips Projectile & Radar)
+//  10 = Order in which the save loaded them (fa_eol_rank.c), Asteroid as in mode 7
+//       (skips Projectile & Radar). Becomes mode 7 if the loader cannot be patched
 //
 // FA_EOL_SORT_PERIOD = ticks between staggered sorts per list (default 64, [1..4096])
 // ============================================================================
@@ -39,6 +41,11 @@ typedef struct {
 #define EOL_SORT_INIT_CAP    65536U
 #define EOL_SORT_MAX_NODES   (1U << 20)
 #define EOL_SORT_MIN_NODES   64U
+
+static uint32_t      eol_rank_n;
+static unsigned long eol_rank_missing;
+static void          eol_rank_prefetch(uint64_t unit);
+static uint64_t      eol_rank_key(uint64_t unit);
 
 static FaEolSortSlot  eol_sort_slots[EOL_SORT_MAX_SLOTS];
 static uint32_t       eol_sort_next_id = 0;
@@ -120,6 +127,17 @@ static int eol_sort_ensure_buf(size_t need) {
 
 static inline uint64_t eol_sort_key(const FaEolNode *node, int eol_idx,
                                     uint32_t node_off, int mode, uintptr_t pbase) {
+    if (mode == 10) {
+        if (eol_idx == EOL_IDX_ASTEROID) {
+            mode = 7;
+        } else {
+            // Only the unit number, eol_sort_rank_keys turns it into the rank
+            uint64_t unit;
+            memcpy(&unit, (const uint8_t *)node - node_off + fa_eol_pos.unit_num_off, sizeof(unit));
+            eol_rank_prefetch(unit);
+            return unit;
+        }
+    }
     if (mode >= 7 && mode <= 9) {
         const uint8_t *ent = (const uint8_t *)node - node_off;
         int32_t px = 0, py = 0;
@@ -167,6 +185,19 @@ static inline uint64_t eol_sort_key(const FaEolNode *node, int eol_idx,
         return ((uint64_t)cm << 32) | (node_key & 0xFFFFFFFFULL);
     }
     return node_key;
+}
+
+// Returns the number of inversions, like the loop in eol_sort_list_impl
+static uint64_t eol_sort_rank_keys(FaEolSortItem *items, size_t n, uint64_t *diff) {
+    uint64_t inv = 0;
+    *diff = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i + 12U < n) eol_rank_prefetch(items[i + 12U].key);
+        items[i].key = eol_rank_key(items[i].key);
+        *diff |= items[i].key ^ items[0].key;
+        if (i && items[i].key < items[i - 1U].key) inv++;
+    }
+    return inv;
 }
 
 static int eol_sort_list_impl(void *sent_v, int eol_idx, uint32_t node_off, int mode) {
@@ -221,6 +252,7 @@ static int eol_sort_list_impl(void *sent_v, int eol_idx, uint32_t node_off, int 
         sort_stat_skips++;
         return 0;
     }
+    if (mode == 10 && eol_idx != EOL_IDX_ASTEROID) inv = eol_sort_rank_keys(eol_sort_buf_a, n, &k_diff);
     if (inv == 0) {
         sort_stat_already++;
         return 0;
@@ -297,7 +329,7 @@ static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off) {
     const int mode = cfg_eol_sort;
     if (mode <= 0 || !sent) return;
     if (mode == 1 && eol_idx != EOL_IDX_INSERTER) return;
-    if (mode >= 7 && mode <= 9 &&
+    if (mode >= 7 && mode <= 10 &&
         (eol_idx == EOL_IDX_PROJECTILE || eol_idx == EOL_IDX_RADAR)) return;
     if (__builtin_expect(eol_sort_in_progress, 0)) return;
 
@@ -354,5 +386,7 @@ static void eol_sort_format_stats(char *buf, size_t cap, int *n) {
         *n += snprintf(buf + *n, cap - (size_t)*n, ",inv=%.1f%%,us=%llu",
                        inv_pct, (unsigned long long)(sort_stat_ns / 1000ULL));
     }
+    if (cfg_eol_sort == 10 && (size_t)*n < cap)
+        *n += snprintf(buf + *n, cap - (size_t)*n, ",ranks=%u,norank=%lu", eol_rank_n, eol_rank_missing);
     if ((size_t)*n < cap) *n += snprintf(buf + *n, cap - (size_t)*n, ")");
 }

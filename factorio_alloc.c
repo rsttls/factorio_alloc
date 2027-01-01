@@ -107,6 +107,7 @@
 #include "src/fa_agt_idle.c"
 #include "src/fa_surface_phase.c"
 #include "src/fa_sp_chunks.c"
+#include "src/fa_eol_rank.c"
 #include "src/fa_eol_load.c"
 #include "src/fa_ac_spawn.c"
 #include "src/fa_hub_counts.c"

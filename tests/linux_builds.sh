@@ -50,6 +50,8 @@ for root in "$@"; do
     # inserter hooks. --version only checks installation, never a game tick.
     probe FA_HUB_COUNTS=1 FA_CB_PREP=1
     require_flags 'hubc=1(on=1)' 'cb_prep=1'
+    probe FA_EOL_SORT=10
+    grep -q 'sort:m=10(.*load=1' "$tmp/log" || { echo "FAIL $exe, FA_EOL_SORT=10" >&2; exit 1; }
     probe FA_INS_LAB=1
     require_flags 'ins_lab=1(on=1)' 'ins_stacks=0(on=0)'
     probe FA_INS_LAB=2 FA_EOL_WIN=5 FA_SYM=0

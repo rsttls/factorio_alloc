@@ -775,6 +775,15 @@ FA_TEST_HOOK uint32_t fa_test_eol_sort_schedule(void *sent, uint32_t *calls) {
     return sl->slot_id;
 }
 
+// Starts an empty table, as for a new map
+FA_TEST_HOOK int fa_test_eol_rank_reset(void) {
+    if (!eol_rank_table && !eol_rank_init()) return 0;
+    eol_rank_clear();
+    return 1;
+}
+
+FA_TEST_HOOK void fa_test_eol_rank_add(uint64_t unit) { eol_rank_add(unit); }
+
 FA_TEST_HOOK void fa_test_eol_load_note(const uint8_t *entity) { eol_load_note(NULL, entity); }
 
 FA_TEST_HOOK int fa_test_ins_motion_pickup_oracle(int32_t pos_x, int32_t pos_y,

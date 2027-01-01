@@ -220,7 +220,7 @@ static int ensure_init(void) {
         if (cfg_eol_trace < 0 || cfg_eol_trace > 5) cfg_eol_trace = 0;
         if (cfg_eol_dyn < 0 || cfg_eol_dyn > 5) cfg_eol_dyn = 0;
         if (cfg_eol_win < 0 || cfg_eol_win > 7) cfg_eol_win = 0;
-        if (cfg_eol_sort < 0 || cfg_eol_sort > 9) cfg_eol_sort = 0;
+        if (cfg_eol_sort < 0 || cfg_eol_sort > 10) cfg_eol_sort = 0;
         if (cfg_eol_sort_period < 1) cfg_eol_sort_period = 1;
         if (cfg_eol_sort_period > 4096) cfg_eol_sort_period = 4096;
         if (cfg_eol_dyn_period < 4) cfg_eol_dyn_period = 4;
@@ -689,7 +689,9 @@ static void on_load(void) {
         }
         if (cfg_sp_opt > 0) install_sp_detour();
         if (cfg_sp_chunks) sp_chunks_active = sp_chunks_install();
+        if (cfg_eol_sort == 10 && !eol_rank_ready()) cfg_eol_sort = 7;
         if (cfg_eol_sort > 0) eol_load_active = eol_load_install();
+        if (cfg_eol_sort == 10 && !eol_load_active) cfg_eol_sort = 7;
         if (cfg_ac_spawn) ac_spawn_active = ac_spawn_install();
         if (cfg_hub_counts) hub_counts_active = hub_counts_install();
         if (cfg_ins_stacks) ins_stacks_active = ins_stacks_install();

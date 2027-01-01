@@ -6,20 +6,21 @@
 // second map in the same process is sorted at other ticks than in a fresh one.
 //
 // Surface::load adds every loaded entity to its surface with one call, which
-// goes through eol_load_note. The first entity after a sort belongs to a new map.
+// goes through eol_load_note, also to rank it for mode 10. The first entity after a sort belongs to a new map.
 // ============================================================================
 
 static unsigned long eol_load_maps;
 
 static __attribute__((noinline)) void eol_load_note(const void *surface, const uint8_t *entity) {
     (void)surface;
-    (void)entity;
     if (__atomic_load_n(&eol_sort_used, __ATOMIC_RELAXED)) {
         memset(eol_sort_slots, 0, sizeof(eol_sort_slots));
         eol_sort_next_id = 0;
+        eol_rank_clear();
         eol_load_maps++;
         __atomic_store_n(&eol_sort_used, 0, __ATOMIC_RELEASE);
     }
+    if (cfg_eol_sort == 10) eol_rank_note(entity);
 }
 
 static int eol_load_install(void) {
