@@ -16,6 +16,9 @@ static Slot main_slots[3000], trash[40];
 static uintptr_t vtable[0x400 / 8];
 static const uint8_t *reads[2];
 static unsigned long natives;
+static uint8_t item[0x408];
+static const uint8_t *items[31];
+static const uint8_t **item_list[] = { items, items + 31, items + 31 };
 
 static uint32_t key(const Pair *p) { return (uint32_t)p->item << 8 | p->quality; }
 
@@ -67,10 +70,40 @@ static int same(const Map *a, const Map *b) {
 }
 
 static int run(int mode, uint32_t external, Map *map) {
-    return fa_test_hub_counts(mode, hub, map, external, 0x1234, native, sum_slots, subscript);
+    return fa_test_hub_counts(mode, hub, map, external, 0x1234, item_list, native, sum_slots, subscript);
+}
+
+static void wrapped_count(Map *totals) {
+    // Eight full stacks sum to 2^32. The native map retains that key, but
+    // another quality that was removed from the inventory must stay absent.
+    uint32_t limit = 1U << 29;
+    uint16_t n = 8, t = 1;
+    memcpy(item + 0x404, &limit, sizeof(limit));
+    memcpy(hub + 0xb8 + 0x16, &n, sizeof(n));
+    memcpy(hub + 0xe0 + 0x16, &t, sizeof(t));
+    for (unsigned i = 0; i < n; i++) main_slots[i] = (Slot){ limit, 2, 1, 0, { 0 } };
+    trash[0] = (Slot){ 7, 3, 0, 0, { 0 } };
+    totals->last = totals->first;
+    *subscript(totals, &(Pair){ 2, 0, 0, 0 }) = 0;
+    *subscript(totals, &(Pair){ 2, 1, 0, 0 }) = 0;
+    for (int mode = 1; mode <= 2; mode++) {
+        for (unsigned external = 0; external <= 1; external++) {
+            Map m = { 0, 0, 0 };
+            natives = 0;
+            int rc = run(mode, external, &m);
+            if (m.last - m.first != 1 + external || key(m.first) != 0x201 || m.first->count ||
+                (external && (key(m.first + 1) != 0x300 || m.first[1].count != 7)))
+                fail("wrapped zero missing or stale quality retained");
+            if (rc != 0 || natives != 1) fail("ambiguous zero must use native counts");
+            free(m.first);
+        }
+    }
 }
 
 int main(void) {
+    uint32_t limit = 200;
+    memcpy(item + 0x404, &limit, sizeof(limit));
+    for (size_t i = 1; i < 31; i++) items[i] = item;
     Map *totals = (Map *)(req + 0x1a0);
     vtable[0x350 / 8] = 0x1234;
     put_ptr(hub, vtable);
@@ -136,6 +169,13 @@ int main(void) {
     totals->first->count++;
     used.last = used.first;
     if (run(2, 0, &used) != -1) fail("shadow misses a wrong total");
+    // Missing prototype information cannot prove a zero is safe to omit.
+    totals->first->count = 0;
+    items[totals->first->item] = NULL;
+    used.last = used.first;
+    if (run(1, 0, &used) != 0) fail("missing item prototype");
+    items[totals->first->item] = item;
+    wrapped_count(totals);
     printf("hub_counts ok\n");
     return 0;
 }

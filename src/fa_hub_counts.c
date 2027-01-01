@@ -7,8 +7,8 @@
 // The requester of the hub keeps the same totals for the main inventory already,
 // updated on every transfer. Take those and count only the trash slots.
 //
-// The requester keeps items it has seen with a count of zero. The native result
-// has no such entries, so they are left out. Both lists have the same order.
+// The requester retains old keys at zero. Omit them only when the main
+// inventory cannot hold enough of that item for a uint32_t sum to wrap.
 //
 // Modes: 0 = off, 1 = live, 2 = shadow, the native walk is compared
 // ============================================================================
@@ -17,6 +17,7 @@ enum {
     HBC_MAIN = 0xb8, HBC_TRASH = 0xe0,       // SpacePlatformHub: its two inventories
     HBC_REQUESTER = 0x1b8,                   // SpacePlatformHub: requester logistic point
     HBC_SLOTS = 0x8, HBC_SIZE = 0x16,        // Inventory
+    HBC_STACK_SIZE = 0x404,                  // ItemPrototype
     HBC_OWNER = 0x40, HBC_READS = 0x120,     // LogisticPoint: entity, inventories it reads
     HBC_CURSOR = 0x138, HBC_MODE = 0x168, HBC_COUNTS = 0x1a0,
     HBC_MODE_REQUESTER = 3,
@@ -46,7 +47,22 @@ static inline const FaHbcMap *hbc_totals(const uint8_t *hub) {
     const uint8_t *const *reads = *(const uint8_t *const *const *)(req + HBC_READS);
     const uint8_t *const *reads_end = *(const uint8_t *const *const *)(req + HBC_READS + 8);
     if (reads_end - reads != 1 || *reads != hub + HBC_MAIN) return NULL;
-    return (const FaHbcMap *)(req + HBC_COUNTS);
+    // Native sumCounts inserts a key even if its count wraps to zero. Check
+    // before writing the destination so an ambiguous key can fall back cleanly.
+    const FaHbcMap *totals = (const FaHbcMap *)(req + HBC_COUNTS);
+    uint16_t slots = *(const uint16_t *)(hub + HBC_MAIN + HBC_SIZE);
+    for (const FaHbcPair *p = totals->first; p != totals->last; p++) {
+        if (p->count) continue;
+        const uint8_t *vec = (const uint8_t *)fa_item_list_obj_addr;
+        if (!vec || !p->item) return NULL;
+        uintptr_t first = cmid_ld_ptr(vec), end = cmid_ld_ptr(vec + 8);
+        if (!first || end <= first || p->item >= (end - first) / 8U) return NULL;
+        const uint8_t *proto = (const uint8_t *)cmid_ld_ptr((const uint8_t *)first + 8U * p->item);
+        if (!proto) return NULL;
+        uint32_t limit = cmid_ld_u32(proto + HBC_STACK_SIZE);
+        if (!limit || (uint64_t)slots * limit > UINT32_MAX) return NULL;
+    }
+    return totals;
 }
 
 static void hbc_fill(const uint8_t *hub, const FaHbcMap *totals, FaHbcMap *map, uint32_t external) {

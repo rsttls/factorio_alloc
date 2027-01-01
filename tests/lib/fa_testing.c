@@ -672,6 +672,7 @@ void fa_test_ac_spawn_changed(void) { spn_epoch++; }
 
 // 1 when the totals of the requester were used, -1 when shadow mode found a difference
 int fa_test_hub_counts(int mode, const uint8_t *entity, void *map, uint32_t external, uintptr_t get_inventory,
+                       const void *item_list,
                        void (*native)(const uint8_t *, void *, uint32_t), void (*slots)(const uint8_t *, uint16_t, void *),
                        uint32_t *(*subscript)(void *, const void *)) {
     cfg_hub_counts    = mode;
@@ -680,7 +681,10 @@ int fa_test_hub_counts(int mode, const uint8_t *entity, void *map, uint32_t exte
     hbc_sum_slots     = (void (*)(const uint8_t *, uint16_t, FaHbcMap *))slots;
     hbc_subscript     = (uint32_t *(*)(FaHbcMap *, const FaHbcPair *))subscript;
     unsigned long hubs = hbc_stats.hubs, mism = hbc_stats.mism;
+    uintptr_t saved_items = fa_item_list_obj_addr;
+    fa_item_list_obj_addr = (uintptr_t)item_list;
     hub_counts_sum(entity, map, external);
+    fa_item_list_obj_addr = saved_items;
     return hbc_stats.mism != mism ? -1 : (int)(hbc_stats.hubs - hubs);
 }
 
