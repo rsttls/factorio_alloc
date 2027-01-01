@@ -1653,6 +1653,12 @@ All were vanilla-exact. Except for `FA_POOL_SYNC` they were only screened on the
 | `FA_EOL_PRED` on more lists | Eight lists instead of two, rocket silos | `-1.57%` and `-0.96%` in two runs |
 | `FA_FLOW_FIND` | Search production statistics forward from the last hit, or where the key was last time | Shadow: 1.39M searches on 3 saves, 0 mismatches. `+0.32%`, then `-0.23%` on `clux`, within noise. In profiles the search saves 0.05 to 0.12% of all user cycles |
 
+The laptop is not steady enough to judge UPS differences below about 3%. What each verdict rests on:
+
+- **Server:** `FA_POOL_SYNC`.
+- **Laptop, but not on UPS:** `FA_INV_SUM` (time per slot, and `FA_HUB_COUNTS` now avoids most of those walks), `FA_SP_TILES` (platform phase 12 to 23% longer), `FA_FLOW_FIND` (at most 0.12% of user cycles to gain).
+- **Laptop UPS only:** `FA_EOL_AST`, within noise. Asteroids take up to 8% of the main thread's samples on `clux` and `8M-prom`, so it gets a server screen. `FA_EOL_PRED` on more lists, also only laptop UPS, but slower than the noise in both runs and without a measured ceiling, so it stays rejected.
+
 ## Exp 52 — `FA_SP_CHUNKS=1`, Asteroid Chunk Loop in Blocks (5 Saves)
 
 - **Stage A (`20270101T032421Z-04966e93047a`, Intel, 1×500, shadow):** on in all 5 saves, 100.7M chunks checked, 0 mismatches.
@@ -1741,7 +1747,7 @@ An inserter which takes from an inventory looks at its stacks one by one from th
 | **AMD** | **Geomean** | — | **`+0.51%`** | **`+2.06%`** |
 
 - **Verdict: POSITIVE.** `+3.21%` Intel and `+4.06%` AMD on `Megabase_600`, which keeps large and mostly empty chests, and within 0.2% on the other saves on Intel. The three flags together give `+1.78%` Intel and `+2.06%` AMD. All 5 saves are faster on Intel, and AMD `abucnasty` is `-0.57%` at a CV of 1.82%.
-- **Also tried, rejected on the laptop:** `FA_CHART_ORDER` (prefetch the nodes of the chart request set in last tick's order): `-0.61%` on `8M-ammo`, tree walk 0.43% to 0.35% of all user cycles. `FA_RELINK` (keep a moving entity in the map cells which it does not leave): no entity qualified in 300 ticks on `clux`, `8M-prom` and `Megabase_600`. The moves looked at on `clux` had a bounding box without extent, which covers a single cell, so there is nothing to keep.
+- **Also tried, rejected on the laptop (by profile and event counts, not by UPS alone):** `FA_CHART_ORDER` (prefetch the nodes of the chart request set in last tick's order): `-0.61%` on `8M-ammo`, tree walk 0.43% to 0.35% of all user cycles. `FA_RELINK` (keep a moving entity in the map cells which it does not leave): no entity qualified in 300 ticks on `clux`, `8M-prom` and `Megabase_600`. The moves looked at on `clux` had a bounding box without extent, which covers a single cell, so there is nothing to keep.
 
 ## Exp 55 — `-DFA_EN_V128=1`, Electric Network Without 256-bit Vectors (5 Saves)
 
@@ -2042,7 +2048,7 @@ perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main th
 | From the last task's end to the return | 0.008 | 0.009 | 0.009 | 0.009 | 0.012 |
 
 - About 97% of the wait is one task, 1.5 to 3% is waking and joining threads. So this is imbalance, not join cost.
-- `FA_EN_WINDOW=1` already gives half of the large sums to a helper. Tick in ms with no / one / two / three helpers, one run each: `Megabase_600` 10.11 / 9.50 / 9.64 / 9.78, `abucnasty` 10.80 / 10.66 / 11.01 / 11.68. Exp 20 showed the same on Intel.
+- `FA_EN_WINDOW=1` already gives half of the large sums to a helper. Tick in ms with no / one / two / three helpers, one run each: `Megabase_600` 10.11 / 9.50 / 9.64 / 9.78, `abucnasty` 10.80 / 10.66 / 11.01 / 11.68. **Laptop only and one run each, so the verdict on more helpers waits for a server screen.**
 - A vanilla-exact sum keeps its order, so one source group cannot be cut in two.
 - Belts keep 11 to 16 threads busy and circuits 9 to 13. Nothing to gain from more threads there.
 
