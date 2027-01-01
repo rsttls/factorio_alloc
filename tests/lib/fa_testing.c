@@ -764,6 +764,19 @@ FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_of
     return rc;
 }
 
+// One sort call of a list as the game makes it. Returns the number which staggers the list
+FA_TEST_HOOK uint32_t fa_test_eol_sort_schedule(void *sent, uint32_t *calls) {
+    int mode = cfg_eol_sort;
+    cfg_eol_sort = 8;
+    eol_sort_maybe(sent, 0, 0xb8U);
+    cfg_eol_sort = mode;
+    FaEolSortSlot *sl = eol_sort_find_slot(sent);
+    *calls = sl->calls;
+    return sl->slot_id;
+}
+
+FA_TEST_HOOK void fa_test_eol_load_note(const uint8_t *entity) { eol_load_note(NULL, entity); }
+
 FA_TEST_HOOK int fa_test_ins_motion_pickup_oracle(int32_t pos_x, int32_t pos_y,
                                                   uint32_t cur_ori, double hand_dist,
                                                   double pvx, double pvy) {

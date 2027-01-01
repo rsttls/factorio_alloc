@@ -235,10 +235,29 @@ static void test_sort_modes(void) {
     free(ents);
 }
 
+// A new map starts the schedule over, more entities of the same map do not
+static void test_schedule_per_map(void) {
+    uint32_t (*schedule)(void *, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_schedule");
+    void (*load)(const uint8_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_load_note");
+    assert(schedule && load);
+    Node a = { &a, &a }, b = { &b, &b };
+    static const uint8_t entity[256];
+    uint32_t calls = 0;
+    load(entity);
+    assert(schedule(&a, &calls) == 0 && calls == 1);
+    assert(schedule(&b, &calls) == 1 && calls == 1);
+    assert(schedule(&a, &calls) == 0 && calls == 2);
+    load(entity);
+    load(entity);
+    assert(schedule(&b, &calls) == 0 && calls == 1);
+    assert(schedule(&a, &calls) == 1 && calls == 1);
+}
+
 int main(void) {
     test_decoder_synthetic();
     test_decoder_real_factorio();
     test_sort_modes();
+    test_schedule_per_map();
     printf("PASS eol_sort\n");
     return 0;
 }

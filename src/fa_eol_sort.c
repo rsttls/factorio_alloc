@@ -42,6 +42,8 @@ typedef struct {
 
 static FaEolSortSlot  eol_sort_slots[EOL_SORT_MAX_SLOTS];
 static uint32_t       eol_sort_next_id = 0;
+static int            eol_sort_used = 0;    // cleared when a map is loaded (fa_eol_load.c)
+static int            eol_load_active = 0;
 static FaEolSortItem *eol_sort_buf_a   = NULL;
 static FaEolSortItem *eol_sort_buf_b   = NULL;
 static size_t         eol_sort_cap     = 0;
@@ -299,6 +301,7 @@ static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off) {
         (eol_idx == EOL_IDX_PROJECTILE || eol_idx == EOL_IDX_RADAR)) return;
     if (__builtin_expect(eol_sort_in_progress, 0)) return;
 
+    __atomic_store_n(&eol_sort_used, 1, __ATOMIC_RELAXED);
     FaEolSortSlot *sl = eol_sort_find_slot(sent);
     if (!sl) return;
     uint32_t c = sl->calls++;
@@ -335,7 +338,7 @@ static void eol_sort_format_stats(char *buf, size_t cap, int *n) {
     if (*n > 0) *n += snprintf(buf + *n, cap - (size_t)*n, " ");
     else        *n += snprintf(buf + *n, cap - (size_t)*n, "[FA DISCOVER] ");
     *n += snprintf(buf + *n, cap - (size_t)*n,
-                   "sort:m=%d(on=%d,p=%d,pos:v=%u,err=%u,px=0x%x,py=0x%x,chk=0x%x,un=0x%x,sorts=%llu,nodes=%llu,skips=%llu,alr=%llu,aborts=%llu",
+                   "sort:m=%d(on=%d,p=%d,pos:v=%u,err=%u,px=0x%x,py=0x%x,chk=0x%x,un=0x%x,sorts=%llu,nodes=%llu,skips=%llu,alr=%llu,aborts=%llu,load=%d",
                    cfg_eol_sort, eol_sort_active, cfg_eol_sort_period,
                    (unsigned)fa_eol_pos.valid, (unsigned)fa_eol_pos.fail_step,
                    fa_eol_pos.pos_x_off, fa_eol_pos.pos_y_off, fa_eol_pos.hook_chunk_off,
@@ -344,7 +347,7 @@ static void eol_sort_format_stats(char *buf, size_t cap, int *n) {
                    (unsigned long long)sort_stat_nodes,
                    (unsigned long long)sort_stat_skips,
                    (unsigned long long)sort_stat_already,
-                   (unsigned long long)sort_stat_aborts);
+                   (unsigned long long)sort_stat_aborts, eol_load_active);
     if (cfg_eol_sort == 6 && (size_t)*n < cap) {
         double inv_pct = sort_stat_pairs > 0
             ? (100.0 * (double)sort_stat_inversions / (double)sort_stat_pairs) : 0.0;

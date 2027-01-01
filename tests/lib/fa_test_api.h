@@ -135,6 +135,8 @@ FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
                                                 uint32_t *out_px, uint32_t *out_py, uint32_t *out_chk);
 FA_TEST_HOOK int      fa_test_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off);
+FA_TEST_HOOK uint32_t fa_test_eol_sort_schedule(void *sent, uint32_t *calls);
+FA_TEST_HOOK void     fa_test_eol_load_note(const uint8_t *entity);
 FA_TEST_HOOK int      fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_off, int mode,
                                             uint32_t px_off, uint32_t py_off, uint32_t unit_num_off,
                                             uint32_t pickup_off, uint32_t drop_off,

@@ -689,6 +689,7 @@ static void on_load(void) {
         }
         if (cfg_sp_opt > 0) install_sp_detour();
         if (cfg_sp_chunks) sp_chunks_active = sp_chunks_install();
+        if (cfg_eol_sort > 0) eol_load_active = eol_load_install();
         if (cfg_ac_spawn) ac_spawn_active = ac_spawn_install();
         if (cfg_hub_counts) hub_counts_active = hub_counts_install();
         if (cfg_ins_stacks) ins_stacks_active = ins_stacks_install();
