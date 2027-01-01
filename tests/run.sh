@@ -210,6 +210,7 @@ suite_quick() {
     run "en_lazy"                             300 libfa_test.so $T -- $B/en_lazy
     run "en_sparse"                           300 libfa_test.so $T -- $B/en_sparse
     run "en_window"                           300 libfa_test.so $T -- $B/en_window
+    run "en_parallel"                         300 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 20000
 
     echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api

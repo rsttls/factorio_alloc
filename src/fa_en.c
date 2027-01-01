@@ -1168,6 +1168,8 @@ static void fa_en_window_atfork_child(void);
 // Mode B Parallel LPT Electric Demand Window Bridge (FA_EN_WINDOW=1/3/4/5)
 // ============================================================================
 
+static void *en_upd_running; // the manager in fa_enm_update_wrap
+
 #define EN_WIN_MAX_ITEMS   256U
 #define EN_WIN_MAX_HELPERS 3U
 #define EN_WIN_LOG_CAP     524288U // 2 MiB per worker
@@ -1476,6 +1478,7 @@ static void fa_en_window_shutdown(void) {
 }
 
 static void fa_en_window_atfork_child(void) {
+    en_upd_running = NULL;
     EnWinPool *p = en_win_pool;
     if (!p) return;
     for (int i = 0; i < (int)EN_WIN_MAX_HELPERS; i++) {
@@ -1944,15 +1947,21 @@ static void fa_en_window_format_stats(char *buf, size_t cap) {
     }
 }
 
+// Each worker calls this in every tick and the game lets the first one in. The others must
+// not touch the state of the one which runs, and the game's own flag is only set inside the
+// update. So the same decision is made here first, the game's flag then ends later calls.
+
 static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
-    if (__builtin_expect(en_window_diag_active || en_window_par_active, 0) &&
-        __atomic_load_n((const uint8_t *)mgr + fa_en.mgr_busy_off, __ATOMIC_RELAXED) != 0) {
-        en_orig_enm_upd(mgr, tick);
+    void *running = NULL;
+    if (!__atomic_compare_exchange_n(&en_upd_running, &running, mgr, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        if (running != mgr) en_orig_enm_upd(mgr, tick);
         return;
     }
     EnSparseCtx *ctx = en_sp_get_ctx();
-    if (!ctx) {
+    if (!ctx || (fa_en.win_valid &&
+                 __atomic_load_n((const uint8_t *)mgr + fa_en.mgr_busy_off, __ATOMIC_RELAXED) != 0)) {
         en_orig_enm_upd(mgr, tick);
+        __atomic_store_n(&en_upd_running, NULL, __ATOMIC_RELEASE);
         return;
     }
     ctx->depth++;
@@ -2003,6 +2012,7 @@ static void fa_enm_update_wrap(void *mgr, uint32_t tick) {
         en_sp_reset_table(ctx);
     }
     ctx->depth--;
+    __atomic_store_n(&en_upd_running, NULL, __ATOMIC_RELEASE);
 }
 
 __attribute__((target("avx2")))
@@ -2630,6 +2640,36 @@ int fa_test_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_ad
     }
     return 1;
 }
+
+// The installed path with sparse logs, the window and lazy beacons, see tests/cases/en_parallel.c
+void fa_test_enm_setup(void (*upd)(void *, uint32_t), int window, int window_min, int lazy) {
+    fa_en.mgr_busy_off     = 0x90U;
+    fa_en.mgr_nets_off     = 0x28U;
+    fa_en.net_subs_off     = 0x10U;
+    fa_en.sub_node_delta   = -24;
+    fa_en.sub_grps_beg_off = 0x38U;
+    fa_en.sub_grps_end_off = 0x40U;
+    fa_en.sub_parent_off   = 0x38U;
+    fa_en.node_parent_off  = 0x20U;
+    fa_en.grp_subs_beg_off = 0x10U;
+    fa_en.grp_subs_end_off = 0x18U;
+    fa_en.grp_prio_off     = 0x60U;
+    fa_en.prio_max         = 8U;
+    fa_en.prio_gd_mask     = 0x03U;
+    fa_en.prio_nocall_mask = 0xfcU;
+    fa_en.win_valid        = 1;
+    en_orig_enm_upd      = upd;
+    cfg_en_sparse        = 1;
+    en_sparse_active     = 1;
+    cfg_en_window        = window;
+    cfg_en_window_min    = window_min;
+    en_window_par_active = window > 0;
+    en_lazy_active       = lazy;
+}
+void   fa_test_enm_update(void *mgr, uint32_t tick) { fa_enm_update_wrap(mgr, tick); }
+double fa_test_enm_gd(void *g)                      { return fa_esg_gd_sparse(g); }
+void   fa_test_enm_ud(void *g, double f, void *s)   { fa_esg_ud_sparse_pf(g, f, s); }
+uint64_t fa_test_enm_windows(void)                  { return par_stat_dispatches; }
 
 // Starts the helpers and stops them again, as at the end of the process
 int fa_test_en_window_start_stop(int n_helpers) {

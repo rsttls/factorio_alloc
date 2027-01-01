@@ -1111,6 +1111,7 @@ void fa_test_en_lazy_begin(void *mgr) { fa_en_lazy_begin_enm(mgr); }
 void fa_test_en_lazy_end(void *mgr)   { fa_en_lazy_end_enm(mgr); }
 int  fa_test_en_lazy_gd(void *g, double *out_sum) { return fa_en_lazy_gd(g, out_sum); }
 int  fa_test_en_lazy_ud(void *g, double f, void *stats) { return fa_en_lazy_ud(g, f, stats); }
+uint64_t fa_test_en_lazy_hits(void) { return en_lazy_st ? en_lazy_st->st_beacon_hits : 0U; }
 void fa_test_en_lazy_flush_group(void *g) { en_lazy_flush_group(g); }
 void fa_test_en_lazy_flush_all(void) { en_lazy_flush_all(); }
 uint32_t fa_test_en_lazy_active_entries(void) {

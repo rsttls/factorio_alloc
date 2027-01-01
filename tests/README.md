@@ -129,6 +129,14 @@ The scenario includes a player, powered radars, force sharing, chart clearing an
 
 It fails if a hook of `FA_ALL_OPT=1` is missing. Then it refuses every site in turn and fails if the game crashes or a feature stays on with a missing hook. That takes about 30 seconds per installation, `FA_TEST_STEP=10` tries every tenth site. `FA_TEST_PRESET` selects other options.
 
+## Electric networks
+
+`en_parallel` runs the whole electric update (`FA_EN_SPARSE`, `FA_EN_WINDOW`, `FA_EN_LAZY`) with random networks, brownouts and edits against a scalar reference. Four threads call each update, as in the game. With a local Linux 2.1.28 installation, the optional check below compares the energy of every beacon and machine with unmodified Factorio in every tick, through brownouts, blackouts and power switches:
+
+```bash
+./tests/electric.sh /path/to/factorio [libfactorio_alloc.so]
+```
+
 ## Settings on quiet circuits
 
 `FA_CB_SKIP` does not visit devices whose signals stay the same, so it has to notice every edit. `mark_hook` checks the hooks which report edits and the rule which selects the functions. With a local Linux 2.1.28 installation and a built library, the optional scenario compares the edits themselves with unmodified Factorio, tick by tick:
