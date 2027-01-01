@@ -40,8 +40,37 @@
 #include "src/fa_factorio.c"
 #include "src/fa_cb_skip.c"
 #include "src/fa_cb.c"
+#ifndef FA_EN_V128
+#define FA_EN_V128 0
+#endif
+#if FA_EN_V128
+#include <immintrin.h>
+#include "src/fa_v128.h"
+#endif
 #include "src/fa_en_lazy.c"
 #include "src/fa_en.c"
+#if FA_EN_V128
+#pragma pop_macro("__m256d")
+#pragma pop_macro("__m256i")
+#pragma pop_macro("_mm256_castpd_si256")
+#pragma pop_macro("_mm256_castsi256_pd")
+#pragma pop_macro("_mm256_insertf128_pd")
+#pragma pop_macro("_mm256_castpd128_pd256")
+#pragma pop_macro("_mm256_sub_pd")
+#pragma pop_macro("_mm256_add_pd")
+#pragma pop_macro("_mm256_mul_pd")
+#pragma pop_macro("_mm256_min_pd")
+#pragma pop_macro("_mm256_max_pd")
+#pragma pop_macro("_mm256_unpacklo_pd")
+#pragma pop_macro("_mm256_unpackhi_pd")
+#pragma pop_macro("_mm256_set1_pd")
+#pragma pop_macro("_mm256_setzero_pd")
+#pragma pop_macro("_mm256_setr_pd")
+#pragma pop_macro("_mm256_storeu_pd")
+#pragma pop_macro("_mm256_movemask_pd")
+#pragma pop_macro("_mm256_cmpeq_epi64")
+#pragma pop_macro("_mm256_testz_si256")
+#endif
 #include "src/fa_surf.c"
 #include "src/fa_repack.c"
 #include "src/fa_scout.c"
