@@ -11,7 +11,7 @@ typedef struct { uint16_t item; uint8_t quality, pad; uint32_t count; } Pair;
 typedef struct { Pair *first, *last, *end; } Map;
 typedef struct { uint32_t count; uint16_t item; uint8_t quality, pad; uint8_t rest[16]; } Slot;
 
-static uint8_t hub[0x300], req[0x200];
+static uint8_t hub[0x300], req[0x200], prototype[0x400];
 static Slot main_slots[3000], trash[40];
 static uintptr_t vtable[0x400 / 8];
 static const uint8_t *reads[2];
@@ -74,6 +74,8 @@ int main(void) {
     Map *totals = (Map *)(req + 0x1a0);
     vtable[0x350 / 8] = 0x1234;
     put_ptr(hub, vtable);
+    put_ptr(hub + 0x48, prototype);
+    prototype[0x329] = 0x20;
     put_ptr(hub + 0xb8 + 8, main_slots);
     put_ptr(hub + 0xe0 + 8, trash);
     put_ptr(hub + 0x1b8, req);
@@ -112,7 +114,7 @@ int main(void) {
     struct { uint8_t *at; uint8_t value; const char *what; } odd[] = {
         { req + 0x168, 5, "mode" }, { hub + 0x6f, 0x40, "flag" }, { req + 0x40, 1, "owner" },
         { req + 0x138, 1, "cursor" }, { req + 0x128, 1, "inventories" }, { (uint8_t *)reads, 1, "inventory" },
-        { (uint8_t *)&vtable[0x350 / 8], 1, "entity" },
+        { (uint8_t *)&vtable[0x350 / 8], 1, "entity" }, { prototype + 0x329, 0, "deconstructable" },
     };
     for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {
         Map m = { 0, 0, 0 };

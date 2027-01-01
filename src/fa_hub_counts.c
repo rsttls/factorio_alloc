@@ -19,7 +19,8 @@ enum {
     HBC_SLOTS = 0x8, HBC_SIZE = 0x16,        // Inventory
     HBC_OWNER = 0x40, HBC_READS = 0x120,     // LogisticPoint: entity, inventories it reads
     HBC_CURSOR = 0x138, HBC_MODE = 0x168, HBC_COUNTS = 0x1a0,
-    HBC_MODE_REQUESTER = 3
+    HBC_MODE_REQUESTER = 3,
+    HBC_PROTOTYPE = 0x48, HBC_FIXED = 0x329  // Entity: prototype, its flag not-deconstructable (0x20)
 };
 typedef struct { uint16_t item; uint8_t quality, pad; uint32_t count; } FaHbcPair;
 typedef struct { FaHbcPair *first, *last, *end; } FaHbcMap;
@@ -36,7 +37,10 @@ static struct { unsigned long hubs, others, slots, checks, mism; } hbc_stats;
 static inline const FaHbcMap *hbc_totals(const uint8_t *hub) {
     if (*(const uintptr_t *)(*(const uint8_t *const *)hub + HBC_GET_INVENTORY) != hbc_get_inventory) return NULL;
     const uint8_t *req = *(const uint8_t *const *)(hub + HBC_REQUESTER);
-    // The game leaves the totals alone while this flag of the owner is set
+    // The game leaves the totals alone while the owner is marked for deconstruction and
+    // does not count again when that is cancelled. Hubs cannot be marked, unless a mod
+    // takes away their flag
+    if (!((*(const uint8_t *const *)(hub + HBC_PROTOTYPE))[HBC_FIXED] & 0x20U)) return NULL;
     if (!req || req[HBC_MODE] != HBC_MODE_REQUESTER || (hub[0x6f] & 0x40U) ||
         *(const uint8_t *const *)(req + HBC_OWNER) != hub || *(const void *const *)(req + HBC_CURSOR)) return NULL;
     const uint8_t *const *reads = *(const uint8_t *const *const *)(req + HBC_READS);
@@ -124,6 +128,10 @@ static int hub_counts_install(void) {
         at[i] = fa_symbol_at_size(c->name, c->size);
         if (!at[i] || !fa_code_matches_2128(build, (const uint8_t *)at[i], c->size, c->print[0], c->print[1], c->print[2])) return 0;
     }
+    // Entity::orderDeconstruction refuses entities with the flag: mov 0x48(rdi), rax; testb $0x20, 0x329(rax)
+    static const uint8_t fixed[7] = { 0xf6, 0x80, 0x29, 0x03, 0, 0, 0x20 };
+    uintptr_t order = fa_symbol_at_size("_ZN6Entity19orderDeconstructionE7ForceIDP6Player", 0xd09);
+    if (!order || memcmp((const void *)(order + 0x2b), fixed, sizeof(fixed))) return 0;
     hbc_sum_slots     = (void (*)(const uint8_t *, uint16_t, FaHbcMap *))at[HBC_SUM_SLOTS];
     hbc_subscript     = (uint32_t *(*)(FaHbcMap *, const FaHbcPair *))at[HBC_SUBSCRIPT];
     hbc_get_inventory = at[HBC_GET_INV];
