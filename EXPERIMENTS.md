@@ -2279,13 +2279,14 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 |---|---:|---:|---:|---:|
 | No library | 2185169095 | 2185169095 | 313758159 | 313758159 |
 | `FA_ALL_OPT=1` | 2185169095 | 2185169095 | 313758159 | 313758159 |
+| `FA_ALL_OPT=1 FA_HUB_COUNTS=1 FA_CB_PREP=1 FA_SP_CHUNKS=1` | 2185169095 | 2185169095 | 313758159 | 313758159 |
 | `FA_ALL_OPT=1 FA_RELAXED=1` (mode 7) | 2506741333 | 3907313060 | 989914704 | 127096594 |
 | `FA_ALL_OPT=1 FA_RELAXED=1 FA_EOL_SORT=10` | 3591850582 | 1230113790 | 2727964556 | 2851786646 |
 | `FA_ALL_OPT=1 FA_EOL_SORT=7` | 222779949 | 3421174289 | 2772977007 | 3485450851 |
 | `FA_ALL_OPT=1 FA_EOL_SORT=10` | 4046690004 | 2437480375 | 3884229929 | 1074594132 |
 | `FA_ALL_OPT=1 FA_CB_SKIP=1` | 812216268 | 2152923767 | 3822089768 | 3822089768 |
 
-- **`FA_ALL_OPT=1` is safe here:** same checksum as the unmodified game, with and without loading.
+- **`FA_ALL_OPT=1` is safe here,** also together with `FA_HUB_COUNTS`, `FA_CB_PREP` and `FA_SP_CHUNKS`: same checksum as the unmodified game, with and without loading.
 - **Modes 7 and 10 both go on differently after loading,** on both saves, and so does `FA_RELAXED=1` as it is. Load order (mode 10) is not worse than position (mode 7) in this respect.
 - **`FA_CB_SKIP=1`** differs on `8M-ammo`, not on `Megabase_600`. The cause was not searched.
 - **Why, for the sort (from the code):** the schedule counts calls since the map was loaded and sorts every list at its first call. So the reloaded game sorts at other ticks than the one which kept running. Mode 10 has a second reason: its ranks are the order of loading, and that changes when a sorted game is saved and loaded. A schedule by game tick might make mode 7 independent of loading, but not mode 10. Not built.
