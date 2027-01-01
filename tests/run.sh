@@ -500,14 +500,34 @@ suite_huge() {
     run "release random_single on 1 GiB page" 900 libfa_release.so $T FA_POOL_GB=1 -- $B/random_single 8 300000
 }
 
+# Built by "make sanitize", which passes the list of programs
+suite_sanitize() {
+    results all
+    section "== address, undefined behavior and thread sanitizer"
+    export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TSAN_OPTIONS=report_signal_unsafe=0
+    local t args
+    for t in ${SAN_TESTS:?use make sanitize}; do
+        args=()
+        case "$t" in
+            */*random_single)  args=(23 40000) ;;
+            */*random_threads) args=(22 2 6 4000) ;;
+            */*size_classes)   args=(48=48 449=464 577=624 4640=4672) ;;
+            */*en_parallel)    args=(3000) ;;
+        esac
+        # TSan needs the usual address layout
+        run "${t##*/}"                        900 none $T FA_STATS=2 FA_PACK_21=3 FA_REPACK=2 -- setarch -R "$t" "${args[@]}"
+    done
+}
+
 case "$MODE" in
     quick)  suite_quick ;;
     full)   suite_quick; suite_full ;;
     matrix) suite_matrix ;;
     smoke)  suite_smoke ;;
     huge)   suite_huge ;;
+    sanitize) suite_sanitize ;;
     all)    suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
-    *)      echo "unknown mode $MODE, use quick, full, matrix, smoke, huge or all"; exit 2 ;;
+    *)      echo "unknown mode $MODE, use quick, full, matrix, smoke, huge, sanitize or all"; exit 2 ;;
 esac
 results all
 

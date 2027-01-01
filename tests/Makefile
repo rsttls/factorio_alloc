@@ -22,7 +22,18 @@ LIBS  := $(B)/libfa_release.so $(B)/libfa_test.so $(B)/libfa_ubsan.so $(B)/libfa
          $(B)/libfa_v3.so $(B)/libfa_v4.so
 TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn cxx_static overlay sym_grouping_stripped)
 
-.PHONY: all test quick full matrix smoke huge clean
+# make sanitize: the programs with the sanitizer's malloc check our use of the
+# game's memory, the ones in the _POOL lists run on our allocator
+ASAN      := ac_blend ac_nurbs ac_spawn cb_skip chart_batch craft_checks craft_opt decoder_patch detours_cb en_lazy \
+             en_parallel en_sparse en_window eol_sort eol_win hub_counts ins_stacks orbit_slots radar_opt \
+             radar_scan sp_chunks tl_schedule
+ASAN_POOL := api callsite_promotion eol_pred random_single random_threads repack_inv size_classes
+TSAN      := cb_skip chart_batch craft_checks craft_opt en_lazy en_parallel en_sparse en_window eol_dyn hub_counts \
+             radar_scan tl_schedule
+TSAN_POOL := callsite_promotion invalid_free random_threads
+SAN_TESTS := $(ASAN:%=$(B)/asan_%) $(ASAN_POOL:%=$(B)/asan_pool_%) $(TSAN:%=$(B)/tsan_%) $(TSAN_POOL:%=$(B)/tsan_pool_%)
+
+.PHONY: all test quick full matrix smoke huge sanitize clean
 all: $(LIBS) $(TESTS)
 
 # Release build, without test hooks
@@ -42,6 +53,32 @@ $(B)/libfa_ubsan.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 
 $(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 	$(CLANG) -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -ldl -Wno-unknown-attributes $< -o $@
+
+# Left out: hooks looked up by name have other struct names in the tests, and
+# loops over an empty range start with null + offset
+ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize=alignment,function,pointer-overflow -fno-sanitize-recover=undefined
+TSAN_FLAGS := -fsanitize=thread
+SAN_FLAGS  := -O1 -g -fno-omit-frame-pointer -pthread -Ilib -w
+SAN_TEST   := $(SAN_FLAGS) -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -L$(B) -Wl,--no-as-needed -Wl,-rpath,'$$ORIGIN'
+RENAME     := -include lib/san_rename.h
+
+$(B)/libfa_asan.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
+	$(CLANG) $(SAN_FLAGS) $(ASAN_FLAGS) -march=native -shared -fPIC $(RENAME) $< -o $@ -ldl
+
+$(B)/libfa_tsan.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
+	$(CLANG) $(SAN_FLAGS) $(TSAN_FLAGS) -march=native -shared -fPIC $(RENAME) $< -o $@ -ldl
+
+$(B)/asan_pool_%: cases/%.c $(HEADERS) $(B)/libfa_asan.so | $(B)
+	$(CLANG) $(SAN_TEST) $(ASAN_FLAGS) $(RENAME) $< -o $@ -lfa_asan -ldl -lm
+
+$(B)/tsan_pool_%: cases/%.c $(HEADERS) $(B)/libfa_tsan.so | $(B)
+	$(CLANG) $(SAN_TEST) $(TSAN_FLAGS) $(RENAME) $< -o $@ -lfa_tsan -ldl -lm
+
+$(B)/asan_%: cases/%.c $(HEADERS) $(B)/libfa_asan.so | $(B)
+	$(CLANG) $(SAN_TEST) $(ASAN_FLAGS) $< -o $@ -lfa_asan -ldl -lm
+
+$(B)/tsan_%: cases/%.c $(HEADERS) $(B)/libfa_tsan.so | $(B)
+	$(CLANG) $(SAN_TEST) $(TSAN_FLAGS) $< -o $@ -lfa_tsan -ldl -lm
 
 $(B)/%: cases/%.c $(HEADERS) | $(B)
 	$(CC) $(T_FLAGS) $(C_TEST_WARNINGS) $< -o $@ -ldl
@@ -74,6 +111,9 @@ test quick: all
 
 full matrix smoke huge: all
 	./run.sh $@
+
+sanitize: $(SAN_TESTS)
+	SAN_TESTS="$(SAN_TESTS)" ./run.sh $@
 
 clean:
 	rm -rf $(B)

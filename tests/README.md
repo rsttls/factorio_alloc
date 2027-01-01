@@ -12,6 +12,7 @@ make test -j8        # build everything and run the quick suite, eight at a time
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
+make sanitize -j8    # address, undefined behavior and thread sanitizer, needs Clang
 ```
 
 `-j8` of `make` or `JOBS=8` of `run.sh` runs eight tests side by side, without it they run one after the other. Tests about huge pages, mapping limits or timing always run alone.
@@ -32,6 +33,7 @@ of the allocator.
 | `libfa_test.so` | same flags, built from `lib/fa_testing.c` with the hooks below |
 | `libfa_ubsan.so` | `fa_testing.c` with UndefinedBehaviorSanitizer |
 | `libfa_clang.so` | `fa_testing.c` built with clang, which ignores `__attribute__((optimize))` |
+| `libfa_asan.so`, `libfa_tsan.so` | `fa_testing.c` with the address or thread sanitizer. Its functions are renamed by `lib/san_rename.h`, because the sanitizers bring their own `malloc` |
 | `libfa_v3.so`, `libfa_v4.so` | release build for AVX2 and AVX-512, only disassembled, so they build on any CPU |
 
 `fa_testing.c` includes `factorio_alloc.c` directly (plus modular hook files `lib/fa_test_*.c`), so it can read all of its
