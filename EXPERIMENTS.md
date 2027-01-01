@@ -1775,7 +1775,7 @@ Exp 53 lost time on Intel at unchanged user cycles until its 256-bit floating po
 Where the time of a tick goes with `FA_ALL_OPT=1`, as a budget for further work. Nothing was changed or compared here.
 
 - Session `20270101T092553Z-8f11a7484715`, both servers, 2x1500 ticks (3,000 per save and server), `--benchmark-verbose all`, perf off.
-- Configuration: `FA_ALL_OPT=1 FA_INS_STACKS=1 FA_AC_SPAWN=1 FA_EOL_PRED=1 FA_STATS=0`, commit `ab3b5ca`, normal (256-bit) build.
+- Configuration: `FA_ALL_OPT=1 FA_INS_STACKS=1 FA_AC_SPAWN=1 FA_EOL_PRED=1 FA_STATS=0`, commit `c92e05d`, normal (256-bit) build.
 - Plain UPS without timings: mean of sessions `20270101T062818Z-bc0f51d28dee` and `20270101T065540Z-49062f979d1f` (`all3`, 2x1500 each).
 - Values are averages in ms per tick and percent of `wholeUpdate`.
 
@@ -2056,7 +2056,7 @@ perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main th
 
 ## Exp 58 — `FA_CB_PREP=1`, Order Woken Control Behaviors With a Bitmap (5 Saves)
 
-Before the circuit workers start, `FA_CB_SKIP=3` sorts and merges the behaviors to visit on the main thread. `FA_CB_PREP=1` (`667fb8a`) builds the same list from a bitmap. Needs `FA_CB_SKIP=3`, off by default.
+Before the circuit workers start, `FA_CB_SKIP=3` sorts and merges the behaviors to visit on the main thread. `FA_CB_PREP=1` (`2bd5204`) builds the same list from a bitmap. Needs `FA_CB_SKIP=3`, off by default.
 
 - **Laptop, preparation in ms per tick, off / on:** `Megabase_600` 0.156 / 0.117, `clux` 0.204 / 0.133, `abucnasty` 0.391 / 0.285, `8M-ammo` 0.190 / 0.139, `8M-prom` 0.319 / 0.224.
 - **Stage A, shadow (`20270101T104852Z-4051d2becfdd`, 1×500, both servers):** 10/10 with `fallback=0 mismatch=0`, checksums match.
@@ -2081,7 +2081,7 @@ Before the circuit workers start, `FA_CB_SKIP=3` sorts and merges the behaviors 
 
 ## Exp 59 — `FA_HUB_COUNTS=1`, Platform Hub Totals From the Requester (5 Saves)
 
-Wait conditions and orbital logistics count all slots of a platform hub to get its item totals, up to 11,381 slots per call on `Megabase_600`. The requester of the hub keeps the same totals. `FA_HUB_COUNTS=1` (`746cb4c`) takes them from there. Off by default.
+Wait conditions and orbital logistics count all slots of a platform hub to get its item totals, up to 11,381 slots per call on `Megabase_600`. The requester of the hub keeps the same totals. `FA_HUB_COUNTS=1` (`6914a5b`) takes them from there. Off by default.
 
 - **Ceiling on the laptop (600 ticks, time of the native calls minus the replacement):** 2.6 / 0.9 / 0.9 / 1.2 / 1.7% of the tick on `Megabase_600` / `clux` / `abucnasty` / `8M-ammo` / `8M-prom`.
 - **Stage A, shadow (`20270101T111848Z-9f2ab5927bdf`, 1×500, both servers):** 83,311 totals compared per server, 0 mismatches, checksums match.
@@ -2103,7 +2103,7 @@ Wait conditions and orbital logistics count all slots of a platform hub to get i
 | **AMD** | **Geomean (5 saves)** | — | **`+2.46%`** | **`+2.95%`** |
 
 - **More than the ceiling.** The gain is larger than the time of the calls on the laptop. A walk reads up to 273 KB and probably pushes other data out of the cache, which the time of the call does not show. This was not measured.
-- **Later change:** `62db8b5` leaves hubs without the flag `not-deconstructable` to the native walk, which only a mod can cause. Checked on the laptop in shadow mode (300 ticks, 43,678 totals on 5 saves, 0 mismatches), not benchmarked again.
+- **Later change:** `61b2393` leaves hubs without the flag `not-deconstructable` to the native walk, which only a mod can cause. Checked on the laptop in shadow mode (300 ticks, 43,678 totals on 5 saves, 0 mismatches), not benchmarked again.
 - **Verdict: keep.** Faster on all 10 server and save pairs.
 
 ## Exp 60 — `FA_TL_PACK`, Packing Belt Item Buffers at Load (Not Built)
@@ -2215,7 +2215,7 @@ The second half of `FA_EOL_PACK` from Astra: a fixed rank for every entity, give
 - **Repeat of two noisy saves on AMD** (`20270101T140837Z-42de1f3c35fe`, 2×1500): load order `+1.11%` on `8M-ammo` (CV `0.07%`, in place of `-1.74%` with CV `4.07%`) and `+2.27%` on `abucnasty` (CV `0.32%`).
 - **An earlier session** (`20270101T130658Z-cf99cf83cde4`) showed Intel `-0.29%`, AMD `+0.92%` for load order. That version built a table of up to 13.7 million entries in the first tick, about 250 ms on the laptop. It says nothing about the order itself.
 
-**Committed version** (`f2aa6a5`), which ranks only the five sorted types: `20270101T144705Z-ef9852dbefa1`, 2×1500, `FA_STATS=0`, 80/80 complete.
+**Committed version** (`af2bf89`), which ranks only the five sorted types: `20270101T144705Z-ef9852dbefa1`, 2×1500, `FA_STATS=0`, 80/80 complete.
 
 | Server | Save | `opt` | Load order (10) | `FA_RELAXED` | `FA_RELAXED` + 10 |
 |---|---|---:|---:|---:|---:|
@@ -2236,7 +2236,7 @@ The second half of `FA_EOL_PACK` from Astra: a fixed rank for every entity, give
 - **Repeat of `8M-ammo` on AMD** (`20270101T153323Z-e66fd350b7ec`, 2×1500): mode 10 `+1.72%`, `FA_RELAXED` `+0.82%` (CV `0.15%`, in place of `-1.55%` with CV `4.55%`), both together `+2.10%`. With these values the AMD geomeans are `+1.92%`, `+2.34%` and `+3.35%`.
 - **Weak spot:** `clux` on AMD, `-0.55%` with CV `0.73%` in this session and `+0.63%` in the scratch session.
 
-**Bug found on the way:** all modes of `FA_EOL_SORT` went on counting calls when a second map was loaded in the same process. Mode 7 then gave another checksum for the same save. Fixed in `372deb6`, the first map of a process gives the same checksum as before.
+**Bug found on the way:** all modes of `FA_EOL_SORT` went on counting calls when a second map was loaded in the same process. Mode 7 then gave another checksum for the same save. Fixed in `5b8ca50`, the first map of a process gives the same checksum as before.
 
 **Result:** kept as an option, off by default and in no preset. It is not vanilla-exact.
 
