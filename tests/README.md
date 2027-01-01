@@ -157,7 +157,7 @@ With a local Linux 2.1.28 installation that includes Space Age, the optional che
 ./tests/cb_settings.sh /path/to/factorio
 ```
 
-It edits one device at a time on constant signals: combinator parameters, input wires, lamp colors, display panels, read options of machines, conditions, copied settings, a blueprint over an existing device, deconstruction, rotation and removed neighbors. It runs the preset, the preset without bitmap preparation, and the shadow mode. It fails if nothing was skipped, or if an edit which should be visible has no effect in Factorio. An optional second argument selects a different library.
+It edits one device at a time on constant signals: combinator parameters, input wires, lamp colors, display panels, read options of machines, conditions, copied settings, a blueprint over an existing device, deconstruction, rotation and removed neighbors. Upgrades and replaced machines are included. It runs the preset, the preset without bitmap preparation, `FA_CB_SKIP=3` without the rest of the preset, and the shadow mode. It fails if nothing was skipped, or if an edit which should be visible has no effect in Factorio. An optional second argument selects a different library.
 
 ## Pollution prefetch
 

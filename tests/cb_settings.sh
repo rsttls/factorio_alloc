@@ -38,6 +38,15 @@ end
 local function out(e) return text(e.get_signals(W.combinator_output_red)) end
 local function net(e) return text(e.get_signals(W.circuit_red)) end
 local function cb(e) return e.get_or_create_control_behavior() end
+-- The entity which took the place of another one
+local function now(e) return e.valid and e or storage.replaced end
+local function enabled(e) e = now(e) return e.name .. " " .. tostring(cb(e).disabled) end
+local function only_if(comparator) return function(e)
+  cb(e).circuit_enable_disable = true
+  cb(e).circuit_condition = {first_signal=iron, comparator=comparator, constant=0} end end
+local function upgrade(target) return function(e)
+  assert(e.order_upgrade{target=target, force=e.force})
+  storage.replaced = assert(e.apply_upgrade()) end end
 
 
 -- name, prototype, settings before, change, what to look at
@@ -144,6 +153,17 @@ local cases = {
   {"display panel text", "display-panel", function(e)
     cb(e).records = {{text="old", condition={first_signal=iron, comparator=">", constant=0}}} end, function(e)
     e.display_panel_text = "script" end, function(e) return tostring(e.display_panel_text) end},
+  {"inserter upgraded, enabled", "inserter", only_if(">"), upgrade("fast-inserter"), enabled},
+  {"inserter upgraded, disabled", "inserter", only_if("<"), upgrade("fast-inserter"), enabled},
+  {"inserter fast replaced", "inserter", only_if("<"), function(e)
+    storage.replaced = assert(e.surface.create_entity{name="fast-inserter", position=e.position,
+      direction=e.direction, force=e.force, fast_replace=true, spill=false}) end, enabled},
+  {"belt upgraded", "transport-belt", function(e)
+    cb(e).read_contents = true
+    e.get_transport_line(1).insert_at_back{name="copper-plate", count=1} end, upgrade("fast-transport-belt"),
+    function(e) return now(e).name .. " " .. net(now(e)) end},
+  {"assembler upgraded", "assembling-machine-2", function(e) cb(e).circuit_set_recipe = true end, upgrade("assembling-machine-3"),
+    function(e) local r = now(e).get_recipe() return now(e).name .. " " .. (r and r.name or "none") end, "iron-gear-wheel"},
   {"source", "constant-combinator", function(e) cb(e).get_section(1).set_slot(1, {value={type="item", name="iron-plate", quality="normal", comparator="="}, min=3}) end, function(e)
     cb(e).get_section(1).set_slot(1, {value={type="item", name="iron-plate", quality="normal", comparator="="}, min=77}) end, net},
 }
@@ -182,7 +202,7 @@ script.on_init(function()
   storage.dev = {}
   storage.other = put("decider-combinator", 126, 4)
   for i, c in ipairs(cases) do
-    local x = -130 + 7 * i
+    local x = -130 + 6 * i
     if c[2] == "burner-mining-drill" then
       s.create_entity{name="iron-ore", position={x,-6}, amount=5000}
     end
@@ -216,12 +236,13 @@ end)
 EOF_LUA
 ticks=2400
 fail=0
-for mode in vanilla ${MODES:-preset noprep shadow}; do
+for mode in vanilla ${MODES:-preset noprep alone shadow}; do
     opts=("LD_PRELOAD=$lib" FA_STATS=2 FA_ALL_OPT=1)
     case "$mode" in
         vanilla) opts=() ;;
         preset) ;;
         noprep) opts+=(FA_CB_PREP=0) ;;
+        alone) opts=("LD_PRELOAD=$lib" FA_STATS=2 FA_ALL_OPT=0 FA_CB_OPT=1 FA_CB_SKIP=3) ;;
         shadow) opts+=(FA_CB_SKIP=2) ;;
     esac
     log="$tmp/run-$mode.log"
