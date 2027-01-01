@@ -1681,6 +1681,7 @@ static int fa_esg_gd_window_try(EnSparseCtx *ctx, void *g_ptr, int zero_skip, do
         const uint8_t *sub_obj = sub_node + fa_en.sub_node_delta;
         const void *node_parent = *(const void *const *)(sub_node + fa_en.node_parent_off);
         void *const *gend = *(void *const *const *)(sub_node + fa_en.sub_grps_end_off);
+        if (!gp) gp = *(void *const *const *)(sub_node + fa_en.sub_grps_beg_off);
         while (gp < gend) {
             void *cand = *gp;
             if (!cand) { stop_win = 1; break; }
