@@ -229,6 +229,7 @@ suite_quick() {
     run "tl_seek"                             300 libfa_test.so $T -- $B/tl_seek
     run "chart_batch"                         300 libfa_test.so $T -- $B/chart_batch
     run "pollution_prefetch"                  300 libfa_test.so $T -- $B/pollution_prefetch
+    run "craft_checks"                        300 libfa_test.so $T -- $B/craft_checks
     run "craft_mid"                           300 libfa_test.so $T -- $B/craft_mid
     run "craft_mid FA_SYM=0"                  300 libfa_test.so $T FA_SYM=0 -- $B/craft_mid
     run "tl_schedule"                         300 libfa_test.so $T -- $B/tl_schedule
@@ -329,6 +330,7 @@ suite_full() {
         run "$lib ac_spawn"                       300 $lib $T -- $B/ac_spawn
         run "$lib hub_counts"                     300 $lib $T -- $B/hub_counts
         run "$lib ins_stacks"                     300 $lib $T -- $B/ins_stacks
+        run "$lib craft_checks"                   300 $lib $T -- $B/craft_checks
         run "$lib tl_seek"                        300 $lib $T -- $B/tl_seek
         run "$lib chart_batch"                    300 $lib $T -- $B/chart_batch
         run "$lib pollution_prefetch"             300 $lib $T -- $B/pollution_prefetch

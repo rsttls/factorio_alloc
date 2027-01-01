@@ -1223,3 +1223,35 @@ FA_TEST_HOOK int fa_test_acf_spawn(uint8_t *platform, uint8_t *chunk, uint8_t *f
     acf_finish(frame, offset);
     return live;
 }
+
+// FA_CRAFT_FLOW, FA_CRAFT_ITEMS and FA_CRAFT_STEP without the game, see tests/cases/craft_checks.c
+FA_TEST_HOOK void *fa_test_craft_flow(int mode, void *map, const uint8_t *key, void *native, unsigned long *mism) {
+    cflow_native = (CraftFlowLookup)native;
+    void *value = mode == 2 ? cflow_shadow(map, key) : mode ? cflow_count(map, key) : cflow_live(map, key);
+    *mism = cflow_stats.mism;
+    return value;
+}
+FA_TEST_HOOK unsigned long fa_test_craft_flow_hits(void) { return cflow_stats.hits; }
+FA_TEST_HOOK int fa_test_craft_take(const uint8_t *inv, const void *fluids, const uint8_t *rec, uint8_t quality) {
+    return ci_take(inv, fluids, rec, quality);
+}
+FA_TEST_HOOK int fa_test_craft_give(const uint8_t *m, const uint8_t *rec, const uint8_t *params, const void *item_list) {
+    uintptr_t saved = fa_item_list_obj_addr;
+    fa_item_list_obj_addr = (uintptr_t)item_list;
+    int answer = ci_give(m, rec, params);
+    fa_item_list_obj_addr = saved;
+    return answer;
+}
+FA_TEST_HOOK uint64_t fa_test_craft_step(uint8_t *m, const uint8_t *rec, uint8_t *frame, int mode, double *step,
+                                         const void *vt_asm, const void *vt_fur, void *try_fn, void *poll_fn, void *anim_fn) {
+    FaCraftInfo saved = fa_craft;
+    fa_craft.vptr_asm  = (uintptr_t)vt_asm;
+    fa_craft.vptr_fur  = (uintptr_t)vt_fur;
+    fa_craft.anim_addr = (uintptr_t)anim_fn;
+    cstep_try  = (CraftTryFn)try_fn;
+    cstep_poll = (CraftPollFn)poll_fn;
+    CraftStepResult r = mode == 2 ? cstep_shadow(m, rec, frame) : mode ? cstep_count(m, rec, frame) : cstep_live(m, rec, frame);
+    fa_craft = saved;
+    *step = r.step;
+    return r.status;
+}
