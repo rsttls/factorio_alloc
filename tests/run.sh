@@ -18,6 +18,45 @@ fail=0
 skip=0
 failed=()
 
+# Tests at a time: JOBS, or the -jN of make
+JOBS=${JOBS:-$(grep -oP '(^| )-j\K[0-9]+' <<<"${MAKEFLAGS:-}" | tail -n 1)}
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || JOBS=1
+
+# These run with nothing beside them: simulated 1 GiB pages, tens of thousands of mappings, and
+# tests with a time limit of their own or threads which wait for each other
+ALONE='^(release |libfa_[a-z]*\.so |non-target |glibc )?(hugepage|huge_refused|huge_text|pool_exhaustion|fork_handlers|thread_churn|layout|en_window|en_parallel)'
+
+pending=() # result files of started tests, printed in this order
+serial=0   # 1 starts every test alone
+
+# Prints finished results, or all of them after waiting with "all"
+results() {
+    local name rc secs log
+    while [ ${#pending[@]} -gt 0 ]; do
+        while [ ! -e "${pending[0]}" ]; do
+            [ "${1:-}" = all ] || return 0
+            wait -n
+        done
+        { read -r rc; read -r secs; read -r name; read -r log; } <"${pending[0]}"
+        rm -f -- "${pending[0]}"
+        pending=("${pending[@]:1}")
+        if [ "$rc" = 0 ]; then
+            pass=$((pass + 1))
+            printf '  PASS  %-58s %4ds\n' "$name" "$secs"
+        else
+            fail=$((fail + 1))
+            failed+=("$name")
+            printf '  FAIL  %-58s %4ds  exit %d, log %s\n' "$name" "$secs" "$rc" "$log"
+            tail -n 15 "$log" | sed 's/^/        /'
+        fi
+    done
+}
+
+section() {
+    results all
+    echo "$1"
+}
+
 # run NAME TIMEOUT LIB [VAR=value...] -- command
 # Variables go through env so only the final program is preloaded,
 # a preloaded timeout would strip LD_PRELOAD otherwise
@@ -33,17 +72,19 @@ run() {
     local preload=()
     [ "$lib" != none ] && preload=("LD_PRELOAD=$PWD/$B/$lib")
     local log="$LOG/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.=' '_').log"
-    local t0=$SECONDS
-    if timeout -k 10 "$limit" env "${preload[@]}" "${vars[@]}" "$@" >"$log" 2>&1; then
-        pass=$((pass + 1))
-        printf '  PASS  %-58s %4ds\n' "$name" $((SECONDS - t0))
-    else
-        local rc=$?
-        fail=$((fail + 1))
-        failed+=("$name")
-        printf '  FAIL  %-58s %4ds  exit %d, log %s\n' "$name" $((SECONDS - t0)) "$rc" "$log"
-        tail -n 15 "$log" | sed 's/^/        /'
-    fi
+    local result="$log.result" alone=$serial
+    [[ $name =~ $ALONE ]] && alone=1
+    [ "$alone" = 1 ] && results all
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    rm -f -- "$result"
+    pending+=("$result")
+    (
+        t0=$SECONDS
+        timeout -k 10 "$limit" env "${preload[@]}" "${vars[@]}" "$@" >"$log" 2>&1
+        printf '%s\n' $? $((SECONDS - t0)) "$name" "$log" >"$result.part"
+        mv -f -- "$result.part" "$result"
+    ) &
+    if [ "$alone" = 1 ]; then results all; else results; fi
 }
 
 T=FA_FORCE_INIT=1
@@ -95,15 +136,15 @@ export -f all_cases_listed all_patches_counted
 export feature_cases
 
 suite_quick() {
-    echo "== every test case is part of a suite"
+    section "== every test case is part of a suite"
     run "all cases are listed" 30 none -- bash -c all_cases_listed
     run "all patches are counted" 30 none -- bash -c all_patches_counted
 
-    echo "== entry point prologues"
+    section "== entry point prologues"
     run "no stack realignment in entry points" 60 none -- ./check_prologue.sh \
         $B/libfa_release.so $B/libfa_v3.so $B/libfa_v4.so $B/libfa_clang.so
 
-    echo "== baseline, the tests themselves under glibc"
+    section "== baseline, the tests themselves under glibc"
     run "glibc api"                           300 none -- $B/api
     run "glibc random_single seed 1"          300 none -- $B/random_single 1 100000
     run "glibc random_threads seed 1"         300 none -- $B/random_threads 1 4 8 20000
@@ -112,7 +153,7 @@ suite_quick() {
     run "glibc overlay"                       60 none -- $B/overlay
     run "glibc reserve"                       300 none -- $B/reserve
 
-    echo "== test build, target process"
+    section "== test build, target process"
     run "api"                                 300 libfa_test.so $T -- $B/api
     run "invalid_free"                        300 libfa_test.so $T -- $B/invalid_free
     for seed in 1 2 3 4; do
@@ -212,7 +253,7 @@ suite_quick() {
     run "en_window"                           300 libfa_test.so $T -- $B/en_window
     run "en_parallel"                         300 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 20000
 
-    echo "== test build, non target process (4 GiB pool, no hooks into the environment)"
+    section "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
     run "non-target random_single seed 5"     600 libfa_test.so -- $B/random_single 5 200000
     run "non-target random_threads seed 3"    600 libfa_test.so -- $B/random_threads 3 6 8 20000
@@ -220,7 +261,7 @@ suite_quick() {
     run "non-target overlay"                  60 libfa_test.so -- $B/overlay
     run "non-target reserve"                  300 libfa_test.so -- $B/reserve
 
-    echo "== release build without test hooks"
+    section "== release build without test hooks"
     run "CB startup disabled"                 300 libfa_release.so $T FA_CB_OPT=0 -- $B/cb_startup 0
     for mode in 1 2 3; do
         run "CB startup mode $mode"          300 libfa_release.so $T FA_CB_OPT=$mode -- $B/cb_startup 1
@@ -237,7 +278,7 @@ suite_quick() {
 }
 
 suite_full() {
-    echo "== long randomized runs"
+    section "== long randomized runs"
     for seed in $(seq 100 119); do
         run "random_single seed $seed 1M ops"     1800 libfa_test.so $T FA_TEST_CHECK_EVERY=100000 -- $B/random_single $seed 1000000
     done
@@ -248,7 +289,7 @@ suite_full() {
     run "thread_churn 100000"                 1800 libfa_test.so $T -- $B/thread_churn 100000
 
     for lib in libfa_ubsan.so libfa_clang.so; do
-        echo "== $lib"
+        section "== $lib"
         run "$lib api"                            600 $lib $T -- $B/api
         run "$lib invalid_free"                   600 $lib $T -- $B/invalid_free
         run "$lib random_single seed 7"           900 $lib $T -- $B/random_single 7 200000
@@ -323,7 +364,7 @@ MATRIX=(
 )
 
 suite_matrix() {
-    echo "== flag matrix"
+    section "== flag matrix"
     local i=0
     for flags in "${MATRIX[@]}"; do
         i=$((i + 1))
@@ -382,7 +423,8 @@ smoke_case() {
 }
 
 suite_smoke() {
-    echo "== real programs, output must match glibc"
+    results all
+    section "== real programs, output must match glibc"
     smoke_case "python dict and json churn" python3 -I -c '
 import json, hashlib, random
 random.seed(1)
@@ -418,7 +460,9 @@ print(sorted(out))'
 }
 
 suite_huge() {
-    echo "== real 1 GiB huge page, at most one page at a time"
+    results all
+    serial=1
+    section "== real 1 GiB huge page, at most one page at a time"
     # Reserved pages count as free but belong to another process
     local dir=/sys/kernel/mm/hugepages/hugepages-1048576kB free_pages resv_pages
     free_pages=$(cat "$dir/free_hugepages" 2>/dev/null || echo 0)
@@ -443,6 +487,7 @@ case "$MODE" in
     all)    suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
     *)      echo "unknown mode $MODE, use quick, full, matrix, smoke, huge or all"; exit 2 ;;
 esac
+results all
 
 echo
 echo "passed $pass, failed $fail, skipped $skip"

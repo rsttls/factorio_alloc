@@ -6,13 +6,15 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
 ```bash
 cd tests
-make test            # build everything and run the quick suite, about a minute
+make test -j8        # build everything and run the quick suite, eight at a time
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # quick tests across 23 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
 ```
+
+`-j8` of `make` or `JOBS=8` of `run.sh` runs eight tests side by side, without it they run one after the other. Tests about huge pages, mapping limits or timing always run alone.
 
 Logs of every run are in `build/logs`. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
 `pool_exhaustion` keeps over 40000 OS mappings alive, where `vm.max_map_count`
