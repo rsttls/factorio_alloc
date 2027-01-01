@@ -1595,3 +1595,124 @@ Benchmarked all positive opt-in gains from `RANKING.md` and Exp 47 stacked on to
   - `all_opt_max_rel`: 20/20 **self-deterministic** (`Intel == AMD`), matching Exp 44 `ALL_OPT + RELAXED` checksums (`Megabase_600=2816497010`, `clux=676772519`, `abucnasty=737295932`, `8M-ammo=3594836468`, `8M-prom=3263107642`).
   - `all_opt_max_rel_s2`: matched on `Megabase_600` (`2394598511`), `abucnasty` (`1058768676`), and `8M-ammo` (`1550997685`); expected address-order drift on `clux` and `8M-prom`.
 - **Verdict: STRONG STACKING GAINS.** The 9 extra vanilla-exact flags add **`+2.84%` Intel / `+1.63%` AMD** over `FA_ALL_OPT=1` (`+57.51%` / `+59.93%` vs Exp 44 `glibc`), surpassing the previous `ALL_OPT + RELAXED` preset while staying 100% vanilla-exact. Adding `FA_RELAXED=1` reaches **`+61.78%` Intel / `+62.10%` AMD** self-deterministic (`Intel == AMD`). Peak experimental (`+ FA_EOL_SORT=2`) reaches **`+62.83%` Intel / `+64.86%` AMD** vs `glibc` with address-order drift on 2/5 saves.
+
+## Exp 50 — `FA_EOL_PRED=1`, Lab and Thruster Order From the Last Tick (5 Saves)
+
+Entities which stay in an update list keep their order, so the order of the last tick tells which nodes come 8 to 10 visits later. The loops prefetch those instead of following one cold link at a time. All runs on top of `FA_ALL_OPT=1`, which now holds the Exp 49 flags.
+
+- **Screen (`20270101T013658Z-5b82de51e3ed`, 2×1000), together with the rejected `FA_POOL_SYNC` of Exp 51:**
+
+| Server | Save | base | `pred` (Δ% / CV%) | `sync1ms` (Δ% / CV%) | `sync20ms` (Δ% / CV%) | `sync_b3` (Δ% / CV%) |
+|---|---|---:|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 190.47 | 192.79 (`+1.22%` / `0.19%`) | 192.09 (`+0.85%` / `0.07%`) | 192.01 (`+0.81%` / `0.33%`) | 191.37 (`+0.47%` / `0.15%`) |
+| Intel | `clux-5M-prom-106` | 107.38 | 107.64 (`+0.24%` / `0.02%`) | 107.40 (`+0.02%` / `0.32%`) | 107.54 (`+0.15%` / `0.08%`) | 107.46 (`+0.08%` / `0.09%`) |
+| Intel | `dmb_abucnasty` | 168.26 | 168.96 (`+0.41%` / `0.02%`) | 167.08 (`-0.70%` / `0.23%`) | 167.11 (`-0.68%` / `0.26%`) | 168.46 (`+0.12%` / `0.09%`) |
+| Intel | `mrx8024-8M-ammo` | 222.07 | 222.69 (`+0.28%` / `0.05%`) | 220.25 (`-0.82%` / `0.29%`) | 221.08 (`-0.45%` / `0.11%`) | 222.86 (`+0.36%` / `0.04%`) |
+| Intel | `mrx8024-8M-prom` | 72.02 | 72.23 (`+0.30%` / `0.16%`) | 71.74 (`-0.39%` / `0.21%`) | 71.77 (`-0.35%` / `0.31%`) | 72.11 (`+0.12%` / `0.05%`) |
+| **Intel** | **Geomean** | — | **`+0.49%`** | **`-0.21%`** | **`-0.11%`** | **`+0.23%`** |
+| AMD | `Megabase_600_Nauvis_done` | 121.99 | 123.20 (`+0.99%` / `0.20%`) | 119.60 (`-1.96%` / `0.14%`) | 119.57 (`-1.98%` / `0.63%`) | 122.79 (`+0.65%` / `0.63%`) |
+| AMD | `clux-5M-prom-106` | 69.08 | 69.61 (`+0.76%` / `0.16%`) | 68.96 (`-0.18%` / `0.21%`) | 68.69 (`-0.57%` / `0.65%`) | 68.74 (`-0.50%` / `0.13%`) |
+| AMD | `dmb_abucnasty` | 113.82 | 114.96 (`+1.00%` / `0.42%`) | 108.84 (`-4.38%` / `0.45%`) | 108.34 (`-4.81%` / `0.61%`) | 112.62 (`-1.05%` / `0.36%`) |
+| AMD | `mrx8024-8M-ammo` | 146.33 | 146.48 (`+0.10%` / `0.84%`) | 142.76 (`-2.44%` / `0.70%`) | 143.53 (`-1.91%` / `0.86%`) | 137.17 (`-6.26%` / `3.64%`) |
+| AMD | `mrx8024-8M-prom` | 46.59 | 46.98 (`+0.83%` / `0.37%`) | 46.73 (`+0.30%` / `0.69%`) | 46.53 (`-0.13%` / `0.13%`) | 46.52 (`-0.16%` / `0.15%`) |
+| **AMD** | **Geomean** | — | **`+0.74%`** | **`-1.75%`** | **`-1.90%`** | **`-1.50%`** |
+
+- **Stage A (`20270101T024210Z-b22c646a7805`, Intel, 1×500, `FA_EOL_PRED=2`):** on in all 5 saves, labs about 99% and thrusters 99.8% in step with the record, no thruster visits on `8M-ammo`. The flag only prefetches, so there is no mismatch counter. It ran after Stage B, because its first config was refused.
+- **Stage B (`20270101T022200Z-f9db448260f8`, 2×1500, strict checksums, 20/20 vanilla-exact):**
+
+| Server | Save | base | `pred` (Δ% / CV%) |
+|---|---|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.33 | 195.47 (`+1.10%` / `0.08%`) |
+| Intel | `clux-5M-prom-106` | 108.07 | 108.34 (`+0.25%` / `0.04%`) |
+| Intel | `dmb_abucnasty` | 170.70 | 171.43 (`+0.42%` / `0.24%`) |
+| Intel | `mrx8024-8M-ammo` | 225.58 | 226.41 (`+0.37%` / `0.04%`) |
+| Intel | `mrx8024-8M-prom` | 72.78 | 73.00 (`+0.31%` / `0.00%`) |
+| **Intel** | **Geomean** | — | **`+0.49%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.99 | 125.90 (`+2.37%` / `1.09%`) |
+| AMD | `clux-5M-prom-106` | 69.54 | 69.44 (`-0.14%` / `0.55%`) |
+| AMD | `dmb_abucnasty` | 115.08 | 115.66 (`+0.50%` / `0.67%`) |
+| AMD | `mrx8024-8M-ammo` | 149.35 | 145.02 (`-2.90%` / `5.41%`) |
+| AMD | `mrx8024-8M-prom` | 46.89 | 47.14 (`+0.55%` / `0.06%`) |
+| **AMD** | **Geomean** | — | **`+0.06%`** |
+
+  One AMD run of `8M-ammo` was slow (CV 5.41%), so the AMD geomean of this session is not usable. Exp 52 and 53 repeat the flag.
+- **Later change:** `Lab::performResearch` searches a vector of 16 bytes per science pack, and only its first cache line was prefetched. Prefetching all of it shortened the lab phase from `-12.3%` to `-20.8%` on `Megabase_600`, `-14.1%` to `-26.6%` on `abucnasty` and `-6.1%` to `-15.7%` on `8M-ammo` (5800H, 2×400). Whole-tick differences were within noise.
+- **Verdict: POSITIVE.** Intel `+0.49%`, `+0.47%` and, with the later change, `+0.52%` in three sessions, every save faster each time. AMD `+0.06%` (noisy), `+1.02%`, `+0.98%`.
+
+## Exp 51 — Rejected Candidates
+
+All were vanilla-exact. Except for `FA_POOL_SYNC` they were only screened on the laptop (Ryzen 7 5800H, 400 ticks, noise about 0.5 to 1%). None is in the tree.
+
+| Candidate | Idea | Result |
+|---|---|---|
+| `FA_POOL_SYNC` | Watch the busy worker list for a while before the main thread sleeps in `ThreadPool::synchronize` | Server screen above: AMD `-1.50%` to `-1.90%`, Intel `-0.21%` to `+0.23%` |
+| `FA_INV_SUM` | AVX2 for `Inventory::sumCounts` | `-0.10%`. 0.91 to 0.86 ns per slot, memory is the limit. Shadow: 139.6M slots on `Megabase_600`, 48.4M on `8M-ammo`, 0 mismatches |
+| `FA_EOL_AST` | Prefetch the chunk links of asteroids | `-0.43%` on `clux`, `8M-prom`, `abucnasty` |
+| `FA_SP_TILES` | Separate prefetch pass over platform tiles | `-0.63%`, platform phase 12 to 23% longer |
+| `FA_EOL_PRED` on more lists | Eight lists instead of two, rocket silos | `-1.57%` and `-0.96%` in two runs |
+| `FA_FLOW_FIND` | Search production statistics forward from the last hit, or where the key was last time | Shadow: 1.39M searches on 3 saves, 0 mismatches. `+0.32%`, then `-0.23%` on `clux`, within noise. In profiles the search saves 0.05 to 0.12% of all user cycles |
+
+## Exp 52 — `FA_SP_CHUNKS=1`, Asteroid Chunk Loop in Blocks (5 Saves)
+
+- **Stage A (`20270101T032421Z-04966e93047a`, Intel, 1×500, shadow):** on in all 5 saves, 100.7M chunks checked, 0 mismatches.
+- **Stage B and stack (`20270101T032635Z-e6203014b0ea`, 2×1500, strict checksums, 40/40 vanilla-exact):**
+
+| Server | Save | base | `pred` (Δ% / CV%) | `chunks` (Δ% / CV%) | `both` (Δ% / CV%) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.41 | 195.31 (`+0.98%` / `0.25%`) | 193.06 (`-0.18%` / `0.10%`) | 195.28 (`+0.97%` / `0.09%`) |
+| Intel | `clux-5M-prom-106` | 108.12 | 108.44 (`+0.30%` / `0.04%`) | 107.42 (`-0.65%` / `0.45%`) | 108.06 (`-0.06%` / `0.01%`) |
+| Intel | `dmb_abucnasty` | 170.38 | 171.21 (`+0.49%` / `0.11%`) | 170.62 (`+0.14%` / `0.15%`) | 170.93 (`+0.32%` / `0.01%`) |
+| Intel | `mrx8024-8M-ammo` | 225.40 | 226.22 (`+0.36%` / `0.08%`) | 224.90 (`-0.22%` / `0.02%`) | 225.03 (`-0.16%` / `0.16%`) |
+| Intel | `mrx8024-8M-prom` | 72.77 | 72.92 (`+0.21%` / `0.02%`) | 72.64 (`-0.18%` / `0.05%`) | 72.89 (`+0.17%` / `0.04%`) |
+| **Intel** | **Geomean** | — | **`+0.47%`** | **`-0.22%`** | **`+0.25%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.72 | 124.12 (`+1.14%` / `0.45%`) | 122.61 (`-0.09%` / `0.36%`) | 125.26 (`+2.07%` / `0.44%`) |
+| AMD | `clux-5M-prom-106` | 69.59 | 69.51 (`-0.11%` / `0.18%`) | 70.10 (`+0.73%` / `0.05%`) | 70.04 (`+0.64%` / `0.38%`) |
+| AMD | `dmb_abucnasty` | 113.27 | 117.01 (`+3.30%` / `0.54%`) | 114.76 (`+1.32%` / `1.29%`) | 114.86 (`+1.40%` / `1.59%`) |
+| AMD | `mrx8024-8M-ammo` | 147.93 | 148.82 (`+0.61%` / `0.54%`) | 148.44 (`+0.35%` / `0.11%`) | 149.39 (`+0.99%` / `0.11%`) |
+| AMD | `mrx8024-8M-prom` | 46.92 | 47.01 (`+0.18%` / `0.25%`) | 47.01 (`+0.17%` / `0.20%`) | 47.46 (`+1.14%` / `0.35%`) |
+| **AMD** | **Geomean** | — | **`+1.02%`** | **`+0.50%`** | **`+1.25%`** |
+
+- **Verdict: NEUTRAL, stays opt-in.** The platform phase is about 14% shorter on the laptop, but Intel is `-0.22%` with 4 of 5 saves slower. A good part of the AMD `+0.50%` comes from `abucnasty` at a CV of 1.3%.
+
+## Exp 53 — `FA_AC_SPAWN=1`, Collector Search for New Chunks (5 Saves)
+
+Each chunk left by a dying asteroid is offered to all collectors of the platform: 74,232 searches and 15.1M collector tests in 300 ticks on `clux`.
+
+- **Stage A, 256 bit version (`20270101T035320Z-0a39f96250d1`, Intel, 1×500, shadow):** 3.27M calls on 5 saves, 0 mismatches.
+- **Stage B, 256 bit version (`20270101T035533Z-c9abddb1104d`, 2×1500, 30/30 vanilla-exact). `all3` adds `FA_EOL_PRED=1 FA_SP_CHUNKS=1`:**
+
+| Server | Save | base | `spawn` (Δ% / CV%) | `all3` (Δ% / CV%) |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.73 | 190.77 (`-1.53%` / `0.05%`) | 192.72 (`-0.52%` / `0.05%`) |
+| Intel | `clux-5M-prom-106` | 108.05 | 109.17 (`+1.04%` / `0.05%`) | 109.36 (`+1.21%` / `0.04%`) |
+| Intel | `dmb_abucnasty` | 170.85 | 169.62 (`-0.71%` / `0.04%`) | 170.05 (`-0.47%` / `0.06%`) |
+| Intel | `mrx8024-8M-ammo` | 225.42 | 224.30 (`-0.49%` / `0.02%`) | 224.80 (`-0.27%` / `0.14%`) |
+| Intel | `mrx8024-8M-prom` | 72.72 | 73.54 (`+1.14%` / `0.08%`) | 73.86 (`+1.57%` / `0.01%`) |
+| **Intel** | **Geomean** | — | **`-0.12%`** | **`+0.30%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.56 | 122.67 (`+0.09%` / `0.38%`) | 124.58 (`+1.64%` / `0.39%`) |
+| AMD | `clux-5M-prom-106` | 69.50 | 70.47 (`+1.39%` / `0.65%`) | 71.31 (`+2.61%` / `0.09%`) |
+| AMD | `dmb_abucnasty` | 115.90 | 112.80 (`-2.68%` / `1.88%`) | 115.47 (`-0.37%` / `1.34%`) |
+| AMD | `mrx8024-8M-ammo` | 148.71 | 148.16 (`-0.37%` / `0.18%`) | 149.85 (`+0.77%` / `0.69%`) |
+| AMD | `mrx8024-8M-prom` | 47.04 | 47.44 (`+0.85%` / `0.01%`) | 48.43 (`+2.96%` / `0.26%`) |
+| **AMD** | **Geomean** | — | **`-0.15%`** | **`+1.51%`** |
+
+- **Why Intel lost on saves which hardly use it:** placebo run with counters (`20270101T041641Z-388520830a57`, Intel, 2×1500). `FA_AC_SPAWN=0` in the environment: `-0.03%` / `+0.01%` on `Megabase_600` / `abucnasty`. `FA_AC_SPAWN=1`: `-1.53%` / `-0.74%`, while user cycles (`-0.02%` / `+0.15%`) and instructions (`0.00%`) stayed the same. Same cycles and more time points to a lower clock. The search was the only new 256 bit floating point code, so it now tests two collectors at a time instead of four. On the laptop both versions are equally fast (`+1.54%` and `+1.45%` on `clux` and `8M-prom`). The clock itself was not measured.
+- **Stage A, 128 bit version (`20270101T044444Z-ed359c512a4c`):** same counts, 0 mismatches.
+- **Stage B and stack, 128 bit version, `pred` with the later change of Exp 50 (`20270101T044657Z-8f91ec0de97b`, 2×1500, 40/40 vanilla-exact):**
+
+| Server | Save | base | `pred` (Δ% / CV%) | `spawn` (Δ% / CV%) | `both` (Δ% / CV%) |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.45 | 195.60 (`+1.11%` / `0.10%`) | 193.43 (`-0.01%` / `0.06%`) | 195.68 (`+1.15%` / `0.02%`) |
+| Intel | `clux-5M-prom-106` | 108.03 | 108.41 (`+0.36%` / `0.10%`) | 109.89 (`+1.73%` / `0.04%`) | 110.20 (`+2.02%` / `0.06%`) |
+| Intel | `dmb_abucnasty` | 170.41 | 171.20 (`+0.46%` / `0.00%`) | 170.39 (`-0.01%` / `0.14%`) | 171.19 (`+0.46%` / `0.04%`) |
+| Intel | `mrx8024-8M-ammo` | 225.15 | 225.92 (`+0.34%` / `0.06%`) | 225.57 (`+0.18%` / `0.02%`) | 225.85 (`+0.31%` / `0.16%`) |
+| Intel | `mrx8024-8M-prom` | 72.74 | 72.98 (`+0.33%` / `0.04%`) | 73.88 (`+1.57%` / `0.09%`) | 74.09 (`+1.85%` / `0.06%`) |
+| **Intel** | **Geomean** | — | **`+0.52%`** | **`+0.69%`** | **`+1.16%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.35 | 124.95 (`+2.13%` / `0.74%`) | 123.02 (`+0.55%` / `0.73%`) | 126.17 (`+3.12%` / `0.19%`) |
+| AMD | `clux-5M-prom-106` | 69.40 | 69.98 (`+0.84%` / `0.62%`) | 70.26 (`+1.24%` / `0.65%`) | 70.61 (`+1.75%` / `0.42%`) |
+| AMD | `dmb_abucnasty` | 115.22 | 114.77 (`-0.39%` / `0.97%`) | 114.53 (`-0.60%` / `0.10%`) | 116.98 (`+1.53%` / `0.17%`) |
+| AMD | `mrx8024-8M-ammo` | 148.51 | 150.21 (`+1.15%` / `0.59%`) | 148.70 (`+0.13%` / `0.53%`) | 144.49 (`-2.70%` / `4.47%`) |
+| AMD | `mrx8024-8M-prom` | 46.68 | 47.25 (`+1.21%` / `0.13%`) | 47.32 (`+1.37%` / `0.02%`) | 47.95 (`+2.73%` / `0.80%`) |
+| **AMD** | **Geomean** | — | **`+0.98%`** | **`+0.53%`** | **`+1.26%`** |
+
+- **Verdict: POSITIVE.** The loss on `Megabase_600` is gone and the two platform saves gain more than before. With `FA_EOL_PRED=1`: Intel `+1.16%`, all 5 saves faster. AMD `+1.26%` in spite of one slow run on `8M-ammo` (CV 4.47%).
