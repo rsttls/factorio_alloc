@@ -2128,11 +2128,12 @@ Idea from Astra: place the item buffers of the belt lines next to each other in 
   - At most 196 huge pages hold all front items, so the address cache (TLB) is no limit either.
 - The counts are one moment per save, and the game may have been in the middle of a belt update. They show the layout, not the number of active lines per tick.
 - The larger load reads the line objects. Other objects point to them, so they cannot be moved. A prefetch for them was tried in Exp 2 and was not faster.
-- **Verdict: rejected** before building.
+- **Not covered:** placing connected line objects next to each other while the save loads. That would aim at the larger load.
+- **Verdict: packing of item buffers rejected** before building.
 
-## Exp 61 — `FA_EOL_PACK`, `FA_EOL_BLOCK` and `FA_EOL_SCOUT`: Packing After the Sort, Two More Sort Keys (5 Saves)
+## Exp 61 — `FA_EOL_PACK` and `FA_EOL_BLOCK`: Inventory Packing After the Sort, Two More Sort Keys (5 Saves)
 
-Three ideas from Astra. `FA_REPACK` copies the inventory buffers into the order of the entity lists, but runs once per surface **before** the first `FA_EOL_SORT`. So after the sort, the buffers are in the old order.
+Two ideas from Astra. `FA_REPACK` copies the inventory buffers into the order of the entity lists, but runs once per surface **before** the first `FA_EOL_SORT`. So after the sort, the buffers are in the old order.
 
 - **`FA_EOL_PACK`:** run the repack after the first sort. Scratch build, with address order (`FA_EOL_SORT=2`) and position order (`7`).
 - **`FA_EOL_BLOCK`:** two more keys on top of mode 7. "recipe" sorts assemblers and furnaces by chunk, recipe, quality and unit number. "target" sorts inserters by chunk and tile of their pickup and drop target.
@@ -2158,6 +2159,7 @@ Session `20270101T120110Z-e7c3dd2c1cc2`, 2×1500, `FA_STATS=0`, `--allow-checksu
 - **Packing after the sort:** address order Intel -0.01, AMD +0.32 points. Position order Intel +0.14, AMD +0.16 points. Far below 1%, and partly noise.
 - **Recipe key:** slower than mode 7 on both servers. **Target key:** Intel +0.11, AMD -0.07 points against mode 7. No gain.
 - **Determinism:** `opt` is vanilla-exact on all saves. Position order, recipe and target key give one checksum per save in all 4 runs on both servers. Packing after the sort does not change the checksum of mode 7. **Address order does not repeat:** `clux`, `8M-ammo` and `8M-prom` gave 2 to 4 different checksums in 4 runs.
-- **Why so little:** the repack moves 29,000 to 71,000 empty buffers per save and leaves 2,400 to 8,300 with contents where they are. The loops also prefetch the next entities already (`FA_EOL_OPT`, `FA_EOL_WIN`).
-- **`FA_EOL_SCOUT` not built.** The idea was a helper thread which keeps the packed order fresh between sorts. There is no packing gain which could fade. The older `FA_SCOUT` cost 1.7 to 2.6% UPS on Intel (Exp 8).
-- **Verdict: all three rejected.** `FA_EOL_SORT=7` stays the best sort which gives the same result on every run.
+- **Not covered:** only inventory buffers were moved, no entities or energy sources. Sorting entities in the order in which they were loaded, which is also part of the idea, is a separate test.
+- **Probable reason, not measured:** the repack moves 29,000 to 71,000 empty buffers per save and leaves 2,400 to 8,300 with contents where they are. The loops also prefetch the next entities already (`FA_EOL_OPT`, `FA_EOL_WIN`).
+- **`FA_EOL_SCOUT` not built here.** The idea is a helper thread which prepares sorted lists, so that the order stays fresh between sorts. The older helper thread `FA_SCOUT` cost 1.7 to 2.6% UPS on Intel (Exp 8).
+- **Verdict: packing of inventory buffers after the sort and both new keys rejected.**
