@@ -14,7 +14,7 @@
 //     * OS mmap fallback if pool is exceeded or alignment > 64 KiB
 // - Portable x86_64 machine-code epilogue unwrapper for statically linked C++
 //   operator new / operator new[] / nothrow new (works on 1.1 & 2.0+ PIE/stripped)
-// - Call-site promotion (up to 8192 arenas) with 256B PC locality bucketing
+// - Call-site promotion (up to 16384 arenas) with 256B PC locality bucketing
 //   to co-locate sibling constructor allocations (e.g. Left & Right TransportLines)
 // - Exact binary min-heap per arena + lowest-bit slab bitmap compaction +
 //   next-fit within the current slab (FA_NEXT_FIT) +
@@ -37,7 +37,7 @@
 #define MAX_CLASSES       128
 #define SLOT_EXACT        0x80000000U                  // size class entry that keeps its size
 #define MAX_LUT_IDX       2053                         // (32832 + 15) >> 4
-#define MAX_ARENAS        8192
+#define MAX_ARENAS        16384
 #define ALIGNED_ARENAS    9                            // 128 B .. 32 KiB power-of-two slots
 #define PC_TABLE_SIZE     131072                       // Power of 2 (covers 30K+ sites at <25% load)
 #define WRAP_CACHE_SIZE   16384
