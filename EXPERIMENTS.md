@@ -2124,7 +2124,7 @@ Idea from Astra: place the item buffers of the belt lines next to each other in 
 | `8M-ammo` | 6,334 | 6,276 | 4,056 / 152 | 2,560 B | 1.0% |
 | `8M-prom` | 15,058 | 14,864 | 9,093 / 196 | 2,560 B | 0.3% |
 
-  - Every front item has its own cache line, and with buffers of this size that stays so in any order.
+  - Almost every front item has its own cache line, and with buffers of this size that stays so in any order.
   - At most 196 huge pages hold all front items, so the address cache (TLB) is no limit either.
 - The counts are one moment per save, and the game may have been in the middle of a belt update. They show the layout, not the number of active lines per tick.
 - The larger load reads the line objects. Other objects point to them, so they cannot be moved. A prefetch for them was tried in Exp 2 and was not faster.
