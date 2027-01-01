@@ -130,6 +130,14 @@ static int test_offline_2128(const char *path) {
         }
         fail = 1;
     }
+    static const uintptr_t expected[8] = {0x3e2, 0x843, 0xcf0, 0x1fdf, 0x60c5, 0x4e35, 0x5f74, 0x5275};
+    for (int i = 0; i < 8; i++) {
+        if (entries[i] - eol_addr != expected[i]) {
+            fprintf(stderr, "FAIL: %s at 0x%lx expected 0x%lx\n", kBNames[i],
+                    (unsigned long)(entries[i] - eol_addr), (unsigned long)expected[i]);
+            fail = 1;
+        }
+    }
     if (entries[11] != 0x292f109UL) {
         fprintf(stderr, "FAIL: Loader entry=0x%lx expected 0x292f109\n", (unsigned long)entries[11]);
         fail = 1;
