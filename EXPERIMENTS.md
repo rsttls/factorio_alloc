@@ -2294,3 +2294,37 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 - **A trap in the method:** with the game at full speed, the unmodified game gave different checksums from run to run. Most likely `game.server_save` took effect a varying number of ticks late. The mod now slows the game down around each save. Then two unmodified runs gave the same checksum and the same saved tick.
 
 **Result:** modes 7 and 10 are for single-player only. No preset changed, mode 10 stays an option of its own.
+
+## Exp 66 — `FA_EOL_SORT=7` by Game Tick, and `FA_CB_SKIP=1` Against `3` (5 Saves)
+
+**Change (`f633d88`):** the sort schedule of `FA_EOL_SORT` no longer counts calls for each list address. A list is sorted when `(tick + surface index * 19 + entity type) % period` is 0. All relaxed checksums change with this.
+
+**Saving and loading** (method of Exp 65, mode 7):
+
+| Flags | `8M-ammo`, both ways | `Megabase_600`, both ways |
+|---|---:|---:|
+| `FA_ALL_OPT=1 FA_EOL_SORT=7` | 2305440247 | 344874135 |
+| `FA_ALL_OPT=1 FA_RELAXED=1 FA_CB_SKIP=3` | 2305440247 | 344874135 |
+
+- **Mode 7 now goes on in the same way after loading,** on both saves. `FA_RELAXED=1` as it is does not, because of `FA_CB_SKIP=1`: its order is "devices which always run, then woken ones", and which ones always run depends on when its table was last rebuilt. Mode 10 still can't, its ranks are the order of loading.
+
+**Speed on the servers:** sessions `20270101T202413Z-2218be833af8`, `20270101T203433Z-3e79e4c31432`, `20270101T204453Z-1417ee6e5fb9`, `20270101T205509Z-974c865117bf`, old (`c45b941`) and new (`f633d88`) in turn, 2×1500 ticks for each, `FA_STATS=0`. Geometric mean of 5 saves:
+
+| Comparison | Intel | AMD |
+|---|---:|---:|
+| Mode 7 with `FA_CB_SKIP=1`, old to new schedule | +0.05% | -0.24% |
+| Mode 7 with `FA_CB_SKIP=3`, old to new schedule | -0.04% | +0.39% |
+| `FA_CB_SKIP=3` to `1`, new schedule | +0.62% | +0.68% |
+| `FA_ALL_OPT=1` to `FA_RELAXED=1 FA_CB_SKIP=3 FA_CB_PREP=1` | +1.26% | +0.45% |
+| `FA_ALL_OPT=1` to `FA_RELAXED=1` (mode 1) | +1.88% | +1.13% |
+
+- **Noise:** the same exact preset differs by -0.07% (Intel) and +0.35% (AMD) between old and new, single saves on AMD by up to 1.6%. So the AMD values are rough.
+- **Checksums:** Intel = AMD and equal in both sessions of each version. The tool calls the sessions incomplete because relaxed checksums differ from the exact ones, all runs are complete.
+
+| Flags (new, 1500 ticks) | `clux` | `dmb` | `8M-ammo` | `8M-prom` | `Megabase_600` |
+|---|---:|---:|---:|---:|---:|
+| `FA_ALL_OPT=1` | 4212373921 | 1560402840 | 1524464054 | 764029196 | 1148020752 |
+| `FA_ALL_OPT=1 FA_RELAXED=1` | 576621864 | 2760825793 | 4077883744 | 1584251286 | 2914107449 |
+| the same with `FA_CB_SKIP=3 FA_CB_PREP=1` | 2374807757 | 811391603 | 3467142397 | 395623719 | 1019039997 |
+
+**Result:** the new schedule costs nothing measurable. `FA_CB_SKIP=1` gives about 0.6% over mode 3, and with mode 3 the relaxed preset would go on in the same way after loading. Preset not changed.
