@@ -87,7 +87,7 @@ static int ensure_init(void) {
         cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
         cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
         cfg_eol_win      = target_proc ? env_flag("FA_EOL_WIN", cfg_all_opt ? 4 : 0) : 0;
-        cfg_eol_pred     = target_proc ? env_flag("FA_EOL_PRED", 0) : 0;
+        cfg_eol_pred     = target_proc ? env_flag("FA_EOL_PRED", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_eol_pred < 0 || cfg_eol_pred > 2) cfg_eol_pred = 0;
         {
             const char *pm = target_proc ? getenv("FA_EOL_PRED_MASK") : NULL;
@@ -95,9 +95,10 @@ static int ensure_init(void) {
         }
         cfg_sp_chunks    = target_proc ? env_flag("FA_SP_CHUNKS", 0) : 0;
         if (cfg_sp_chunks < 0 || cfg_sp_chunks > 2) cfg_sp_chunks = 0;
-        cfg_ac_spawn     = target_proc ? env_flag("FA_AC_SPAWN", 0) : 0;
+        // The preset leaves the code which FA_AC_FANOUT and FA_INS_LAB work on to them
+        cfg_ac_spawn     = target_proc ? env_flag("FA_AC_SPAWN", cfg_all_opt && env_flag("FA_AC_FANOUT", 0) <= 0 ? 1 : 0) : 0;
         if (cfg_ac_spawn < 0 || cfg_ac_spawn > 2) cfg_ac_spawn = 0;
-        cfg_ins_stacks   = target_proc ? env_flag("FA_INS_STACKS", 0) : 0;
+        cfg_ins_stacks   = target_proc ? env_flag("FA_INS_STACKS", cfg_all_opt && env_flag("FA_INS_LAB", 0) <= 0 ? 1 : 0) : 0;
         if (cfg_ins_stacks < 0 || cfg_ins_stacks > 2) cfg_ins_stacks = 0;
         cfg_ins_lab      = target_proc ? env_flag("FA_INS_LAB", 0) : 0;
         if (cfg_ins_lab < 0 || cfg_ins_lab > 2) cfg_ins_lab = 0;
@@ -868,7 +869,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d) eolp=%d(on=%d) ac_spawn=%d(on=%d) ins_stacks=%d(on=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -919,7 +920,8 @@ static void on_exit_stats(void) {
         cfg_tl_seek, tl_seek_active,
         cfg_tl_schedule, tl_schedule_active,
         cfg_agt_idle, agt_idle_active,
-        cfg_surface_phase, surface_phase_active, surface_ac_active, cfg_surface_threads);
+        cfg_surface_phase, surface_phase_active, surface_ac_active, cfg_surface_threads,
+        cfg_eol_pred, eol_pred_active, cfg_ac_spawn, ac_spawn_active, cfg_ins_stacks, ins_stacks_active);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
