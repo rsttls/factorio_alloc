@@ -2105,3 +2105,27 @@ Wait conditions and orbital logistics count all slots of a platform hub to get i
 - **More than the ceiling.** The gain is larger than the time of the calls on the laptop. A walk reads up to 273 KB and probably pushes other data out of the cache, which the time of the call does not show. This was not measured.
 - **Later change:** `62db8b5` leaves hubs without the flag `not-deconstructable` to the native walk, which only a mod can cause. Checked on the laptop in shadow mode (300 ticks, 43,678 totals on 5 saves, 0 mismatches), not benchmarked again.
 - **Verdict: keep.** Faster on all 10 server and save pairs.
+
+## Exp 60 — `FA_TL_PACK`, Packing Belt Item Buffers at Load (Not Built)
+
+Idea from Astra: place the item buffers of the belt lines next to each other in the order the lines are updated. Judged by its ceiling on the laptop, no UPS run.
+
+- **Where belts wait** (share of the belt samples, user cycles, all threads, `Megabase_600` / `clux` / `abucnasty` / `8M-ammo` / `8M-prom`):
+  - 16.5 / 19.6 / 15.8 / 16.8 / 14.7%: one load in `TransportLine::update`, the first read of the next belt line.
+  - 11.5 / 13.9 / 10.7 / 13.0 / 12.0%: one load in the constructor of `ItemOnTransportLine`, the first read of an item which moves to the next line. This is the only large one which reads an item buffer.
+- **Ceiling:** the belt phase is 6.1 to 10.5% of the tick on the servers (Exp 56). If all waiting for items vanished, that is 0.7 to 1.2% of the tick.
+- **Packing cannot reach it.** A buffer is a ring, and a tick reads only the entries at its front and back. Read from the memory of a running game:
+
+| Save | Active lines | Cache lines for their front items | 4K / 2M pages for them | Median buffer | Buffers of at most 64 bytes |
+|---|---:|---:|---:|---:|---:|
+| `Megabase_600` | 707 | 679 | 479 / 45 | 1,280 B | 0.6% |
+| `clux` | 22,917 | 22,702 | 13,323 / 132 | 2,560 B | 0.3% |
+| `abucnasty` | 4,392 | 4,333 | 2,374 / 79 | 640 B | 0.8% |
+| `8M-ammo` | 6,334 | 6,276 | 4,056 / 152 | 2,560 B | 1.0% |
+| `8M-prom` | 15,058 | 14,864 | 9,093 / 196 | 2,560 B | 0.3% |
+
+  - Every front item has its own cache line, and with buffers of this size that stays so in any order.
+  - At most 196 huge pages hold all front items, so the address cache (TLB) is no limit either.
+- The counts are one moment per save, and the game may have been in the middle of a belt update. They show the layout, not the number of active lines per tick.
+- The larger load reads the line objects. Other objects point to them, so they cannot be moved. A prefetch for them was tried in Exp 2 and was not faster.
+- **Verdict: rejected** before building.
