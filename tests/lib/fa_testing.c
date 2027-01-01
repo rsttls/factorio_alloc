@@ -658,6 +658,12 @@ int fa_test_ac_spawn_run(const uint8_t *platform, uint8_t *chunk, const uint8_t 
 
 void fa_test_ac_spawn_changed(void) { spn_epoch++; }
 
+int64_t fa_test_ins_stacks_skip(const uint8_t *stack, int64_t left, const uint8_t **last, const uint8_t *inserter) {
+    FaIskPos p = isk_skip(stack, left, *last, inserter);
+    *last = p.last;
+    return p.left;
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;
