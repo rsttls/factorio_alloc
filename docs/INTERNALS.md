@@ -74,6 +74,36 @@ With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends m
 
 With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
 
+## Crafting machines
+
+These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. Neither preset enables them. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.
+
+To collect all three shadow reports with the regular preset, add these environment settings to the usual launch command.
+
+```bash
+FA_ALL_OPT=1 FA_CRAFT_STEP=2 FA_CRAFT_ITEMS=2 FA_CRAFT_FLOW=2 FA_STATS=2
+```
+
+Look for `on=1`, nonzero `checks` and `mism=0` in each report. Shadow checks cover the local decisions below. For whole-save validation, [Exp 47](../EXPERIMENTS.md) reports matching vanilla checksums in all 140 live runs, including separate and combined configurations.
+
+### Mid-craft work
+
+`FA_CRAFT_STEP` intercepts the first output check in `CraftingMachine::craftWithCurrentRecipe` when progress is nonzero. Factorio handles any bonus due within its `1e-6` tolerance and any ordinary product due at the exact recipe threshold. Otherwise the check can return success immediately. On full-power electric assemblers and furnaces the hook also computes energy and speed together, charges energy once, calls native pollution and animation, and computes the step and productivity rate together. Other cases resume native energy handling. Factorio advances progress and handles every completion, including repeated crafts within a tick. A nonzero `FA_CRAFT_OPT` or `FA_CRAFT_MID` takes precedence over `FA_CRAFT_STEP`.
+
+In `[FA CRAFT_STEP]`, `visits` counts initial probes and `due` counts probes kept native. Of the `skipped` candidates, `fast` qualify for paired arithmetic, `crossing` reach the completion loop and `poll` invoke pollution. In shadow mode expect `checks=fast`. The `bad` mask identifies discrepancies in the probe result (`1`), energy remaining (`2`), pollution argument or call presence (`4`), speed (`8`), step (`16`) or productivity rate (`32`).
+
+### Repeated item checks
+
+`FA_CRAFT_ITEMS` reads current stacks whenever the shared production helpers check ingredients or output capacity. It respects slot order, result quality, stack limits and the extra unit of capacity needed for fractional output. The original helpers handle fluid checks, quality changes or clamps, and occupied output slots involving spoilage or per-item data. Actual removal, product rolls, transfers and callbacks remain native.
+
+In `[FA CRAFT_ITEMS]`, `take` and `give` count eligible input and output checks. The `missing` and `full` counts are subsets. `fallback` counts calls that required the original helper. In shadow mode expect `checks` to equal `take` plus `give`.
+
+### Production statistics
+
+`FA_CRAFT_FLOW` stores 4,096 index hints for the shared item-and-quality `FlatMap` of doubles used during item removal and production. The hook also applies to other callers of this specialization. Every lookup validates the current vector bounds, item ID and quality. On a miss Factorio searches or inserts the key, then the hook learns the index from the updated vector. No map pointer or accumulated amount is cached. The caller still performs each addition in order.
+
+In `[FA CRAFT_FLOW]`, `hits` counts verified indices and `misses` counts hints that require a native search. Shadow mode compares the predicted value address against the one Factorio returns on every hit, so expect `checks=hits`.
+
 ## Inserters feeding labs
 
 `FA_INS_LAB` uses the existing inserter window on the three recognized Linux 2.1.28 builds. It checks the build ID, method fingerprints, vtables and belt layout. Use `FA_ALL_OPT=1` or enable `FA_EOL_OPT=2 FA_EOL_WIN=4` explicitly. Window `5` also works. The inserter list must be selected. A requested `FA_INS_MOTION` or an active dynamic inserter loop takes precedence.

@@ -133,6 +133,8 @@ For [inserters feeding labs from belts](docs/INTERNALS.md#inserters-feeding-labs
 
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 
+Three [crafting experiments](docs/INTERNALS.md#crafting-machines) target work in progress (`FA_CRAFT_STEP`), item availability and capacity checks (`FA_CRAFT_ITEMS`), and production statistics lookups (`FA_CRAFT_FLOW`). Each defaults to `0` under both presets. Use `2` with `FA_STATS=2` for shadow checks or `1` for live use. In [Exp 47](EXPERIMENTS.md), all 140 live runs matched vanilla checksums across five saves on Intel and AMD.
+
 ### Standalone and headless Factorio
 
 From your Factorio installation directory:

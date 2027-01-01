@@ -117,6 +117,9 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | `FA_EOL_DYN_PERIOD` | `128` | Yes | Ticks between lazy scout rebuilds for `FA_EOL_DYN` (clamped to `4`–`4096`). |
 | `FA_EOL_DYN_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_EOL_DYN` scout thread. |
 | `FA_CRAFT_OPT` | `0` | Yes | CraftingMachine full-power fast path & 1-entry setup cache (`0`–`4`, Exp 21). |
+| `FA_CRAFT_STEP` | `0` | Yes (Exp 47) | Skip idle output probes and pair electric [crafting calculations](INTERNALS.md#crafting-machines). `1` live, `2` shadow. Leave `FA_CRAFT_OPT` and `FA_CRAFT_MID` off. |
+| `FA_CRAFT_ITEMS` | `0` | Yes (Exp 47) | Shorten [item checks](INTERNALS.md#crafting-machines) for ingredients and products. `1` live, `2` shadow. |
+| `FA_CRAFT_FLOW` | `0` | Yes (Exp 47) | Reuse validated [item statistics indices](INTERNALS.md#crafting-machines) for the shared item and quality map. `1` live, `2` shadow. |
 | `FA_PHASE_OPT` | `0` | Yes | Dedicated phased 704-byte Inserter arena (`0`, `1`/0B, `2`/16B, `3`/32B, `4`/48B, Exp 17). |
 | `FA_PHASE_EOL_PF` | `0` | Yes | Also prefetch `e2+0x2a0` in Inserter EOL when `FA_PHASE_OPT` is active. |
 | `FA_PHASE_DIAG` | `0` | Yes | Sample Inserter EOL layout/distances (`0`–`1`). |
