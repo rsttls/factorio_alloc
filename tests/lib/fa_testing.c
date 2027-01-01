@@ -716,11 +716,12 @@ int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_
 }
 
 uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
-    uintptr_t saved_upd = fa_eol_syms.inserter_upd;
+    FaEolSyms saved_syms = fa_eol_syms;
     FaInsStateInfo saved_st = fa_ins_st;
     FaDynInfo saved_dyn = fa_dyn;
 
-    fa_eol_syms.inserter_upd = (uintptr_t)upd_fn;
+    fa_eol_syms.inserter_upd = fa_eol_syms.crafting_upd = fa_eol_syms.asteroid_upd = (uintptr_t)upd_fn;
+    fa_eol_syms.acoll_upd    = fa_eol_syms.radar_upd    = (uintptr_t)upd_fn;
     memset(&fa_ins_st, 0, sizeof(fa_ins_st));
     fa_ins_st.flags_off    = 0x1c4U;
     fa_ins_st.held_cnt_off = 0x150U;
@@ -738,8 +739,13 @@ uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_
     else if (mode == 3) n = fa_eol_inserter_win_state(sent, iter_ptr);
     else if (mode == 4) n = fa_eol_inserter_win_2hop(sent, iter_ptr);
     else if (mode == 7) n = fa_eol_inserter_win_diag(sent, iter_ptr);
+    else if (mode == 11) n = fa_eol_assembler_win_k4(sent, iter_ptr); // calls the vtable
+    else if (mode == 12) n = fa_eol_furnace_win_k4(sent, iter_ptr);
+    else if (mode == 13) n = fa_eol_asteroid_win_k4(sent, iter_ptr);
+    else if (mode == 14) n = fa_eol_acoll_win_k4(sent, iter_ptr);
+    else if (mode == 15) n = fa_eol_radar_win_k4(sent, iter_ptr);
 
-    fa_eol_syms.inserter_upd = saved_upd;
+    fa_eol_syms = saved_syms;
     fa_ins_st = saved_st;
     fa_dyn = saved_dyn;
     return n;

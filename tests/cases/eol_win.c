@@ -82,6 +82,74 @@ static void mock_upd(void *ent) {
     }
 }
 
+// Entities come and go during the walk. The memory of a destroyed one is overwritten at once,
+// like memory which the game frees and uses again
+static uint8_t alive[MAX_N];
+static void *expected;
+static uint32_t rng, n_live, n_walked;
+static const void *vtable[0x12d8 / 8 + 1];
+
+static uint32_t rnd(uint32_t n) {
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return rng % n;
+}
+
+static void destroy(int i) {
+    unlink_node((Node *)(ents[i] + NODE_OFF));
+    memset(ents[i], 0xa5, ENT_SZ);
+    alive[i] = 0;
+    n_live--;
+}
+
+static void create(int i, Node *before) {
+    Node *x = (Node *)(ents[i] + NODE_OFF);
+    memset(ents[i], 0, ENT_SZ);
+    *(const void **)(void *)ents[i] = vtable;
+    x->next = before;
+    x->prev = before->prev;
+    ((Node *)before->prev)->next = x;
+    before->prev = x;
+    alive[i] = 1;
+    n_live++;
+}
+
+static void random_upd(void *ent) {
+    void *node = (uint8_t *)ent + NODE_OFF;
+    int id = id_of((const uint8_t *)ent);
+    if (node != expected || id < 0 || !alive[id] || g_iter != ((Node *)node)->next) {
+        fprintf(stderr, "FAIL wrong entity %d or iterator in a changing list\n", id);
+        exit(1);
+    }
+    n_walked++;
+    if (rnd(3) == 0) {
+        for (uint32_t k = 1 + rnd(3); k; k--) {
+            int i = (int)rnd(MAX_N), j = (int)rnd(MAX_N);
+            if (alive[i]) destroy(i);
+            else if (n_walked < 200) create(i, alive[j] ? (Node *)(ents[j] + NODE_OFF) : &sent);
+        }
+    }
+    expected = g_iter;
+}
+
+static int random_walks(win_walk_fn walk, int mode) {
+    vtable[0x12d8 / 8] = (const void *)(uintptr_t)random_upd;
+    for (uint32_t t = 1; t <= 20000; t++) {
+        rng = t * 2654435761U | 1U;
+        list_reset(0);
+        memset(ents, 0xa5, sizeof(ents));
+        memset(alive, 0, sizeof(alive));
+        n_live = n_walked = 0;
+        for (int i = 0, n = (int)rnd(MAX_N + 1); i < n; i++) create(i, &sent);
+        expected = sent.next;
+        uint32_t c = walk(mode, &sent, &g_iter, random_upd);
+        if (c != n_walked || expected != (void *)&sent) {
+            fprintf(stderr, "FAIL mode %d changing list %u: count %u of %u\n", mode, t, c, n_walked);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void check_decode(decode_ins_fn fn) {
     uint8_t fake[0x200];
     memset(fake, 0x90, sizeof(fake));
@@ -174,6 +242,11 @@ int main(void) {
             fprintf(stderr, "FAIL mode %d tail-append c=%u last=%d\n", m, c, visited[16]);
             return 1;
         }
+    }
+
+    static const int all[] = { 1, 2, 3, 4, 7, 11, 12, 13, 14, 15 };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        if (!random_walks(walk, all[i])) return 1;
     }
 
     printf("PASS eol_win\n");

@@ -21,6 +21,15 @@ static uint64_t win_stat_cont2;
 static uint64_t win_stat_craft2;
 static uint64_t win_stat_other2;
 
+// The update of an entity may destroy any other one. Its memory is free then, or used by something
+// else, so nothing remembered from before the update may be followed. Walk along the live links
+// until they differ from what is remembered. The lines were read an entity ago
+static inline __attribute__((always_inline)) int eol_win_same(const void *sent, const void *a, const void *b) {
+    return a == sent || *(const void *const *)a == b;
+}
+#define EOL_WIN_MOVED4 (n1 != w1 || !eol_win_same(sent, w1, w2) || !eol_win_same(sent, w2, w3) || !eol_win_same(sent, w3, w4))
+#define EOL_WIN_MOVED6 (EOL_WIN_MOVED4 || !eol_win_same(sent, w4, w5) || !eol_win_same(sent, w5, w6))
+
 static inline __attribute__((always_inline)) void eol_win_pf_ins_body(const uint8_t *e, int ext_lines) {
     __builtin_prefetch(e + 0x040, 0, 3);
     if (ext_lines) __builtin_prefetch(e + 0x0c0, 0, 3);
@@ -132,7 +141,7 @@ static inline __attribute__((always_inline)) uint32_t eol_win_inserter_k4_impl(
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             if (diag) win_stat_reprime++;
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
@@ -295,7 +304,7 @@ static uint32_t fa_eol_inserter_win_k6(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED6, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -333,7 +342,7 @@ static uint32_t fa_eol_assembler_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -383,7 +392,7 @@ static uint32_t fa_eol_furnace_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -432,7 +441,7 @@ static uint32_t fa_eol_lab_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -484,7 +493,7 @@ static uint32_t fa_eol_asteroid_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -519,7 +528,7 @@ static uint32_t fa_eol_projectile_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -555,7 +564,7 @@ static uint32_t fa_eol_acoll_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
@@ -603,7 +612,7 @@ static uint32_t fa_eol_radar_win_k4(void *sent, void **iter_ptr) {
     while (cur != sent) {
         void *n1 = *(void *const *)cur;
         *iter_ptr = n1;
-        if (__builtin_expect(n1 != w1, 0)) {
+        if (__builtin_expect(EOL_WIN_MOVED4, 0)) {
             w1 = n1;
             w2 = (w1 && w1 != sent) ? *(void *const *)w1 : sent;
             w3 = (w2 && w2 != sent) ? *(void *const *)w2 : sent;
