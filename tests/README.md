@@ -99,7 +99,7 @@ verified before it is freed or reallocated. A failing run prints its seed, for e
 
 The offline `decoder_patch` case checks mixed ELF notes, truncated records, unknown IDs and rejection of fingerprints from either of the other builds.
 
-With local Factorio 2.1.28 build 88205 installations on an x86-64-v3 CPU, run the launcher checks below. Pass one or more installation directories in any order. The graphical standalone release reports `full`. The script runs only `--version` and checks preset and experimental hook activation, explicit overrides and discovery with `FA_SYM=0`. It does not download the game or run a save.
+With local Factorio 2.1.28 build 88205 installations on an x86-64-v3 CPU, run the launcher checks below. Pass one or more installation directories in any order. The graphical standalone release reports `full`. The script runs only `--version` and checks preset and experimental hook activation, explicit overrides and discovery with `FA_SYM=0`. It checks hub counts and bitmap preparation independently, including the `FA_CB_SKIP=3` requirement for bitmap preparation. It does not download the game or run a save.
 
 ```bash
 make all portable

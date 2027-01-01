@@ -2,7 +2,7 @@
 
 > **Experimental branch (`2.1.28-experiemental`) targeting Factorio 2.1.28 on x86-64 Linux.** For general use on other versions, see [main](https://github.com/rsttls/factorio_alloc/tree/main). For the stable Factorio 2.1.28 preset, see [2.1.28](https://github.com/rsttls/factorio_alloc/tree/2.1.28).
 >
-> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes the complete vanilla-exact `all_opt_max` stack from Exp 49 and three later options (Exp 54) on supported builds. See the [full preset](docs/CONFIGURATION.md#optional-features-vanilla-exact). Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
+> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes the `all_opt_max` stack from Exp 49, the three additions from Exp 54, `FA_CB_PREP=1` and `FA_HUB_COUNTS=1` on supported builds. See the [full preset](docs/CONFIGURATION.md#optional-features-vanilla-exact). Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7`. This disables `FA_CB_PREP` because it requires `FA_CB_SKIP=3`.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -27,6 +27,8 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 **Performance gains depend on your CPU, save, game version, and configuration.**
 
 ## Performance
+
+In [Exp 59](EXPERIMENTS.md#exp-59--fa_hub_counts1-platform-hub-totals-from-the-requester-5-saves), `FA_HUB_COUNTS=1` and `FA_CB_PREP=1` together improved UPS by **+2.91% on Intel** and **+2.95% on AMD** over the Exp 54 preset across five saves. These measurements predate the hub deconstruction and overflow guards.
 
 In Exp 54, adding `FA_EOL_PRED=1`, `FA_AC_SPAWN=1` and `FA_INS_STACKS=1` improved UPS by a further **+1.78% on Intel** and **+2.06% on AMD** over the preset below, with vanilla checksums on all five saves. `FA_ALL_OPT=1` now includes them.
 
@@ -103,7 +105,7 @@ realpath libfactorio_alloc.so
 
 ### Supported Linux builds
 
-The library automatically recognizes the x86-64 graphical standalone (`full`), Steam (`steam`) and headless (`headless`) releases of Factorio 2.1.28 build 88205. With `FA_ALL_OPT=1 FA_STATS=1`, check for `acb=2(on=1)`, `acn=1(on=1)` and, on BMI2 CPUs, `chart=1(on=1)`. See [local compatibility tests](tests/README.md#linux-build-compatibility).
+The library automatically recognizes the x86-64 graphical standalone (`full`), Steam (`steam`) and headless (`headless`) releases of Factorio 2.1.28 build 88205. With `FA_ALL_OPT=1 FA_STATS=1`, check for `cb_prep=1`, `hubc=1(on=1)`, `acb=2(on=1)`, `acn=1(on=1)` and, on BMI2 CPUs, `chart=1(on=1)`. See [local compatibility tests](tests/README.md#linux-build-compatibility).
 
 ### Steam
 

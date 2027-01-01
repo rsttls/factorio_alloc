@@ -98,7 +98,7 @@ static int ensure_init(void) {
         // The preset leaves the code which FA_AC_FANOUT and FA_INS_LAB work on to them
         cfg_ac_spawn     = target_proc ? env_flag("FA_AC_SPAWN", cfg_all_opt && env_flag("FA_AC_FANOUT", 0) <= 0 ? 1 : 0) : 0;
         if (cfg_ac_spawn < 0 || cfg_ac_spawn > 2) cfg_ac_spawn = 0;
-        cfg_hub_counts   = target_proc ? env_flag("FA_HUB_COUNTS", 0) : 0;
+        cfg_hub_counts   = target_proc ? env_flag("FA_HUB_COUNTS", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_hub_counts < 0 || cfg_hub_counts > 2) cfg_hub_counts = 0;
         cfg_ins_stacks   = target_proc ? env_flag("FA_INS_STACKS", cfg_all_opt && env_flag("FA_INS_LAB", 0) <= 0 ? 1 : 0) : 0;
         if (cfg_ins_stacks < 0 || cfg_ins_stacks > 2) cfg_ins_stacks = 0;
@@ -181,7 +181,7 @@ static int ensure_init(void) {
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_cb_ins < 0 || cfg_cb_ins > 4) cfg_cb_ins = 0;
         if (cfg_cb_skip < 0 || cfg_cb_skip > 3) cfg_cb_skip = 0;
-        cfg_cb_prep = target_proc ? env_flag("FA_CB_PREP", 0) : 0;
+        cfg_cb_prep = target_proc ? env_flag("FA_CB_PREP", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_cb_prep < 0 || cfg_cb_prep > 2 || cfg_cb_skip != 3) cfg_cb_prep = 0;
         if (cfg_en_opt < 0 || cfg_en_opt > 4) cfg_en_opt = 0;
         if (cfg_en_sparse < 0 || cfg_en_sparse > 3) cfg_en_sparse = 0;
