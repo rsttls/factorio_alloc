@@ -878,6 +878,7 @@ All candidates tested independently against same-session `ctrl` (`FA_HUGE_TEXT=2
 - **Decision:** Scrapped and branch deleted. Page-remapping / TLB overhead far exceeded any physical locality benefit.
 
 ### Deterministic Speculative Multi-Surface Execution (`heretic` branch) — **Removed**
+- **Do not try again without a new idea for the join.** The owner reports that the join took too long. The sessions below hold no join times. There was already only one join per tick. See Exp 57.
 - **Idea:** Parallel multi-surface execution via copy-on-write page-diffing (`FA_HERETIC=1/2`), Intel-only, from `~/tmp/pdb_enhanced_heretical_r_d_design.md`.
 - **Gate session:** `20261226T065843Z-ed0138f3cf81` (`953b184`, Intel, 4 saves, `1×`, `complete`):
   - `baseline` (`FA_HERETIC=0`): `clux` `94.95`, `abucnasty` `129.80`, `ammo` `152.66`, `8M-prom` `60.90`.
@@ -2005,3 +2006,44 @@ perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main th
 - amd, electricNetworkUpdate: abucnasty 11.8%, 8M-ammo 10.5%
 
 - **Verdict: BUDGET.** Entity updates take 47 to 62% of the tick. The Inserter is the only entity type above 9.1% on all 5 saves.
+
+## Exp 57 — Study: Is There a Single +10%? (Laptop, No Code Change)
+
++10% UPS needs 9.1% of the tick removed (Exp 56). Measured on the laptop (Ryzen 7 5800H) with `FA_ALL_OPT=1`. Values in the order `Megabase_600` / `clux` / `abucnasty` / `8M-ammo` / `8M-prom`. Ceilings assume that the work vanishes at no cost.
+
+| Candidate | Ceiling UPS | Verdict |
+|---|---|---|
+| Whole surfaces on several threads | +17 / +46 / +33 / +17 / +47% with one helper | **Rejected.** Tried as `heretic`, no threaded run ever finished and the owner reports a slow join. Would not be vanilla-exact |
+| Inserters, skip calls which change nothing | +2.0 / +4.1 / +2.8 / +2.6 / +1.8% | Too small for +10% |
+| Inserters, also skip the arm swings (estimate) | +5.0 / +7.5 / +5.5 / +5.1 / +4.5% | Too small for +10%, energy still has to be charged every tick |
+| Electric, heat and fluid, electric task split perfectly | +3.5 / +2.5 / +1.8 / +3.7 / +2.2% | Realistic about 0, see below |
+
+**Inserters.** Share of the call time of `Inserter::update` by state, 280 ticks:
+
+| State | `Megabase_600` | `clux` | `abucnasty` | `8M-ammo` | `8M-prom` |
+|---|---:|---:|---:|---:|---:|
+| Arm to drop | 4.0 | 3.5 | 3.6 | 4.2 | 4.3 |
+| Drop | 21.1 | 16.0 | 15.6 | 17.2 | 21.0 |
+| Blocked at drop | 1.5 | 1.3 | 2.0 | 2.3 | 1.7 |
+| Arm to pickup | 7.2 | 8.2 | 7.5 | 8.8 | 8.7 |
+| Waiting, belt | 3.5 | 20.1 | 12.3 | 15.7 | 10.6 |
+| Waiting, inventory | 18.8 | 5.5 | 10.4 | 8.0 | 6.2 |
+| Pickup, belt | 25.7 | 23.3 | 18.7 | 28.1 | 19.0 |
+| Pickup, inventory | 18.1 | 22.1 | 29.8 | 15.7 | 28.5 |
+| Calls which change nothing and stay awake | 11.0 | 19.9 | 15.4 | 17.8 | 10.8 |
+
+**Electric, heat, fluid and circuit networks.** Every task of the 16 workers timed from the inside, ms per tick:
+
+| | `Megabase_600` | `clux` | `abucnasty` | `8M-ammo` | `8M-prom` |
+|---|---:|---:|---:|---:|---:|
+| Main thread waits | 0.662 | 0.765 | 1.359 | 0.995 | 1.204 |
+| Longest task, the electric network update | 0.644 | 0.745 | 1.337 | 0.974 | 1.180 |
+| First worker starts after | 0.009 | 0.011 | 0.011 | 0.010 | 0.011 |
+| From the last task's end to the return | 0.008 | 0.009 | 0.009 | 0.009 | 0.012 |
+
+- About 97% of the wait is one task, 1.5 to 3% is waking and joining threads. So this is imbalance, not join cost.
+- `FA_EN_WINDOW=1` already gives half of the large sums to a helper. Tick in ms with no / one / two / three helpers, one run each: `Megabase_600` 10.11 / 9.50 / 9.64 / 9.78, `abucnasty` 10.80 / 10.66 / 11.01 / 11.68. Exp 20 showed the same on Intel.
+- A vanilla-exact sum keeps its order, so one source group cannot be cut in two.
+- Belts keep 11 to 16 threads busy and circuits 9 to 13. Nothing to gain from more threads there.
+
+**Verdict: no single +10% among these.** The study led to `FA_CB_PREP`, serial work in front of the circuit workers.
