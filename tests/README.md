@@ -141,6 +141,14 @@ It fails if a hook of `FA_ALL_OPT=1` is missing. Then it refuses every site in t
 ./tests/electric.sh /path/to/factorio [libfactorio_alloc.so]
 ```
 
+## Space platforms
+
+With a local Linux 2.1.28 installation that includes Space Age, the optional check below changes the inventories of a hub in every way a script can (stacks, spoiling, ammunition, cargo bays that are built and destroyed) while asteroids die next to collectors which are built, rotated, replaced and removed. What the hub reports and where the chunks drift has to match unmodified Factorio in every tick, and the compare modes of `FA_HUB_COUNTS` and `FA_AC_SPAWN` must find no difference:
+
+```bash
+./tests/platform.sh /path/to/factorio [libfactorio_alloc.so]
+```
+
 ## Settings on quiet circuits
 
 `FA_CB_SKIP` does not visit devices whose signals stay the same, so it has to notice every edit. `mark_hook` checks the hooks which report edits and the rule which selects the functions. With a local Linux 2.1.28 installation and a built library, the optional scenario compares the edits themselves with unmodified Factorio, tick by tick:
