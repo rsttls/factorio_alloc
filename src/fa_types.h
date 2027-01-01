@@ -233,6 +233,7 @@ static int            cfg_cb_ins       = 0;  // 0=off, 1=v1 strict, 2=diag+shado
 static int            cb_ins_active    = 0;
 static int            cfg_cb_skip      = 0;  // 0=off, 1=relaxed 2-seg, 2=diag+shadow, 3=vanilla-exact merge
 static int            cb_skip_active   = 0;
+static int            cfg_cb_prep      = 0;  // FA_CB_SKIP=3: 1=bitmap instead of sort and merge, 2=shadow
 static int            cfg_all_opt      = 0;  // 0=off, 1=enable recommended vanilla-exact opt stack
 static int            cfg_relaxed      = 0;  // 0=off, 1=enable verified self-deterministic relaxed opts
 static uintptr_t      fa_cbm_ins_ztv_addr = 0;

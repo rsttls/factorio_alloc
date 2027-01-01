@@ -39,7 +39,7 @@ for root in "$@"; do
         'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' 'acf=0(on=0)' 'orbit=1(on=1)' \
         'enlz=3(on=1)' 'rq=1(on=1)' 'p21=3' 'repack=2(on=' 'tl_s=1(on=1)' \
         'craft_flow=1(on=1)' 'craft_items=1(on=1)' 'craft_step=1(on=1)' \
-        'eolp=1(on=2)' 'ac_spawn=1(on=1)' 'ins_stacks=1(on=1)'
+        'eolp=1(on=2)' 'ac_spawn=1(on=1)' 'ins_stacks=1(on=1)' 'cb_prep=0'
     probe FA_SYM=0 FA_RELAXED=1 FA_AC_FANOUT=2 FA_ORBIT_SLOTS=2 FA_RADAR_QUEUE=2 \
         FA_TL_SEEK=2 FA_POLLUTION_PREFETCH=1
     require_flags 'cbsk=1(on=1)' 'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' \

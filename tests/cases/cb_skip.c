@@ -361,6 +361,40 @@ int main(void) {
     prep(&cbm, 103, 3);
     fail |= check(rebuilds() == 3, "mark_dirty triggers rebuild");
 
+    // FA_CB_PREP: the bitmap gives the same list as the sort and merge, for
+    // every combination of changed networks, on a rebuild tick and after it.
+    void (*cb_prep)(int) = (void (*)(int))dlsym(h, "fa_test_cb_prep");
+    u64_fn prep_ticks = (u64_fn)dlsym(h, "fa_test_cb_prep_ticks");
+    u64_fn prep_bad   = (u64_fn)dlsym(h, "fa_test_cb_prep_bad");
+    fail |= check(cb_prep && prep_ticks && prep_bad, "FA_CB_PREP hooks");
+    if (!fail) {
+        uint64_t tick = 1000U;
+        for (int pat = 0; pat < 4; pat++) {
+            void *want[2][N];
+            uint32_t want_n[2];
+            for (int m = 0; m <= 2; m++) {
+                cb_prep(m);
+                for (int k = 0; k < 2; k++) {
+                    netA[0x28] = (uint8_t)(k ? pat & 1 : 1);
+                    netB[0x28] = (uint8_t)(k ? pat >> 1 : 1);
+                    prep(&cbm, ++tick, 3);
+                    if (m == 0) {
+                        want_n[k] = n_run();
+                        memcpy(want[k], run_ptr(), want_n[k] * sizeof(void *));
+                    }
+                    fail |= check(n_run() == want_n[k] &&
+                                  memcmp(want[k], run_ptr(), want_n[k] * sizeof(void *)) == 0,
+                                  "FA_CB_PREP list equals sort and merge");
+                }
+                tick += 10U;
+            }
+        }
+        fail |= check(prep_ticks() == 14U, "FA_CB_PREP ran on every tick with woken items");
+        fail |= check(prep_bad() == 0U, "FA_CB_PREP no fallback and no mismatch");
+        cb_prep(0);
+        netA[0x28] = netB[0x28] = 0U;
+    }
+
     // Mode 2 skip_flags check
     setup(fake_ins_vt, INS_DELTA, 0x28, 0x30, 0x38, 0x40, 0x48, 0x38, 1, 2);
     netB[0x28] = 1U;
