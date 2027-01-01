@@ -6,7 +6,8 @@
 // collector set and reads prototype, quality and position of each collector for
 // that, a few hundred per chunk on large platforms, and nearly all are too far
 // away. Keep position and squared range of the collectors in set order and test
-// four at a time. Collectors in reach get the same calls in the same order.
+// two at a time. Four would need 256 bit floating point, which lowers the clock
+// of some Intel CPUs for everything that runs after it. Collectors in reach get the same calls in the same order.
 // The arithmetic is the native one, operation by operation.
 //
 // The copy belongs to one platform. Everything that changes a collector set or
@@ -83,7 +84,6 @@ static inline __attribute__((always_inline)) uint64_t spn_ticks(double t, double
     return (0.0 >= t) ? 0U : (uint64_t)t;
 }
 
-__attribute__((target("avx2")))
 static void spn_search(const uint8_t *platform, uint8_t *chunk, int dry) {
     const FaSpnCopy *c = &spn_copy;
     const double px = *(const double *)(chunk + 0x20), py = *(const double *)(chunk + 0x28);
@@ -93,41 +93,41 @@ static void spn_search(const uint8_t *platform, uint8_t *chunk, int dry) {
     SPN_PRODUCT(vxx);
     SPN_PRODUCT(vyy);
     const double vv = vyy + vxx;
-    const __m256d Px = _mm256_set1_pd(px), Py = _mm256_set1_pd(py), Vx = _mm256_set1_pd(vx), Vy = _mm256_set1_pd(vy);
-    const __m256d VV = _mm256_set1_pd(vv), zero = _mm256_setzero_pd();
+    const __m128d Px = _mm_set1_pd(px), Py = _mm_set1_pd(py), Vx = _mm_set1_pd(vx), Vy = _mm_set1_pd(vy);
+    const __m128d VV = _mm_set1_pd(vv), zero = _mm_setzero_pd();
     const size_t n = c->size;
     spn_stats.chunks++;
     spn_stats.tests += n;
-    for (size_t i = 0; i < n; i += 4) {
-        __m256d cx = _mm256_loadu_pd(&c->x[i]), cy = _mm256_loadu_pd(&c->y[i]), r2 = _mm256_loadu_pd(&c->r2[i]);
-        __m256d dx = _mm256_sub_pd(cx, Px), dy = _mm256_sub_pd(cy, Py);
-        __m256d a = _mm256_mul_pd(Vx, dx), b = _mm256_mul_pd(Vy, dy);
+    for (size_t i = 0; i < n; i += 2) {
+        __m128d cx = _mm_loadu_pd(&c->x[i]), cy = _mm_loadu_pd(&c->y[i]), r2 = _mm_loadu_pd(&c->r2[i]);
+        __m128d dx = _mm_sub_pd(cx, Px), dy = _mm_sub_pd(cy, Py);
+        __m128d a = _mm_mul_pd(Vx, dx), b = _mm_mul_pd(Vy, dy);
         SPN_PRODUCT(a);
         SPN_PRODUCT(b);
-        __m256d s = _mm256_add_pd(b, a); // > 0 when the chunk moves towards the collector
-        __m256d e = _mm256_mul_pd(dx, dx), f = _mm256_mul_pd(dy, dy);
+        __m128d s = _mm_add_pd(b, a); // > 0 when the chunk moves towards the collector
+        __m128d e = _mm_mul_pd(dx, dx), f = _mm_mul_pd(dy, dy);
         SPN_PRODUCT(e);
         SPN_PRODUCT(f);
-        __m256d away = _mm256_and_pd(_mm256_cmp_pd(zero, s, _CMP_GE_OQ),
-                                     _mm256_cmp_pd(_mm256_add_pd(f, e), r2, _CMP_GT_OQ));
-        unsigned near = ~(unsigned)_mm256_movemask_pd(away) & 15U;
-        if (n - i < 4) near &= (1U << (n - i)) - 1U;
+        __m128d away = _mm_and_pd(_mm_cmpge_pd(zero, s),
+                                     _mm_cmpgt_pd(_mm_add_pd(f, e), r2));
+        unsigned near = ~(unsigned)_mm_movemask_pd(away) & 3U;
+        if (n - i < 2) near &= 1U;
         if (!near) continue;
         // Closest distance on the way
-        __m256d t = _mm256_div_pd(s, VV);
-        __m256d qx = _mm256_mul_pd(t, Vx), qy = _mm256_mul_pd(t, Vy);
+        __m128d t = _mm_div_pd(s, VV);
+        __m128d qx = _mm_mul_pd(t, Vx), qy = _mm_mul_pd(t, Vy);
         SPN_PRODUCT(qx);
         SPN_PRODUCT(qy);
-        qx = _mm256_sub_pd(_mm256_add_pd(Px, qx), cx);
-        qy = _mm256_sub_pd(_mm256_add_pd(Py, qy), cy);
-        qx = _mm256_mul_pd(qx, qx);
-        qy = _mm256_mul_pd(qy, qy);
+        qx = _mm_sub_pd(_mm_add_pd(Px, qx), cx);
+        qy = _mm_sub_pd(_mm_add_pd(Py, qy), cy);
+        qx = _mm_mul_pd(qx, qx);
+        qy = _mm_mul_pd(qy, qy);
         SPN_PRODUCT(qx);
         SPN_PRODUCT(qy);
-        near &= ~(unsigned)_mm256_movemask_pd(_mm256_cmp_pd(_mm256_add_pd(qy, qx), r2, _CMP_GT_OQ));
+        near &= ~(unsigned)_mm_movemask_pd(_mm_cmpgt_pd(_mm_add_pd(qy, qx), r2));
         if (!near) continue;
-        double ts[4];
-        _mm256_storeu_pd(ts, t);
+        double ts[2];
+        _mm_storeu_pd(ts, t);
         for (; near; near &= near - 1U) {
             unsigned k = (unsigned)__builtin_ctz(near);
             uint64_t ticks = spn_ticks(ts[k], c->r2[i + k], vv);
@@ -192,7 +192,7 @@ static const FaSpnWriter spn_writers[] = {
 
 static int ac_spawn_install(void) {
     FaBuild2128 build = fa_build_id_2128(exe_build_id, exe_build_id_valid);
-    if (!sym_table || !build || !__builtin_cpu_supports("avx2")) return 0;
+    if (!sym_table || !build) return 0;
     uintptr_t fn = fa_symbol_at_size("_ZNK29CreateAsteroidChunkEffectItem13applyInternalERK14TriggerContext", 0x683);
     uintptr_t offer = fa_symbol_at_size("_ZN17AsteroidCollector19addProspectiveChunkER13AsteroidChunk7MapTick", 0x3b7);
     if (!fn || !offer || !fa_code_matches_2128(build, (const uint8_t *)fn, 0x683, UINT64_C(0x2d423a5296c6ec88),

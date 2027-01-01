@@ -103,7 +103,6 @@ static int check(uint8_t *platform, const char *what) {
 }
 
 int main(void) {
-    if (!__builtin_cpu_supports("avx2")) { puts("no AVX2"); return 0; }
     for (int i = 0; i < 5; i++) {
         put(quality[i] + 0x400, i * 0.7);
         qualities[i] = quality[i];
