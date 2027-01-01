@@ -144,6 +144,8 @@ suite_quick() {
     section "== entry point prologues"
     run "no stack realignment in entry points" 60 none -- ./check_prologue.sh \
         $B/libfa_release.so $B/libfa_v3.so $B/libfa_v4.so $B/libfa_clang.so
+    run "no fused multiply-add" 60 none -- ./check_fma.sh \
+        $B/libfa_release.so $B/libfa_v3.so $B/libfa_v4.so $B/libfa_clang.so
 
     section "== baseline, the tests themselves under glibc"
     run "glibc api"                           300 none -- $B/api

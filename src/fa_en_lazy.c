@@ -6,6 +6,14 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 
+// Mode 1 multiplies and adds in plain C. Fused, its results would depend on compiler and CPU.
+#ifdef __clang__
+#pragma STDC FP_CONTRACT OFF
+#else
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+
 #define EN_LAZY_CAP          8192U
 #define EN_LAZY_MASK         (EN_LAZY_CAP - 1U)
 #define EN_LAZY_MAX_USE      4096U
@@ -1120,6 +1128,11 @@ uint32_t fa_test_en_lazy_active_entries(void) {
 }
 #endif
 
+#ifdef __clang__
+#pragma STDC FP_CONTRACT DEFAULT
+#else
+#pragma GCC pop_options
+#endif
 #else
 static void fa_en_lazy_install_hooks(void) {}
 static void fa_en_lazy_format_stats(char *buf, size_t cap) { if (buf && cap) buf[0] = '\0'; }
