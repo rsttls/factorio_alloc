@@ -2268,3 +2268,28 @@ Astra's idea: a helper thread rebuilds the sorted lists in the background. It ca
 - **Why not built:** that is below the 1% asked for, the helper must hand over its list at a fixed tick to stay repeatable, and a helper thread which only prefetches already cost 1.7 to 2.6% on Intel (`FA_SCOUT`, Exp 8).
 
 **Result:** not built. The helper itself was not measured.
+
+## Exp 65 — Saving and Loading With the Presets (2 Saves, Laptop, Checksums Only)
+
+Does a game go on in the same way after it was saved and loaded? This matters for multiplayer: a client which joins loads a save while the server keeps running.
+
+**Method:** a small test mod on a local headless server, 900 ticks. **Without a break:** saves at tick 300, 600 and 900 and keeps running. **Reloaded:** a new process loads the save of tick 300 and runs to 900. The unmodified game then loads each end save and runs one tick, which gives the checksum. Code of `af2bf89`, one run per cell, two for the unmodified game on `8M-ammo`.
+
+| Flags | `8M-ammo`, without a break | `8M-ammo`, reloaded | `Megabase_600`, without a break | `Megabase_600`, reloaded |
+|---|---:|---:|---:|---:|
+| No library | 2185169095 | 2185169095 | 313758159 | 313758159 |
+| `FA_ALL_OPT=1` | 2185169095 | 2185169095 | 313758159 | 313758159 |
+| `FA_ALL_OPT=1 FA_RELAXED=1` (mode 7) | 2506741333 | 3907313060 | 989914704 | 127096594 |
+| `FA_ALL_OPT=1 FA_RELAXED=1 FA_EOL_SORT=10` | 3591850582 | 1230113790 | 2727964556 | 2851786646 |
+| `FA_ALL_OPT=1 FA_EOL_SORT=7` | 222779949 | 3421174289 | 2772977007 | 3485450851 |
+| `FA_ALL_OPT=1 FA_EOL_SORT=10` | 4046690004 | 2437480375 | 3884229929 | 1074594132 |
+| `FA_ALL_OPT=1 FA_CB_SKIP=1` | 812216268 | 2152923767 | 3822089768 | 3822089768 |
+
+- **`FA_ALL_OPT=1` is safe here:** same checksum as the unmodified game, with and without loading.
+- **Modes 7 and 10 both go on differently after loading,** on both saves, and so does `FA_RELAXED=1` as it is. Load order (mode 10) is not worse than position (mode 7) in this respect.
+- **`FA_CB_SKIP=1`** differs on `8M-ammo`, not on `Megabase_600`. The cause was not searched.
+- **Why, for the sort (from the code):** the schedule counts calls since the map was loaded and sorts every list at its first call. So the reloaded game sorts at other ticks than the one which kept running. Mode 10 has a second reason: its ranks are the order of loading, and that changes when a sorted game is saved and loaded. A schedule by game tick might make mode 7 independent of loading, but not mode 10. Not built.
+- **Multiplayer:** a joining client would run another order than the server, so a desync is to be expected with these settings. Joining itself was not tested.
+- **A trap in the method:** with the game at full speed, the unmodified game gave different checksums from run to run. Most likely `game.server_save` took effect a varying number of ticks late. The mod now slows the game down around each save. Then two unmodified runs gave the same checksum and the same saved tick.
+
+**Result:** modes 7 and 10 are for single-player only. No preset changed, mode 10 stays an option of its own.
