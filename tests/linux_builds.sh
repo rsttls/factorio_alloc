@@ -36,11 +36,15 @@ for root in "$@"; do
     probe
     require_flags 'cbsk=3(on=1)' 'en=1(on=1,' 'ensp=1(on=1,' 'enw=1(on=1)' \
         'eol_opt=2(n=8,' 'eolw=4(on=1)' 'ins_lab=0(on=0)' 'radar=1(on=1)' 'rscan=4(on=1)' \
-        'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' 'acf=0(on=0)' 'orbit=0(on=0)'
+        'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' 'acf=0(on=0)' 'orbit=1(on=1)' \
+        'enlz=3(on=1)' 'rq=1(on=1)' 'p21=3' 'repack=2(on=' 'tl_s=1(on=1)' \
+        'craft_flow=1(on=1)' 'craft_items=1(on=1)' 'craft_step=1(on=1)'
     probe FA_SYM=0 FA_RELAXED=1 FA_AC_FANOUT=2 FA_ORBIT_SLOTS=2 FA_RADAR_QUEUE=2 \
         FA_TL_SEEK=2 FA_POLLUTION_PREFETCH=1
     require_flags 'cbsk=1(on=1)' 'acb=2(on=1)' 'acn=1(on=1)' 'chart=1(on=1)' \
-        'acf=2(on=1)' 'orbit=2(on=1)' 'rq=2(on=1)' 'tl_seek=2(on=1)' 'pollpf=1(on=1)'
+        'acf=2(on=1)' 'orbit=2(on=1)' 'rq=2(on=1)' 'tl_seek=2(on=1)' 'pollpf=1(on=1)' \
+        'enlz=3(on=1)' 'p21=3' 'repack=2(on=' 'tl_s=1(on=1)' \
+        'craft_flow=1(on=1)' 'craft_items=1(on=1)' 'craft_step=1(on=1)'
     # Exercise the remaining build-ID checks separately from the other
     # inserter hooks. --version only checks installation, never a game tick.
     probe FA_INS_LAB=1
@@ -51,7 +55,14 @@ for root in "$@"; do
     require_flags 'ins_lab=1(on=0)'
     probe FA_INS_LAB=1 FA_INS_MOTION=1 FA_CRAFT_MID=1 FA_TL_SCHEDULE=1 FA_AGT_IDLE=1 FA_SURFACE_PHASE=1
     require_flags 'insm=1(on=1)' 'ins_lab=1(on=0)' 'cmid=1(on=0x3)' 'tl_s=1(on=1)' 'agt_i=1(on=1)' 'sph=1(on=1,'
-    probe FA_AC_BLEND=0 FA_AC_NURBS=0 FA_CHART_BATCH=0
+    probe FA_AC_BLEND=0 FA_AC_NURBS=0 FA_CHART_BATCH=0 \
+        FA_CRAFT_FLOW=0 FA_CRAFT_ITEMS=0 FA_CRAFT_STEP=0 FA_EN_LAZY=0 FA_RADAR_QUEUE=0 \
+        FA_ORBIT_SLOTS=0 FA_REPACK=0 FA_TL_SCHEDULE=0 FA_PACK_21=0
     require_flags 'acb=0(on=0)' 'acn=0(on=0)' 'chart=0(on=0)'
+    require_flags 'enlz=0(on=0)' 'rq=0(on=0)' 'orbit=0(on=0)' 'p21=0' \
+        'repack=0(on=0,' 'tl_s=0(on=0)' 'craft_flow=0(on=0)' 'craft_items=0(on=0)' 'craft_step=0(on=0)'
+    probe FA_ALL_OPT=0
+    require_flags 'all=0' 'enlz=0(on=0)' 'rq=0(on=0)' 'orbit=0(on=0)' 'p21=0' \
+        'repack=0(on=0,' 'tl_s=0(on=0)' 'craft_flow=0(on=0)' 'craft_items=0(on=0)' 'craft_step=0(on=0)'
     echo "PASS $exe"
 done
