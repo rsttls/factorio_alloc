@@ -125,7 +125,9 @@ int main(void) {
     printf("PASS repack_inv mode=%d (moved0=%d moved1=%d)\n", mode, moved0, moved1);
 
     // Offline verification against local Factorio 2.1.28 binary (read-only, optional)
-    int efd = open("/home/rsttls/tmp/factorio_linux", O_RDONLY);
+    const char *path = getenv("FA_TEST_FACTORIO");
+    int efd = path && *path ? open(path, O_RDONLY) : -1;
+    if (path && *path && efd < 0) { fprintf(stderr, "FAIL cannot read %s\n", path); return 1; }
     if (efd >= 0) {
         struct stat st;
         if (fstat(efd, &st) == 0 && st.st_size > (off_t)sizeof(Elf64_Ehdr)) {

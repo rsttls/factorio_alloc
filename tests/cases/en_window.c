@@ -38,18 +38,19 @@ typedef struct {
 #define PUT(obj, off, T, val) (*(T *)((obj)->bytes + (off)) = (val))
 
 static void test_real_elf_decoder(void) {
-    const char *path = "/home/rsttls/tmp/factorio_linux";
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        printf("  (skipping real ELF check: %s not readable)\n", path);
+    const char *path = getenv("FA_TEST_FACTORIO");
+    if (!path || !*path) {
+        printf("  (set FA_TEST_FACTORIO to the 2.1.28 headless binary for the real ELF check)\n");
         return;
     }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) die("cannot read FA_TEST_FACTORIO");
     struct stat st;
-    if (fstat(fd, &st) != 0) die("fstat factorio_linux");
+    if (fstat(fd, &st) != 0) die("fstat FA_TEST_FACTORIO");
     size_t fsz = (size_t)st.st_size;
     uint8_t *base = mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (base == MAP_FAILED) die("mmap factorio_linux");
+    if (base == MAP_FAILED) die("mmap FA_TEST_FACTORIO");
 
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)base;
     const Elf64_Shdr *sh = (const Elf64_Shdr *)(base + eh->e_shoff);
@@ -57,7 +58,7 @@ static void test_real_elf_decoder(void) {
     for (uint16_t i = 0; i < eh->e_shnum; i++) {
         if (sh[i].sh_type == SHT_SYMTAB) { sym_sh = &sh[i]; break; }
     }
-    if (!sym_sh) die("no symtab in factorio_linux");
+    if (!sym_sh) die("no symtab in FA_TEST_FACTORIO");
     const Elf64_Shdr *str_sh = &sh[sym_sh->sh_link];
     const Elf64_Sym *syms = (const Elf64_Sym *)(base + sym_sh->sh_offset);
     size_t nsyms = sym_sh->sh_size / sizeof(Elf64_Sym);
@@ -75,7 +76,7 @@ static void test_real_elf_decoder(void) {
             gd_va = syms[i].st_value;
         }
     }
-    if (!enm_va || !gd_va || !enm_len) die("symbols not found in factorio_linux");
+    if (!enm_va || !gd_va || !enm_len) die("symbols not found in FA_TEST_FACTORIO");
 
     // Map with exact virtual address spacing (file offset == vaddr for .rodata and .text in ET_DYN)
     // Use base pointer directly since file offsets for .rodata and .text are 1:1 with vaddr in Factorio ELF.
