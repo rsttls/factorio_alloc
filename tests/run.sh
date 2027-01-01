@@ -24,7 +24,7 @@ JOBS=${JOBS:-$(grep -oP '(^| )-j\K[0-9]+' <<<"${MAKEFLAGS:-}" | tail -n 1)}
 
 # These run with nothing beside them: simulated 1 GiB pages, tens of thousands of mappings, and
 # tests with a time limit of their own or threads which wait for each other
-ALONE='^(release |libfa_[a-z]*\.so |non-target |glibc )?(hugepage|huge_refused|huge_text|pool_exhaustion|fork_handlers|thread_churn|layout|en_window|en_parallel)'
+ALONE='^(release |libfa_[a-z]*\.so |non-target |glibc |preset )?(hugepage|huge_refused|huge_text|pool_exhaustion|fork_handlers|thread_churn|layout|en_window|en_parallel)'
 
 pending=() # result files of started tests, printed in this order
 serial=0   # 1 starts every test alone
@@ -254,6 +254,23 @@ suite_quick() {
     run "en_window"                           300 libfa_test.so $T -- $B/en_window
     run "en_parallel"                         300 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 20000
 
+    section "== allocator with the preset, target process"
+    local P="$T FA_ALL_OPT=1"
+    run "preset api"                          300 libfa_test.so $P -- $B/api
+    run "preset invalid_free"                 300 libfa_test.so $P -- $B/invalid_free
+    run "preset random_single seed 11"        600 libfa_test.so $P -- $B/random_single 11 200000
+    run "preset random_threads seed 11"       600 libfa_test.so $P -- $B/random_threads 11 6 8 20000
+    run "preset fork"                         600 libfa_test.so $P -- $B/fork 200
+    run "preset fork_handlers"                300 libfa_test.so $P -- $B/fork_handlers
+    run "preset thread_churn"                 600 libfa_test.so $P -- $B/thread_churn 10000
+    run "preset next_fit"                     300 libfa_test.so $P -- $B/next_fit
+    run "preset stack_realign"                300 libfa_test.so $P -- $B/stack_realign
+    run "preset pool_exhaustion 64 MiB pool"  600 libfa_test.so $P FA_TEST_POOL_MB=64 -- $B/pool_exhaustion
+    run "preset huge_text"                    300 libfa_test.so $P -- $B/huge_text
+    run "preset cxx_static"                   300 libfa_test.so $P -- $B/cxx_static
+    run "preset size_classes"                 300 libfa_test.so $P -- $B/size_classes \
+        448=448 449=464 464=464 465=576 577=624 624=624 625=704
+
     section "== test build, non target process (4 GiB pool, no hooks into the environment)"
     run "non-target api"                      300 libfa_test.so -- $B/api
     run "non-target random_single seed 5"     600 libfa_test.so -- $B/random_single 5 200000
@@ -359,6 +376,9 @@ MATRIX=(
     "FA_SYM=0 FA_PC_SHIFT=16"
     "FA_HUGE_TEXT=1"
     "FA_HUGE_TEXT=2"
+    "FA_PACK_21=1"
+    "FA_PACK_21=2"
+    "FA_PACK_21=3 FA_PROMOTE=2"
     "FA_UNWRAP=0"
     "FA_STATS=1"
     "FA_NEXT_FIT=0"
