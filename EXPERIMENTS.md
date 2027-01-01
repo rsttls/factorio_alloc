@@ -1657,7 +1657,7 @@ The laptop is not steady enough to judge UPS differences below about 3%. What ea
 
 - **Server:** `FA_POOL_SYNC`.
 - **Laptop, but not on UPS:** `FA_INV_SUM` (time per slot, and `FA_HUB_COUNTS` now avoids most of those walks), `FA_SP_TILES` (platform phase 12 to 23% longer), `FA_FLOW_FIND` (at most 0.12% of user cycles to gain).
-- **Laptop UPS only:** `FA_EOL_AST`, within noise. Asteroids take up to 8% of the main thread's samples on `clux` and `8M-prom`, so it gets a server screen. `FA_EOL_PRED` on more lists, also only laptop UPS, but slower than the noise in both runs and without a measured ceiling, so it stays rejected.
+- **Laptop UPS only:** `FA_EOL_AST`, within noise. Asteroids take up to 8% of the main thread's samples on `clux` and `8M-prom`, so it got a server screen: rejected there as well (Exp 62). `FA_EOL_PRED` on more lists, also only laptop UPS, but slower than the noise in both runs and without a measured ceiling, so it stays rejected.
 
 ## Exp 52 — `FA_SP_CHUNKS=1`, Asteroid Chunk Loop in Blocks (5 Saves)
 
@@ -2048,7 +2048,7 @@ perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main th
 | From the last task's end to the return | 0.008 | 0.009 | 0.009 | 0.009 | 0.012 |
 
 - About 97% of the wait is one task, 1.5 to 3% is waking and joining threads. So this is imbalance, not join cost.
-- `FA_EN_WINDOW=1` already gives half of the large sums to a helper. Tick in ms with no / one / two / three helpers, one run each: `Megabase_600` 10.11 / 9.50 / 9.64 / 9.78, `abucnasty` 10.80 / 10.66 / 11.01 / 11.68. **Laptop only and one run each, so the verdict on more helpers waits for a server screen.**
+- `FA_EN_WINDOW=1` already gives half of the large sums to a helper. Tick in ms with no / one / two / three helpers, one run each: `Megabase_600` 10.11 / 9.50 / 9.64 / 9.78, `abucnasty` 10.80 / 10.66 / 11.01 / 11.68. **Laptop only and one run each. The server screen confirms it for two helpers (Exp 62).**
 - A vanilla-exact sum keeps its order, so one source group cannot be cut in two.
 - Belts keep 11 to 16 threads busy and circuits 9 to 13. Nothing to gain from more threads there.
 
@@ -2163,3 +2163,29 @@ Session `20270101T120110Z-e7c3dd2c1cc2`, 2×1500, `FA_STATS=0`, `--allow-checksu
 - **Probable reason, not measured:** the repack moves 29,000 to 71,000 empty buffers per save and leaves 2,400 to 8,300 with contents where they are. The loops also prefetch the next entities already (`FA_EOL_OPT`, `FA_EOL_WIN`).
 - **`FA_EOL_SCOUT` not built here.** The idea is a helper thread which prepares sorted lists, so that the order stays fresh between sorts. The older helper thread `FA_SCOUT` cost 1.7 to 2.6% UPS on Intel (Exp 8).
 - **Verdict: packing of inventory buffers after the sort and both new keys rejected.**
+
+## Exp 62 — Server Retest of Two Laptop Rejections: `FA_EOL_AST` and More Electric Helpers (5 Saves)
+
+Both were rejected on laptop UPS alone (Exp 51, Exp 57), where differences below about 3% mean little.
+
+- **`FA_EOL_AST=1`:** prefetch the chunk links of the next asteroids. Scratch build, not in the repo.
+- **`FA_EN_WINDOW=4`:** two helpers for the large sums of the electric network in place of one.
+
+Session `20270101T124641Z-9af62a976706`, 2×1500, `FA_STATS=0`, on top of `FA_ALL_OPT=1`, 60/60 complete, checksums **vanilla-exact**. Cells: UPS (Δ% / CV%), the first column UPS (CV%).
+
+| Server | Save | `opt` | Asteroid prefetch | Two electric helpers |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600` | 201.83 (`0.06%`) | 201.92 (`+0.04%` / `0.04%`) | 202.60 (`+0.38%` / `0.15%`) |
+| Intel | `clux` | 110.28 (`0.12%`) | 110.01 (`-0.25%` / `0.10%`) | 109.66 (`-0.56%` / `0.05%`) |
+| Intel | `abucnasty` | 171.10 (`0.10%`) | 171.02 (`-0.05%` / `0.15%`) | 169.41 (`-0.99%` / `0.08%`) |
+| Intel | `8M-ammo` | 226.54 (`0.01%`) | 226.12 (`-0.18%` / `0.06%`) | 222.91 (`-1.60%` / `0.02%`) |
+| Intel | `8M-prom` | 73.97 (`0.01%`) | 73.84 (`-0.18%` / `0.14%`) | 73.55 (`-0.57%` / `0.00%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`-0.12%`** | **`-0.67%`** |
+| AMD | `Megabase_600` | 131.45 (`0.50%`) | 130.45 (`-0.76%` / `0.08%`) | 130.57 (`-0.67%` / `0.09%`) |
+| AMD | `clux` | 70.90 (`0.65%`) | 71.14 (`+0.34%` / `0.52%`) | 71.00 (`+0.14%` / `0.37%`) |
+| AMD | `abucnasty` | 116.25 (`0.19%`) | 115.67 (`-0.50%` / `1.50%`) | 114.67 (`-1.36%` / `2.03%`) |
+| AMD | `8M-ammo` | 149.99 (`0.16%`) | 150.36 (`+0.24%` / `0.09%`) | 148.71 (`-0.86%` / `0.63%`) |
+| AMD | `8M-prom` | 48.01 (`0.40%`) | 47.95 (`-0.13%` / `0.09%`) | 47.92 (`-0.20%` / `0.58%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`-0.16%`** | **`-0.59%`** |
+
+- **Verdict: both stay rejected.** The asteroid prefetch is neutral on `clux` and `8M-prom`, the saves with many asteroids. A second helper is slower on both servers, most on `8M-ammo` and `abucnasty`.
