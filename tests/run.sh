@@ -63,6 +63,7 @@ section() {
 run() {
     local name=$1 limit=$2 lib=$3
     shift 3
+    if [ "$MODE" = all_features ] && [[ $name == *random_* ]]; then skip=$((skip + 1)); return; fi
     local vars=()
     while [ "$1" != "--" ]; do
         vars+=("$1")
@@ -520,14 +521,14 @@ suite_sanitize() {
 }
 
 case "$MODE" in
-    quick)  suite_quick ;;
+    quick|all_features) suite_quick ;;
     full)   suite_quick; suite_full ;;
     matrix) suite_matrix ;;
     smoke)  suite_smoke ;;
     huge)   suite_huge ;;
     sanitize) suite_sanitize ;;
     all)    suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
-    *)      echo "unknown mode $MODE, use quick, full, matrix, smoke, huge, sanitize or all"; exit 2 ;;
+    *)      echo "unknown mode $MODE, use quick, all_features, full, matrix, smoke, huge, sanitize or all"; exit 2 ;;
 esac
 results all
 
