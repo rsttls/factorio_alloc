@@ -1,5 +1,6 @@
 // Caller unwrapper, huge text, and environment inheritance tests.
 #include "common.h"
+#include "sites.h"
 
 #include <sys/resource.h>
 
@@ -105,6 +106,8 @@ static void run_inherit_case(const char *self, const char *lib_path, int inherit
         setenv("LD_PRELOAD", lib_path, 1);
         setenv("FA_FORCE_INIT", "1", 1);
         setenv("FA_POOL_GB", "-1", 1);
+        setenv("FA_PROMOTE", "2", 1);
+        setenv("FA_RECYCLE_HYST", "1", 1);
         setenv("FA_INHERIT", inherit ? "1" : "0", 1);
         setenv("FA_INHERIT_STATS", inherit_stats ? "1" : "0", 1);
         setenv("FA_STATS", "2", 1);
@@ -134,6 +137,30 @@ static void run_inherit_case(const char *self, const char *lib_path, int inherit
           "inherit=%d inherit_stats=%d child exit %d", inherit, inherit_stats, WEXITSTATUS(st));
     CHECK(strstr(errbuf, "[FA]") != NULL,
           "FA_STATS=2 printed report for inherit=%d inherit_stats=%d", inherit, inherit_stats);
+    const char *line = strstr(errbuf, "[FA ARENAS]");
+    unsigned slabs, kib, busy;
+    CHECK(line && sscanf(line, "[FA ARENAS] refused=0 empty_slabs=%u empty_KiB=%u busy=%u",
+                         &slabs, &kib, &busy) == 3 && slabs >= 2 && kib >= 320 && busy == 0,
+          "missing or incorrect exit statistics for retained slabs");
+}
+
+// Keep the nursery allocations alive while emptying two new dedicated
+// arenas. Their initial slabs occupy one and four 64 KiB pages.
+FA_SITE_MALLOC_DEF(1)
+static int check_empty_slabs(void) {
+    void *small[2], *medium[2];
+    for (int i = 0; i < 2; i++) {
+        small[i] = site_malloc_1(64);
+        medium[i] = site_malloc_1(2048);
+        if (!small[i] || !medium[i]) return 0;
+    }
+    FaTestInfo live = test_info();
+    free(small[1]);
+    free(medium[1]);
+    FaTestInfo empty = test_info();
+    free(small[0]);
+    free(medium[0]);
+    return empty.empty_slabs == live.empty_slabs + 2 && empty.empty_pages == live.empty_pages + 5;
 }
 
 // The game is recognised by its name. Other programs get a small pool and keep their
@@ -227,9 +254,7 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strncmp(argv[1], "--check-env=", 12) == 0) {
         int exp_inh = 0, exp_st = 0;
         if (sscanf(argv[1] + 12, "%d,%d", &exp_inh, &exp_st) != 2) return 2;
-        void *p = malloc(64);
-        if (!p) return 3;
-        free(p);
+        if (!check_empty_slabs()) return 3;
         const char *lp = getenv("LD_PRELOAD");
         const char *fs = getenv("FA_STATS");
         int has_lp = (lp && lp[0] != '\0');

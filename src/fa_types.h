@@ -189,6 +189,7 @@ static uint8_t        class_8b = 0xFF;
 
 static PcSite        *pc_table;
 static int            pc_lock;
+static uint32_t       stat_promotion_refusals;
 
 static OsAllocEntry  *os_table;
 static uint32_t       os_cap;

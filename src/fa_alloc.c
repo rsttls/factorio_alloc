@@ -729,6 +729,39 @@ static void on_load(void) {
     }
 }
 
+typedef struct {
+    uint32_t refused;
+    uint32_t empty_slabs;
+    uint32_t empty_pages;
+    uint32_t busy;
+} ArenaStats;
+
+// Inspect the available-slab heaps only at reporting time. A worker may
+// still be allocating at exit, so never wait for an arena or read an
+// unlocked heap that could be resized underneath us.
+static ArenaStats arena_stats_snapshot(uint16_t count) {
+    ArenaStats st = {0};
+    st.refused = __atomic_load_n(&stat_promotion_refusals, __ATOMIC_RELAXED);
+    for (uint16_t i = 0; i < count; i++) {
+        Arena *a = &arenas[i];
+        int unlocked = 0;
+        if (!__atomic_compare_exchange_n(&a->lock, &unlocked, 1, 0,
+                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            st.busy++;
+            continue;
+        }
+        for (uint32_t j = 0; j < a->avail_len; j++) {
+            const PageMeta *pm = &page_metas[a->avail_heap[j]];
+            if (pm->free_count == pm->num_slots) {
+                st.empty_slabs++;
+                st.empty_pages += pm->slab_pages;
+            }
+        }
+        futex_unlock(&a->lock);
+    }
+    return st;
+}
+
 __attribute__((destructor))
 static void on_exit_stats(void) {
     fa_scout_shutdown();
@@ -934,6 +967,12 @@ static void on_exit_stats(void) {
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
+    ArenaStats ast = arena_stats_snapshot(na);
+    pos = snprintf(buf, sizeof(buf),
+                   "[FA ARENAS] refused=%u empty_slabs=%u empty_KiB=%llu busy=%u\n",
+                   ast.refused, ast.empty_slabs, ast.empty_pages * (PAGE_SIZE >> 10), ast.busy);
+    fa_write_stderr_sn(buf, sizeof(buf), pos);
+
     int max_show = (cfg_stats >= 2) ? 128 : 25;
     uint16_t top[128];
     int top_n = 0;
@@ -1088,9 +1127,9 @@ static inline uint16_t lookup_or_promote_arena(int bclass, uintptr_t caller) {
                     tls_pc_cache[tidx].arena_id = aid;
                     return aid;
                 }
-            }
-            // If MAX_ARENAS exhausted, pin to nursery so we stop taking pc_lock
-            if (next_arena >= MAX_ARENAS) {
+                // Only a failed promotion reaches here. Pin under pc_lock so
+                // later requests for the same key cannot count it again.
+                __atomic_fetch_add(&stat_promotion_refusals, 1U, __ATOMIC_RELAXED);
                 __atomic_store_n(&pc_table[idx].arena_id, nursery_arena[bclass], __ATOMIC_RELEASE);
                 tls_pc_cache[tidx].key = key;
                 tls_pc_cache[tidx].arena_id = nursery_arena[bclass];

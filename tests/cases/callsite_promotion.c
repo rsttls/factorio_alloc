@@ -84,6 +84,15 @@ int main(void) {
                 if (fa_test_arena_of((void *)ptrs[(size_t)s * PER_SITE + PER_SITE - 1]) != nursery) late++;
             }
             CHECK(late == 0, "%d late keys escaped the nursery", late);
+            // Count all keys still in the nursery, including those just before
+            // index 16384 (some IDs belong to reserved arenas). Repeated hits
+            // on a refused key must not increase the count.
+            int refused = 0;
+            for (int s = 16000; s < NKEYS; s++) {
+                if (fa_test_arena_of((void *)ptrs[(size_t)s * PER_SITE + PER_SITE - 1]) == nursery) refused++;
+            }
+            CHECK(info.promotion_refusals == (uint64_t)refused,
+                  "expected %d refused promotions, got %lu", refused, (unsigned long)info.promotion_refusals);
         }
         // Aligned requests must not fall back to whole pages once the ids are used up
         for (size_t align = 128; align <= 32768; align *= 2) {
@@ -95,6 +104,7 @@ int main(void) {
             free(p);
         }
         if (promote <= 0) {
+            CHECK(info.promotion_refusals == 0, "promotion disabled but counted refusals");
             CHECK(info.next_arena <= info.num_classes + 9, "promotion disabled but %lu arenas exist",
                   (unsigned long)info.next_arena);
         }

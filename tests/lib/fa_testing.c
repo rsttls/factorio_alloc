@@ -303,6 +303,10 @@ void fa_test_info(FaTestInfo *out) {
     out->pool_huge_bytes    = __atomic_load_n(&pool_huge_bytes, __ATOMIC_RELAXED);
     out->meta_bump          = __atomic_load_n(&meta_bump, __ATOMIC_RELAXED);
     out->next_arena         = __atomic_load_n(&next_arena, __ATOMIC_ACQUIRE);
+    ArenaStats ast = arena_stats_snapshot((uint16_t)out->next_arena);
+    out->promotion_refusals = ast.refused;
+    out->empty_slabs        = ast.empty_slabs;
+    out->empty_pages        = ast.empty_pages;
     out->num_classes        = num_classes;
     out->os_count           = __atomic_load_n(&os_count, __ATOMIC_RELAXED);
     out->os_used            = os_used;

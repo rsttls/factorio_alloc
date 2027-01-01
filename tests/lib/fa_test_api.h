@@ -24,6 +24,9 @@ typedef struct {
     uint64_t pool_huge_bytes;
     uint64_t meta_bump;
     uint64_t next_arena;
+    uint64_t promotion_refusals;
+    uint64_t empty_slabs;
+    uint64_t empty_pages;
     uint64_t num_classes;
     uint64_t os_count;
     uint64_t os_used; // entries of the fallback table with freed ones

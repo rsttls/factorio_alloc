@@ -15,7 +15,13 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 | `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
-| `FA_STATS` | `0` | `1` prints pool usage, flags and the top 25 arenas on exit. `2` shows up to 128 arenas with a peak of at least four pool pages and per-module diagnostics. |
+| `FA_STATS` | `0` | `1` prints pool usage, arena capacity and retention, flags and the top 25 arenas on exit. `2` also shows per-module diagnostics and lists up to 128 arenas with a peak of at least four pool pages. |
+
+When `arenas: 16384/16384` appears, check the `[FA ARENAS]` line to see whether the limit blocked any promotions.
+
+- `refused` counts registered allocation keys that reached the promotion threshold and needed a new arena after the table filled. Each caller and size class combination counts once per surface tag, even if it keeps allocating. Multiple callers in the same function can count separately. Joining an existing arena costs no new ID and adds no refusal.
+- `empty_slabs` counts completely free slabs still held by arenas at exit, including nurseries. `empty_KiB` is their combined capacity in KiB. These pages remain available to their arenas. The figure does not measure resident memory.
+- `busy` counts arenas skipped because a worker held the lock during the snapshot. If it is nonzero, the empty slab totals cover only the inspected arenas.
 
 ### Allocation layout
 
