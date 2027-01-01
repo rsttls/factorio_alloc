@@ -1501,6 +1501,7 @@ static int install_eol_one_bridge(const FaEolBridge *b, void *c_loop_fn) {
     uintptr_t pg = entry & ~4095ULL;
     size_t mlen = ((entry + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
     fa_hook_expect(entry, 14U, FA_HOOK_PATCH);
+    if (b->exit_addr > entry) fa_hook_skips(entry, b->exit_addr - entry);
     if (!fa_hook_unprotect(entry, (void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     uint8_t stub[14] = { 0xff, 0x25, 0, 0, 0, 0 };
     uintptr_t dst = (uintptr_t)br;

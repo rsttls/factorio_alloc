@@ -1492,6 +1492,22 @@ static void fa_discover_cb_skip(uintptr_t goocb_cmp_addr) {
 // ElectricSourceGroup Decoder & Near-Text Trampoline Builder
 // ============================================================================
 
+// Where the last direct branch in [from, len) ends which leads to an offset in (0, limit).
+// Such a branch would land inside the bytes which a hook replaces. Returns 0 if there is none
+// and SIZE_MAX if the function can't be decoded. Offset 0 is fine, that only runs the hook again.
+static size_t fa_jump_into_entry(const uint8_t *code, size_t from, size_t len, size_t limit) {
+    size_t last = 0;
+    for (size_t pos = from; pos < len;) {
+        X86Insn ins;
+        if (!x86_decode_insn(code + pos, len - pos, &ins) || ins.len == 0) return SIZE_MAX;
+        pos += ins.len;
+        if (!ins.is_branch || ins.is_ret || !ins.has_imm) continue;
+        int64_t to = (int64_t)pos + ins.imm;
+        if (to > 0 && to < (int64_t)limit) last = pos;
+    }
+    return last;
+}
+
 static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
     if (!addr) return NULL;
     fa_hook_expect(addr, 14U, FA_HOOK_ENTRY);
@@ -1518,6 +1534,11 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
         }
         steal += ins.len;
     }
+    if (fa_jump_into_entry(code, steal, func_len, 14U) != 0U) {
+        fa_hook_fail(addr, "the function jumps back into its first 14 bytes");
+        return NULL;
+    }
+    fa_hook_skips(addr, steal);
     fa_hook_fail(addr, "no memory near the code for the original entry");
 
     uint8_t *tr = NULL;
@@ -1604,45 +1625,62 @@ static int fa_build_mark_stub(uint8_t *slot, uintptr_t addr, size_t func_len, co
     *s++ = 0x49; *s++ = 0xbb;                               // movabs $flag, %r11
     memcpy(s, &flag_addr, 8); s += 8;
     *s++ = 0x41; *s++ = 0xc6; *s++ = 0x03; *s++ = 0x01;     // movb $1, (%r11)
-    size_t steal = 0;
-    int64_t lowest_target = INT64_MAX;
-    while (steal < 5U) {
+    // A few setters jump back into their first 5 bytes. Then the code up to that jump moves too,
+    // and jumps between moved instructions stay in the slot.
+    struct { uint8_t *from; size_t to; } jumps[8];
+    uint8_t *moved[FA_MARK_SLOT] = {0};                     // offset in the function -> copy
+    size_t steal = 0, need = 5U, njumps = 0;
+    while (steal < need) {
         X86Insn ins;
         if (steal >= func_len || !x86_decode_insn(code + steal, func_len - steal, &ins)) return 0;
         if (ins.len == 0 || steal + ins.len > func_len) return 0;
+        // Room for this instruction, 4 bytes more if it is a short jump, and the jump back
+        if (steal >= FA_MARK_SLOT || (size_t)(s - slot) + ins.len + 4U + 5U > FA_MARK_SLOT) return 0;
         const uint8_t *in = code + steal;
         int short_jcc = ins.len == 2U && (in[0] & 0xf0U) == 0x70U;
         int long_jcc  = ins.len == 6U && in[0] == 0x0fU && (in[1] & 0xf0U) == 0x80U;
+        moved[steal] = s;
+        steal += ins.len;
         if (short_jcc || long_jcc) {
             int32_t d32;
             if (short_jcc) d32 = (int8_t)in[1]; else memcpy(&d32, in + 2, 4);
-            int64_t target = (int64_t)(addr + steal + ins.len) + d32;
-            if (target < lowest_target) lowest_target = target;
-            if (target >= (int64_t)(addr + func_len)) return 0;
-            int64_t rel = target - (int64_t)(uintptr_t)(s + 6);
-            if (rel < INT32_MIN || rel > INT32_MAX) return 0;
-            d32 = (int32_t)rel;
+            int64_t to = (int64_t)steal + d32;
+            if (to <= 0 || to >= (int64_t)func_len || njumps >= 8U) return 0;
             *s++ = 0x0f;
             *s++ = (uint8_t)(0x80U | ((short_jcc ? in[0] : in[1]) & 0x0fU));
-            memcpy(s, &d32, 4);
+            jumps[njumps].from = s;
+            jumps[njumps++].to = (size_t)to;
             s += 4;
-            steal += ins.len;
-            continue;
+        } else {
+            if (ins.is_ret ? in[0] != 0xc3U : ins.is_branch) return 0;
+            memcpy(s, in, ins.len);
+            s += ins.len;
+            if (ins.is_rip_rel) {
+                if (!ins.has_disp || ins.has_imm) return 0;
+                int64_t rel = (int64_t)(addr + steal) + ins.disp - (int64_t)(uintptr_t)s;
+                if (rel < INT32_MIN || rel > INT32_MAX) return 0;
+                int32_t d32 = (int32_t)rel;
+                memcpy(s - 4, &d32, 4);
+            }
         }
-        if (ins.is_ret ? in[0] != 0xc3U : ins.is_branch) return 0;
-        memcpy(s, in, ins.len);
-        if (ins.is_rip_rel) {
-            if (!ins.has_disp || ins.has_imm) return 0;
-            int64_t rel = (int64_t)(addr + steal + ins.len) + ins.disp - (int64_t)(uintptr_t)(s + ins.len);
-            if (rel < INT32_MIN || rel > INT32_MAX) return 0;
-            int32_t d32 = (int32_t)rel;
-            memcpy(s + ins.len - 4U, &d32, 4);
+        if (steal >= need) {
+            size_t last = fa_jump_into_entry(code, steal, func_len, steal);
+            if (last == SIZE_MAX) return 0;
+            if (last) need = last;
         }
-        s += ins.len;
-        steal += ins.len;
     }
-    // A moved jump must not lead into the bytes which the hook replaces
-    if (lowest_target < (int64_t)(addr + steal)) return 0;
+    for (size_t i = 0; i < njumps; i++) {
+        uintptr_t to = addr + jumps[i].to;
+        if (jumps[i].to < steal) {
+            if (jumps[i].to >= FA_MARK_SLOT || !moved[jumps[i].to]) return 0;   // not the start of an instruction
+            to = (uintptr_t)moved[jumps[i].to];
+        }
+        int64_t rel = (int64_t)to - (int64_t)(uintptr_t)(jumps[i].from + 4);
+        if (rel < INT32_MIN || rel > INT32_MAX) return 0;
+        int32_t d32 = (int32_t)rel;
+        memcpy(jumps[i].from, &d32, 4);
+    }
+    fa_hook_skips(addr, steal);
     int64_t back = (int64_t)(addr + steal) - (int64_t)(uintptr_t)(s + 5);
     int64_t to = (int64_t)(uintptr_t)slot - (int64_t)(addr + 5U);
     if (back < INT32_MIN || back > INT32_MAX || to < INT32_MIN || to > INT32_MAX) return 0;

@@ -25,6 +25,10 @@ typedef struct {
     uint8_t     feature;
     uint8_t     installed;
     uint8_t     name;       // 1 + index into fa_hook_names if it is missing
+#ifdef FA_TESTING
+    uint32_t    size;       // all replaced bytes, len is at most FA_HOOK_BYTES
+    uint32_t    skipped;    // the game continues behind these bytes, see fa_hook_skips
+#endif
 } FaHookSite;
 
 typedef struct {
@@ -81,7 +85,21 @@ static void fa_hook_expect(uintptr_t addr, size_t len, int kind) {
     s->len     = (uint8_t)(len < FA_HOOK_BYTES ? len : FA_HOOK_BYTES);
     s->kind    = (uint8_t)kind;
     s->feature = (uint8_t)fa_hook_current;
+#ifdef FA_TESTING
+    s->size    = (uint32_t)len;
+#endif
     memcpy(s->orig, (const void *)addr, s->len);
+}
+
+// The code in [addr, addr + len) runs elsewhere or not at all once the site is patched, so
+// tests/hook_targets.py may ignore jumps inside it
+static void fa_hook_skips(uintptr_t addr, size_t len) {
+#ifdef FA_TESTING
+    FaHookSite *s = cfg_stats >= 2 ? fa_hook_find(addr) : NULL;
+    if (s) s->skipped = (uint32_t)len;
+#else
+    (void)addr; (void)len;
+#endif
 }
 
 // Why a site could not be patched. Returns 0, so it can end a function.
@@ -136,6 +154,14 @@ static void fa_hook_finish(void) {
         FaHookSite *s = &fa_hook_sites[i];
         if (!s->addr) continue;
         s->installed = memcmp((const void *)s->addr, s->orig, s->len) != 0;
+#ifdef FA_TESTING
+        if (s->installed && env_flag("FA_TEST_HOOK_SITES", 0)) {    // for tests/hook_targets.py
+            char line[128];
+            int n = snprintf(line, sizeof(line), "[FA HOOK SITE] 0x%lx %u %u %s\n", (unsigned long)(s->addr - exe_load_bias),
+                             s->size, s->skipped, fa_hook_features[s->feature].name);
+            fa_write_stderr_sn(line, sizeof(line), n);
+        }
+#endif
         if (s->installed || names >= FA_HOOK_NAMES) continue;
         fa_hook_site_name(s->addr, fa_hook_names[names], sizeof(fa_hook_names[0]));
         s->name = (uint8_t)++names;

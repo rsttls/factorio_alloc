@@ -17,7 +17,7 @@ typedef uint64_t (*code_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, ui
 
 typedef struct {
     const char *name;
-    uint8_t code[40];
+    uint8_t code[56];
     uint8_t len;
     uint8_t ok;
 } Entry;
@@ -41,6 +41,21 @@ static const Entry entries[] = {
       { 0x48,0x8d,0x05,0x01,0,0,0, 0xc3, 0x90 }, 9, 1 },
     // test %esi,%esi; je back to the start
     { "jump into the replaced bytes", { 0x85,0xf6, 0x74,0xfc, 0x90,0x90, 0xc3 }, 7, 0 },
+    // test %esi,%esi; je +1; ret; lea (%rdi,%rdx),%rax; cmp $300,%edx; je back to the ret; mov $9,%eax; ret
+    // (GenericOnOffControlBehavior::setCircuitModeOfOperation does this)
+    { "jump back to a moved return",
+      { 0x85,0xf6, 0x74,0x01, 0xc3, 0x48,0x8d,0x04,0x17, 0x81,0xfa,0x2c,0x01,0,0, 0x74,0xf3,
+        0xb8,9,0,0,0, 0xc3 }, 23, 1 },
+    // xor %eax,%eax; add %rdx,%rax; dec %esi; jns back to the add; ret
+    { "loop back into the replaced bytes",
+      { 0x31,0xc0, 0x48,0x01,0xd0, 0xff,0xce, 0x79,0xf9, 0xc3 }, 10, 1 },
+    // the same loop, but the jump is too far away to move everything up to it
+    { "long loop back into the replaced bytes",
+      { 0x31,0xc0, 0x48,0x01,0xd0, 0x48,0xb9,1,2,3,4,5,6,7,8, 0x48,0xb9,1,2,3,4,5,6,7,8,
+        0x48,0xb9,1,2,3,4,5,6,7,8, 0x48,0xb9,1,2,3,4,5,6,7,8, 0xff,0xce, 0x79,0xd1, 0xc3 }, 50, 0 },
+    // xor %eax,%eax; lea 1(%rax),%rax; dec %esi; jns into the middle of the lea; ret
+    { "jump into the middle of an instruction",
+      { 0x31,0xc0, 0x48,0x8d,0x40,0x01, 0xff,0xce, 0x79,0xf9, 0xc3 }, 11, 0 },
     { "call in the first bytes", { 0xe8,0,0,0,0, 0x58, 0xc3 }, 7, 0 },
     { "too short", { 0x31,0xc0, 0xc3 }, 3, 0 },
 };
@@ -59,10 +74,10 @@ int main(void) {
         memcpy(&fn, &m, sizeof(fn));
         uint64_t want[3] = {0};
         // rax holds garbage in the early return, only its path is checked there
-        int has_result = i != 3;
+        int has_result = strncmp(entries[i].name, "return inside", 13) != 0 &&
+                         strncmp(entries[i].name, "jump back to a moved return", 27) != 0;
         if (entries[i].ok) {
             for (uint64_t a = 0; a < 3; a++) want[a] = fn(1000, a, 300, 40, 5, 600000);
-            if (i == 3) want[0] = fn(1000, 0, 300, 40, 5, 600000);
         }
         uint8_t flag[3] = { 0xaa, 0, 0xaa };
         int ok = hook(m, entries[i].len, &flag[1]);

@@ -135,6 +135,13 @@ The scenario includes a player, powered radars, force sharing, chart clearing an
 
 It fails if a hook of `FA_ALL_OPT=1` is missing. Then it refuses every site in turn and fails if the game crashes or a feature stays on with a missing hook. That takes about 30 seconds per installation, `FA_TEST_STEP=10` tries every tenth site. `FA_TEST_PRESET` selects other options.
 
+A hook replaces the first bytes of a function. If the function jumps back into them, for example in a loop, it would land in the middle of the hook. `mark_hook` tests this with made-up functions. The check below takes all sites from the real game and compares them with the target of every direct branch in the program and of the jump tables in the hooked functions. It needs `objdump` and takes 15 seconds per installation. Use it after every new hook and every game update, `FLAGS="FA_EOL_SORT=10"` adds options.
+
+```bash
+make -C tests build/libfa_test.so
+./tests/hook_targets.py /path/to/factorio [/path/to/another ...]
+```
+
 ## Electric networks
 
 `en_parallel` runs the whole electric update (`FA_EN_SPARSE`, `FA_EN_WINDOW`, `FA_EN_LAZY`) with random networks, brownouts and edits against a scalar reference. Four threads call each update, as in the game. With a local Linux 2.1.28 installation, the optional check below compares the energy of every beacon and machine with unmodified Factorio in every tick, through brownouts, blackouts and power switches:
