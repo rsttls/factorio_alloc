@@ -2239,3 +2239,32 @@ The second half of `FA_EOL_PACK` from Astra: a fixed rank for every entity, give
 **Bug found on the way:** all modes of `FA_EOL_SORT` went on counting calls when a second map was loaded in the same process. Mode 7 then gave another checksum for the same save. Fixed in `372deb6`, the first map of a process gives the same checksum as before.
 
 **Result:** kept as an option, off by default and in no preset. It is not vanilla-exact.
+
+## Exp 64 — `FA_EOL_SCOUT`, Would a Fresher Order Help? (5 Saves)
+
+Astra's idea: a helper thread rebuilds the sorted lists in the background. It can gain two things, the time the main thread spends on sorting, and a fresher order. Both were measured without building the helper.
+
+**Time of the sort** on the laptop, 564 ticks, `FA_EOL_SORT=10`, without the first 64 calls: 0.12 to 0.20% of the tick at the default period of 64. 82 to 89% of that is reading the keys of the entities.
+
+**Fresher order:** `20270101T151325Z-3572d724b639`, 2×1500, `FA_ALL_OPT=1 FA_EOL_SORT=10`, `FA_EOL_SORT_PERIOD` of 64, 32 and 16. 60/60 complete.
+
+| Server | Save | every 64 (default) | every 32 | every 16 |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600` | 204.74 (`0.03%`) | 204.67 (`-0.03%` / `0.14%`) | 204.14 (`-0.29%` / `0.01%`) |
+| Intel | `clux` | 111.45 (`0.00%`) | 111.52 (`+0.07%` / `0.04%`) | 111.46 (`+0.01%` / `0.02%`) |
+| Intel | `abucnasty` | 175.63 (`0.07%`) | 175.46 (`-0.10%` / `0.08%`) | 174.99 (`-0.37%` / `0.09%`) |
+| Intel | `8M-ammo` | 229.88 (`0.00%`) | 229.56 (`-0.14%` / `0.11%`) | 229.49 (`-0.17%` / `0.09%`) |
+| Intel | `8M-prom` | 75.01 (`0.04%`) | 75.00 (`-0.03%` / `0.00%`) | 74.85 (`-0.22%` / `0.02%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`-0.05%`** | **`-0.21%`** |
+| AMD | `Megabase_600` | 134.27 (`0.67%`) | 132.69 (`-1.18%` / `0.80%`) | 133.29 (`-0.73%` / `0.06%`) |
+| AMD | `clux` | 71.82 (`0.00%`) | 71.73 (`-0.12%` / `0.05%`) | 71.25 (`-0.79%` / `0.59%`) |
+| AMD | `abucnasty` | 119.21 (`0.04%`) | 117.74 (`-1.23%` / `1.85%`) | 118.52 (`-0.58%` / `0.67%`) |
+| AMD | `8M-ammo` | 152.51 (`0.62%`) | 152.02 (`-0.32%` / `0.29%`) | 151.58 (`-0.61%` / `0.01%`) |
+| AMD | `8M-prom` | 48.50 (`0.34%`) | 48.41 (`-0.17%` / `0.41%`) | 48.21 (`-0.59%` / `0.47%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`-0.61%`** | **`-0.66%`** |
+
+- Every period gives one checksum per save in all runs. The period changes the result of the simulation.
+- **Estimate:** at period 16 the sort takes about 0.5 to 0.8% of the tick on the laptop. If a helper did that for free, the fresher order would gain at most about 0.5% on Intel and nothing on AMD.
+- **Why not built:** that is below the 1% asked for, the helper must hand over its list at a fixed tick to stay repeatable, and a helper thread which only prefetches already cost 1.7 to 2.6% on Intel (`FA_SCOUT`, Exp 8).
+
+**Result:** not built. The helper itself was not measured.
