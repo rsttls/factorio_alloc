@@ -7,12 +7,12 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 ```bash
 cd tests
 make test -j8        # build everything and run the quick suite, eight at a time
-JOBS=8 ./run.sh all_features  # quick suite without the long random_* allocator tests, after make -j8
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # quick tests across 26 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
 ./run.sh huge        # real 1 GiB huge page, uses at most one page at a time
 ./run.sh all         # everything above
+./run.sh all_features # all without random_* and the other long randomized runs, as make test
 make sanitize -j8    # address, undefined behavior and thread sanitizer, needs Clang
 ```
 

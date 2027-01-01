@@ -296,7 +296,7 @@ suite_quick() {
     run "release cxx_static"                  300 libfa_release.so $T -- $B/cxx_static
 }
 
-suite_full() {
+suite_long() {
     section "== long randomized runs"
     for seed in $(seq 100 119); do
         run "random_single seed $seed 1M ops"     1800 libfa_test.so $T FA_TEST_CHECK_EVERY=100000 -- $B/random_single $seed 1000000
@@ -306,7 +306,10 @@ suite_full() {
     done
     run "fork 2000"                           1800 libfa_test.so $T -- $B/fork 2000
     run "thread_churn 100000"                 1800 libfa_test.so $T -- $B/thread_churn 100000
+}
 
+suite_full() {
+    local lib
     for lib in libfa_ubsan.so libfa_clang.so; do
         section "== $lib"
         run "$lib api"                            600 $lib $T -- $B/api
@@ -521,13 +524,14 @@ suite_sanitize() {
 }
 
 case "$MODE" in
-    quick|all_features) suite_quick ;;
-    full)   suite_quick; suite_full ;;
+    quick)  suite_quick ;;
+    full)   suite_quick; suite_long; suite_full ;;
     matrix) suite_matrix ;;
     smoke)  suite_smoke ;;
     huge)   suite_huge ;;
     sanitize) suite_sanitize ;;
-    all)    suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
+    all)    suite_quick; suite_long; suite_full; suite_matrix; suite_smoke; suite_huge ;;
+    all_features) suite_quick; suite_full; suite_matrix; suite_smoke; suite_huge ;;
     *)      echo "unknown mode $MODE, use quick, all_features, full, matrix, smoke, huge, sanitize or all"; exit 2 ;;
 esac
 results all
