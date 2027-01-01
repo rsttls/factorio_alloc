@@ -707,7 +707,8 @@ static int fa_craft_patch_jt(uintptr_t jt_addr, uintptr_t stub_entry) {
     uintptr_t slot = jt_addr + 4U;
     uintptr_t pg   = slot & ~4095ULL;
     size_t    plen = ((slot + 4U) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, plen, PROT_READ | PROT_WRITE) != 0) return 0;
+    fa_hook_expect(slot, 4U, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(slot, (void *)pg, plen, PROT_READ | PROT_WRITE)) return 0;
     int32_t new_jt1 = (int32_t)rel;
     memcpy((void *)slot, &new_jt1, 4);
     (void)mprotect((void *)pg, plen, PROT_READ);

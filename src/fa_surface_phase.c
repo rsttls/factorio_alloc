@@ -1093,7 +1093,8 @@ static int fa_sphase_write_jmp5(uintptr_t site, uint8_t site_len, uintptr_t dst)
     if (rel < INT32_MIN || rel > INT32_MAX) return 0;
     uintptr_t pg = site & ~4095ULL;
     size_t mlen = ((site + site_len) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(site, site_len, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(site, (void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     uint8_t patch[16];
     memset(patch, 0x90, site_len);
     patch[0] = 0xe9;

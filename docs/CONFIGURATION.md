@@ -15,7 +15,7 @@ All **Pool and lifecycle** and **Allocation layout** flags preserve vanilla Fact
 | `FA_FORCE_INIT` | `0` | Treat a non-Factorio executable as a target process. |
 | `FA_INHERIT` | `0` | Keep `LD_PRELOAD` in the environment for child processes spawned by target processes when set to `1`. |
 | `FA_INHERIT_STATS` | `0` | Keep `FA_STATS` in the environment for child processes spawned by target processes when set to `1`. |
-| `FA_STATS` | `0` | `1` prints pool usage, arena capacity and retention, flags and the top 25 arenas on exit. `2` also shows per-module diagnostics and lists up to 128 arenas with a peak of at least four pool pages. |
+| `FA_STATS` | `0` | `1` prints pool usage, arena capacity and retention, flags and the top 25 arenas on exit. `2` also shows per-module diagnostics and lists up to 128 arenas with a peak of at least four pool pages, and the [hooks and patches](#hooks-and-patches) of every feature. |
 
 When `arenas: 16384/16384` appears, check the `[FA ARENAS]` line to see whether the limit blocked any promotions.
 
@@ -173,3 +173,23 @@ By default, non-Factorio programs use a 4 GiB pool with the THP fallback. They c
 FA_FORCE_INIT=1 FA_POOL_GB=-1 \
   LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so your_program
 ```
+
+## Hooks and patches
+
+With `FA_STATS=2` the report on exit lists how many places in the game's code each feature wanted to change and how many it did change. Hooks replace the entry of a function, patches change code or a table inside one. The numbers are taken once, after installation, by comparing the code with its original bytes, so a patch which was undone does not count.
+
+```
+[FA HOOKS] CB_SKIP hooks 247/247 patches 0/0 on
+[FA HOOKS] EOL_OPT hooks 0/0 patches 9/9 on
+[FA HOOKS] total hooks 266/266 patches 42/42
+```
+
+| State | Meaning |
+|---|---|
+| `on` | Everything is installed. |
+| `on, works without the missing ones` | The sites do not depend on each other, for example one loop per entity type. |
+| `switched itself off` | At least one site was missing, so the feature is not used. |
+| `off, the game's code was not recognized` | The feature stopped before it changed anything. |
+| `ON WITH MISSING HOOKS` | A bug, please report it. |
+
+Up to eight missing sites per feature follow with the function and the reason: the function is too short, its first instructions can't be moved, the code is not writable, or an earlier step failed. Features which only use the hooks of another one are not listed, for example `FA_EN_WINDOW` and `FA_CB_PREP`. `FA_HUGE_TEXT` and the allocator do not change the game's code.

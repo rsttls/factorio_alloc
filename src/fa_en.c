@@ -2480,7 +2480,7 @@ static void fa_en_sparse_format_stats(char *buf, size_t cap) {
 static void install_en_detours(void) {
     if (!cfg_target_proc || (cfg_en_opt <= 0 && cfg_en_sparse <= 0 && cfg_en_window <= 0 && cfg_en_lazy <= 0)) return;
     if (!fa_en.gd_valid || !fa_en.ud_valid || !fa_has_avx2()) return;
-    if (cfg_en_lazy > 0) fa_en_lazy_install_hooks();
+    if (cfg_en_lazy > 0) FA_INSTALL("EN_LAZY", &en_lazy_active, fa_en_lazy_install_hooks());
     en_orig_getdemand = (en_getdemand_fn)fa_build_trampoline(fa_en.gd_addr, fa_en.gd_len);
     en_orig_usedemand = (en_usedemand_fn)fa_build_trampoline(fa_en.ud_addr, fa_en.ud_len);
     if (!en_orig_getdemand || !en_orig_usedemand) return;
@@ -2512,7 +2512,10 @@ static void install_en_detours(void) {
                 return;
             }
         }
-        if (cfg_en_opt <= 0) {
+        if (cfg_en_opt > 0) {
+            fa_hook_independent();
+            fa_hook_absent("FA_EN_SPARSE, only FA_EN_OPT is used", "one of its hooks was refused");
+        } else {
             if (cfg_stats) {
                 static const char msg[] = "[FA] warn: en_sparse detour failed, skipped\n";
                 fa_write_stderr(msg, sizeof(msg) - 1);

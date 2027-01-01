@@ -81,12 +81,23 @@ all_cases_listed() {
     done
     return $missing
 }
-export -f all_cases_listed
+
+# A patch which does not go through fa_hook_unprotect is missing in the hook report.
+# The two exceptions restore the original bytes.
+all_patches_counted() {
+    local direct
+    direct=$(grep -nE 'mprotect\(.*PROT_WRITE' ../src/*.c | grep -vE 'fa_hook_unprotect|fa_pool\.c')
+    [ "$(wc -l <<<"$direct")" = 2 ] && grep -q fa_agt_idle.c <<<"$direct" && grep -q fa_surface_phase.c <<<"$direct" && return 0
+    echo "unexpected mprotect calls:"; echo "$direct"
+    return 1
+}
+export -f all_cases_listed all_patches_counted
 export feature_cases
 
 suite_quick() {
     echo "== every test case is part of a suite"
     run "all cases are listed" 30 none -- bash -c all_cases_listed
+    run "all patches are counted" 30 none -- bash -c all_patches_counted
 
     echo "== entry point prologues"
     run "no stack realignment in entry points" 60 none -- ./check_prologue.sh \
@@ -161,6 +172,8 @@ suite_quick() {
     run "eol_pred"                            300 libfa_test.so $T -- $B/eol_pred
     run "sp_chunks"                           300 libfa_test.so $T -- $B/sp_chunks
     run "mark_hook"                           300 libfa_test.so $T -- $B/mark_hook
+    run "hook_report"                         300 libfa_test.so $T FA_STATS=2 -- $B/hook_report 1
+    run "hook_report FA_STATS=1"              300 libfa_test.so $T FA_STATS=1 -- $B/hook_report 0
     run "ac_spawn"                            300 libfa_test.so $T -- $B/ac_spawn
     run "hub_counts"                          300 libfa_test.so $T -- $B/hub_counts
     run "ins_stacks"                          300 libfa_test.so $T -- $B/ins_stacks
@@ -270,6 +283,7 @@ suite_full() {
         run "$lib eol_pred"                       300 $lib $T -- $B/eol_pred
         run "$lib sp_chunks"                      300 $lib $T -- $B/sp_chunks
         run "$lib mark_hook"                      300 $lib $T -- $B/mark_hook
+        run "$lib hook_report"                    300 $lib $T FA_STATS=2 -- $B/hook_report 1
         run "$lib ac_spawn"                       300 $lib $T -- $B/ac_spawn
         run "$lib hub_counts"                     300 $lib $T -- $B/hub_counts
         run "$lib ins_stacks"                     300 $lib $T -- $B/ins_stacks

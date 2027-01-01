@@ -495,15 +495,18 @@ static int fa_prologue_has_internal_target(const uint8_t *code, size_t n, size_t
 
 static int install_detour_replace(uintptr_t target_addr, size_t func_len, void *hook_fn) {
     if (!target_addr || !hook_fn) return 0;
+    fa_hook_expect(target_addr, 14U, FA_HOOK_ENTRY);
     size_t max_p = (func_len > 0 && func_len < 64U) ? func_len : 64U;
     uint8_t *target = (uint8_t *)target_addr;
     size_t n = fa_decode_prologue_len(target, max_p);
-    if (n < 14U || n > 32U) return 0;
-    if (fa_prologue_has_internal_target(target, n, func_len)) return 0;
+    if (n < 14U || n > 32U) return fa_hook_fail(target_addr, "unknown code at the function entry");
+    if (fa_prologue_has_internal_target(target, n, func_len)) {
+        return fa_hook_fail(target_addr, "a jump leads into the function entry");
+    }
 
     uintptr_t pg = target_addr & ~4095ULL;
     size_t mlen = ((target_addr + n) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    if (!fa_hook_unprotect(target_addr, (void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     uint8_t stub[14] = {0xff, 0x25, 0, 0, 0, 0};
     uintptr_t dst = (uintptr_t)hook_fn;
     memcpy(stub + 6, &dst, 8);
@@ -1490,7 +1493,10 @@ static void fa_discover_cb_skip(uintptr_t goocb_cmp_addr) {
 // ============================================================================
 
 static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
-    if (!addr || func_len < 14U) return NULL;
+    if (!addr) return NULL;
+    fa_hook_expect(addr, 14U, FA_HOOK_ENTRY);
+    if (func_len < 14U) { fa_hook_fail(addr, "the function is too short to hook"); return NULL; }
+    fa_hook_fail(addr, "unknown code or a branch in the first 14 bytes");
     const uint8_t *code = (const uint8_t *)addr;
     size_t steal = 0;
     int has_rip = 0;
@@ -1512,6 +1518,7 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
         }
         steal += ins.len;
     }
+    fa_hook_fail(addr, "no memory near the code for the original entry");
 
     uint8_t *tr = NULL;
     if (!has_rip) {
@@ -1561,13 +1568,15 @@ static void *fa_build_trampoline(uintptr_t addr, size_t func_len) {
     uint64_t ret_addr = (uint64_t)(addr + steal);
     memcpy(tr + steal + 6, &ret_addr, 8);
     __builtin___clear_cache((char *)tr, (char *)(tr + steal + 14U));
+    fa_hook_fail(addr, FA_HOOK_NOT_REACHED);
     return tr;
 }
 
 static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
+    fa_hook_expect(addr, 14U, FA_HOOK_ENTRY);
     uintptr_t page = addr & ~4095ULL;
     size_t plen = (((addr + 14U) + 4095ULL) & ~4095ULL) - page;
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    if (!fa_hook_unprotect(addr, (void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     uint8_t *dst = (uint8_t *)addr;
     dst[0] = 0xff;
     dst[1] = 0x25;
@@ -1590,6 +1599,8 @@ static int fa_build_mark_stub(uint8_t *slot, uintptr_t addr, size_t func_len, co
     const uint8_t *code = (const uint8_t *)addr;
     uint8_t *s = slot;
     uint64_t flag_addr = (uint64_t)(uintptr_t)flag;
+    fa_hook_expect(addr, 5U, FA_HOOK_ENTRY);
+    fa_hook_fail(addr, func_len < 5U ? "the function is too short to hook" : "the first 5 bytes can't be moved");
     *s++ = 0x49; *s++ = 0xbb;                               // movabs $flag, %r11
     memcpy(s, &flag_addr, 8); s += 8;
     *s++ = 0x41; *s++ = 0xc6; *s++ = 0x03; *s++ = 0x01;     // movb $1, (%r11)
@@ -1638,6 +1649,7 @@ static int fa_build_mark_stub(uint8_t *slot, uintptr_t addr, size_t func_len, co
     int32_t b32 = (int32_t)back;
     *s++ = 0xe9;                                            // jmp back
     memcpy(s, &b32, 4);
+    fa_hook_fail(addr, FA_HOOK_NOT_REACHED);
     return 1;
 }
 
@@ -1663,7 +1675,8 @@ static int fa_patch_entry_jmp5(uintptr_t addr, const void *target) {
     uintptr_t page = addr & ~4095ULL;
     size_t plen = (((addr + 5U) + 4095ULL) & ~4095ULL) - page;
     int32_t d32 = (int32_t)((int64_t)(uintptr_t)target - (int64_t)(addr + 5U));
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(addr, 5U, FA_HOOK_ENTRY);
+    if (!fa_hook_unprotect(addr, (void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     *(uint8_t *)addr = 0xe9;
     memcpy((uint8_t *)addr + 1, &d32, 4);
     if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;

@@ -1482,7 +1482,8 @@ static uint8_t *fa_acr_alloc_near(uintptr_t anchor) {
 static int fa_acr_patch_bytes(uintptr_t addr, const uint8_t *bytes, size_t len) {
     uintptr_t pg = addr & ~4095ULL;
     size_t plen = (((addr + len) + 4095ULL) & ~4095ULL) - pg;
-    if (mprotect((void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(addr, len, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(addr, (void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     memcpy((void *)addr, bytes, len);
     (void)mprotect((void *)pg, plen, PROT_READ | PROT_EXEC);
     __builtin___clear_cache((char *)addr, (char *)(addr + len));

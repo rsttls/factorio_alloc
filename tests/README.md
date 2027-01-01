@@ -119,6 +119,16 @@ With a local Linux 2.1.28 installation and a built library, run the optional bas
 
 The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, prefetch-only, combined and preset runs. In mode 5 it requires active lookahead, every request submitted by Factorio and zero direct queue changes. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs. It verifies that `FA_ALL_OPT=1` activates chart batching and CB skip mode 3, adding `FA_RELAXED=1` selects mode 1, and both features stay off with explicit zero overrides or no preset.
 
+## Hooks and patches
+
+`hook_report` checks the counter behind the `[FA HOOKS]` lines of `FA_STATS=2`, including hooks which are refused, rolled back or not found. With a local Linux 2.1.28 installation, the optional check below starts the real game with `--version`:
+
+```bash
+./tests/hook_failures.sh /path/to/factorio [/path/to/another ...]
+```
+
+It fails if a hook of `FA_ALL_OPT=1` is missing. Then it refuses every site in turn and fails if the game crashes or a feature stays on with a missing hook. That takes about 30 seconds per installation, `FA_TEST_STEP=10` tries every tenth site. `FA_TEST_PRESET` selects other options.
+
 ## Settings on quiet circuits
 
 `FA_CB_SKIP` does not visit devices whose signals stay the same, so it has to notice every edit. `mark_hook` checks the hooks which report edits and the rule which selects the functions. With a local Linux 2.1.28 installation and a built library, the optional scenario compares the edits themselves with unmodified Factorio, tick by tick:

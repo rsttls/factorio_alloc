@@ -447,7 +447,8 @@ static int fa_tl_patch_bytes_checked(uintptr_t addr, const uint8_t *bytes, size_
     if (did_write) *did_write = 0;
     uintptr_t pg = addr & ~4095ULL;
     size_t plen = (((addr + len) + 4095ULL) & ~4095ULL) - pg;
-    if (mprotect((void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(addr, len, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(addr, (void *)pg, plen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     memcpy((void *)addr, bytes, len);
     if (did_write) *did_write = 1;
     int prot_ok = (mprotect((void *)pg, plen, PROT_READ | PROT_EXEC) == 0);
@@ -474,6 +475,7 @@ static int fa_tl_patch_abs_jmp_checked(uintptr_t addr, void *target, int *did_wr
     memset(patch + 2, 0, 4);
     uint64_t taddr = (uint64_t)(uintptr_t)target;
     memcpy(patch + 6, &taddr, 8);
+    fa_hook_expect(addr, 14U, FA_HOOK_ENTRY);
     return fa_tl_patch_bytes_checked(addr, patch, 14U, did_write);
 }
 

@@ -90,7 +90,8 @@ static int fa_patch_inplace(uintptr_t addr, const uint8_t *stub, size_t stub_len
     if (!addr || !stub || stub_len == 0) return 0;
     uintptr_t page = addr & ~4095ULL;
     size_t plen = (((addr + stub_len) + 4095ULL) & ~4095ULL) - page;
-    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(addr, stub_len, FA_HOOK_ENTRY);
+    if (!fa_hook_unprotect(addr, (void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     memcpy((void *)addr, stub, stub_len);
     if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
     __builtin___clear_cache((char *)addr, (char *)(addr + stub_len));

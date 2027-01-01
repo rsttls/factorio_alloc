@@ -749,14 +749,17 @@ typedef struct {
 static int fa_patch_branches(const FaRsPatch *sites, size_t count, size_t ncalls) {
     if (ncalls > count) return 0;
     size_t ready = 0;
+    for (size_t i = 0; i < count; i++) fa_hook_expect(sites[i].site, sites[i].len, FA_HOOK_PATCH);
     for (; ready < count; ready++) {
         const FaRsPatch *p = &sites[ready];
+        fa_hook_fail(p->site, "the site is too short or too far from the new code");
         if (ready < ncalls && (p->len != 5U || *(const uint8_t *)p->site != 0xe8)) break;
         int64_t rel = (int64_t)p->target - (int64_t)(p->site + 5U);
         if (p->len < 5U || p->len > 16U || rel < INT32_MIN || rel > INT32_MAX) break;
         uintptr_t pg = p->site & ~4095ULL;
-        if (mprotect((void *)pg, p->site - pg + p->len,
-                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) break;
+        if (!fa_hook_unprotect(p->site, (void *)pg, p->site - pg + p->len,
+                               PROT_READ | PROT_WRITE | PROT_EXEC)) break;
+        fa_hook_fail(p->site, "another site of the same feature failed");
     }
     if (ready == count) {
         for (size_t i = 0; i < count; i++) {
@@ -907,8 +910,11 @@ static void install_radar_scan_detour(void) {
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem != MAP_FAILED) {
             rq_cache = mem;
-            if (fa_rscan_install_mode(&fa_radar_scan, 4, 1)) {
-                radar_queue_active = radar_scan_active = 1;
+            // All or nothing. Without it the plain scan below is installed instead.
+            FA_INSTALL("RADAR_QUEUE", &radar_queue_active,
+                       radar_queue_active = fa_rscan_install_mode(&fa_radar_scan, 4, 1));
+            if (radar_queue_active) {
+                radar_scan_active = 1;
                 return;
             }
             rq_cache = NULL;

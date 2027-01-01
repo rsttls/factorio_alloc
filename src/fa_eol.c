@@ -1500,7 +1500,8 @@ static int install_eol_one_bridge(const FaEolBridge *b, void *c_loop_fn) {
     uintptr_t entry = b->entry_addr;
     uintptr_t pg = entry & ~4095ULL;
     size_t mlen = ((entry + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    if (mprotect((void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(entry, 14U, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(entry, (void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     uint8_t stub[14] = { 0xff, 0x25, 0, 0, 0, 0 };
     uintptr_t dst = (uintptr_t)br;
     memcpy(stub + 6, &dst, 8);
@@ -1594,8 +1595,11 @@ static void install_eol_opt_detours(void) {
         (void *)&fa_eol_agritower_d2
     };
     int ok = 0;
+    fa_hook_independent(); // one loop per entity type
     for (int i = 0; i < EOL_NUM_BRIDGES; i++) {
-        if ((mask & (1U << i)) && br[i].valid) {
+        if ((mask & (1U << i)) && !br[i].valid) {
+            fa_hook_absent("one of the entity loops", "its code was not recognized");
+        } else if (mask & (1U << i)) {
             void *fn = deep ? fns_d3[i] : (use_w ? fns_d2w[i] : fns_d2[i]);
             int try_insm = 0;
             if (i == EOL_IDX_INSERTER && !deep && !use_w) {

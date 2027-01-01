@@ -827,7 +827,8 @@ typedef struct {
 static int fa_agt_apply_patch(FaAgtPatchRec *rec, uintptr_t addr, const uint8_t *bytes, uint8_t len) {
     uintptr_t pg_s = addr & ~(uintptr_t)4095ULL;
     uintptr_t pg_e = (addr + len + 4095ULL) & ~(uintptr_t)4095ULL;
-    if (mprotect((void *)pg_s, pg_e - pg_s, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    fa_hook_expect(addr, len, FA_HOOK_PATCH);
+    if (!fa_hook_unprotect(addr, (void *)pg_s, pg_e - pg_s, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
     rec->addr = addr;
     rec->len  = len;
     memcpy(rec->orig, (const void *)addr, len);

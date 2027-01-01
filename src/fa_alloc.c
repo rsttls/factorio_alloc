@@ -677,50 +677,51 @@ static void on_load(void) {
     if (cfg_target_proc && (cfg_cb_opt > 0 || cfg_cb_skip > 0 || cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0 || cfg_surf_part > 0 || cfg_repack > 0 || cfg_scout > 0 || cfg_eol_opt > 0 || cfg_eol_trace > 0 || cfg_eol_dyn > 0 || cfg_eol_win > 0 || cfg_eol_sort > 0 || cfg_ins_motion > 0 || cfg_sp_opt > 0 || cfg_cn_opt > 0 || cfg_ln_opt > 0 || cfg_ac_opt > 0 || cfg_ac_relaxed > 0 || cfg_ac_blend > 0 || cfg_ac_nurbs > 0 || cfg_ac_fanout > 0 || cfg_orbit_slots > 0 || cfg_coloc_opt > 0 || cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_flow > 0 || cfg_craft_step > 0 || cfg_craft_items > 0 || cfg_craft_opt > 0 || cfg_craft_mid > 0 || cfg_phase_opt > 0 || cfg_phase_diag > 0 || cfg_pollution_prefetch || cfg_chart_batch > 0 || cfg_tl_seek > 0 || cfg_tl_schedule > 0 || cfg_agt_idle > 0 || cfg_surface_phase > 0 || cfg_sp_chunks > 0 || cfg_ac_spawn > 0 || cfg_hub_counts > 0 || cfg_ins_stacks > 0)) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
-        if (cfg_cb_opt > 0) install_cbm_detour();
-        if (cfg_cb_opt > 0 && cfg_cb_skip > 0) install_cb_skip_detours();
-        if (cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0) install_en_detours();
-        if (cfg_surf_part > 0) install_surf_detours();
-        if (cfg_repack > 0 || cfg_scout > 0) install_eol_detour();
-        if (cfg_eol_opt > 0) install_eol_opt_detours();
+        if (cfg_cb_opt > 0) FA_INSTALL("CB_OPT", &cb_detour_active, install_cbm_detour());
+        if (cfg_cb_opt > 0 && cfg_cb_skip > 0) FA_INSTALL("CB_SKIP", &cb_skip_active, install_cb_skip_detours());
+        if (cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0) FA_INSTALL("EN_OPT", &en_detour_active, install_en_detours());
+        if (cfg_surf_part > 0) FA_INSTALL("SURF_PART", &surf_detour_active, install_surf_detours());
+        if (cfg_repack > 0 || cfg_scout > 0) FA_INSTALL("REPACK", &eol_detour_active, install_eol_detour());
+        if (cfg_eol_opt > 0) FA_INSTALL("EOL_OPT", &eol_opt_count, install_eol_opt_detours());
         else {
             if (cfg_ins_motion > 0) ins_motion_inactive_reason = 2U;
             if (cfg_craft_mid > 0)  craft_mid_inactive_reason = 2U;
         }
-        if (cfg_sp_opt > 0) install_sp_detour();
-        if (cfg_sp_chunks) sp_chunks_active = sp_chunks_install();
+        if (cfg_sp_opt > 0) FA_INSTALL("SP_OPT", &sp_opt_active, install_sp_detour());
+        if (cfg_sp_chunks) FA_INSTALL("SP_CHUNKS", &sp_chunks_active, sp_chunks_active = sp_chunks_install());
         if (cfg_eol_sort == 10 && !eol_rank_ready()) cfg_eol_sort = 7;
-        if (cfg_eol_sort > 0) eol_load_active = eol_load_install();
+        if (cfg_eol_sort > 0) FA_INSTALL("EOL_SORT", &eol_load_active, eol_load_active = eol_load_install());
         if (cfg_eol_sort == 10 && !eol_load_active) cfg_eol_sort = 7;
-        if (cfg_ac_spawn) ac_spawn_active = ac_spawn_install();
-        if (cfg_hub_counts) hub_counts_active = hub_counts_install();
-        if (cfg_ins_stacks) ins_stacks_active = ins_stacks_install();
-        if (cfg_cn_opt > 0) install_cn_detours();
-        if (cfg_ln_opt > 0) install_ln_detour();
-        if (cfg_ac_opt > 0) install_ac_detours();
-        if (cfg_orbit_slots) orbit_active = orbit_install();
-        if (cfg_ac_fanout) acf_active = acf_install();
-        if (cfg_ac_nurbs) ac_nurbs_active = fa_acn_install(ac_nurbs_target, cfg_ac_nurbs);
+        if (cfg_ac_spawn) FA_INSTALL("AC_SPAWN", &ac_spawn_active, ac_spawn_active = ac_spawn_install());
+        if (cfg_hub_counts) FA_INSTALL("HUB_COUNTS", &hub_counts_active, hub_counts_active = hub_counts_install());
+        if (cfg_ins_stacks) FA_INSTALL("INS_STACKS", &ins_stacks_active, ins_stacks_active = ins_stacks_install());
+        if (cfg_cn_opt > 0) FA_INSTALL("CN_OPT", &cn_opt_active, install_cn_detours());
+        if (cfg_ln_opt > 0) FA_INSTALL("LN_OPT", &ln_opt_active, install_ln_detour());
+        if (cfg_ac_opt > 0) FA_INSTALL("AC_OPT", &ac_detour_active, install_ac_detours());
+        if (cfg_orbit_slots) FA_INSTALL("ORBIT_SLOTS", &orbit_active, orbit_active = orbit_install());
+        if (cfg_ac_fanout) FA_INSTALL("AC_FANOUT", &acf_active, acf_active = acf_install());
+        if (cfg_ac_nurbs) FA_INSTALL("AC_NURBS", &ac_nurbs_active, ac_nurbs_active = fa_acn_install(ac_nurbs_target, cfg_ac_nurbs));
         // Validate the frame before FA_AC_RELAXED=3 wraps the same function entry.
-        if (cfg_ac_blend) ac_blend_active = fa_acb_install(ac_blend_target, cfg_ac_blend);
+        if (cfg_ac_blend) FA_INSTALL("AC_BLEND", &ac_blend_active, ac_blend_active = fa_acb_install(ac_blend_target, cfg_ac_blend));
         if (cfg_ac_relaxed > 0) {
             if (cfg_ac_relaxed < 1 || cfg_ac_relaxed > 4) ac_relaxed_inactive_reason = 1U;
             else if (!fa_ac_relaxed.valid) ac_relaxed_inactive_reason = 2U;
-            else install_ac_relaxed_detour();
+            else FA_INSTALL("AC_RELAXED", &ac_relaxed_active, install_ac_relaxed_detour());
         }
-        if (cfg_coloc_opt > 0) install_coloc_detours();
-        if (cfg_radar_opt > 0) install_radar_detour();
-        if (cfg_radar_scan > 0) install_radar_scan_detour();
-        if (cfg_craft_flow) craft_flow_active = fa_craft_flow_install();
-        if (cfg_craft_step) craft_step_active = fa_craft_step_install();
-        if (cfg_craft_items) craft_items_active = fa_craft_items_install();
-        if (cfg_craft_opt > 0) install_craft_detour();
-        if (cfg_pollution_prefetch) pollution_prefetch_active = fa_poll_install();
-        if (cfg_chart_batch) chart_batch_active = fa_chart_install();
-        if (cfg_tl_seek) tl_seek_active = fa_tl_seek_install(tl_seek_target);
-        if (cfg_tl_schedule > 0) install_tl_schedule_detour();
-        if (cfg_agt_idle > 0) install_agt_idle_detour();
-        if (cfg_surface_phase > 0) install_surface_phase_detour();
+        if (cfg_coloc_opt > 0) FA_INSTALL("COLOC_OPT", &coloc_detour_active, install_coloc_detours());
+        if (cfg_radar_opt > 0) FA_INSTALL("RADAR_OPT", &radar_opt_active, install_radar_detour());
+        if (cfg_radar_scan > 0) FA_INSTALL("RADAR_SCAN", &radar_scan_active, install_radar_scan_detour());
+        if (cfg_craft_flow) FA_INSTALL("CRAFT_FLOW", &craft_flow_active, craft_flow_active = fa_craft_flow_install());
+        if (cfg_craft_step) FA_INSTALL("CRAFT_STEP", &craft_step_active, craft_step_active = fa_craft_step_install());
+        if (cfg_craft_items) FA_INSTALL("CRAFT_ITEMS", &craft_items_active, craft_items_active = fa_craft_items_install());
+        if (cfg_craft_opt > 0) FA_INSTALL("CRAFT_OPT", &craft_opt_active, install_craft_detour());
+        if (cfg_pollution_prefetch) FA_INSTALL("POLLUTION_PREFETCH", &pollution_prefetch_active, pollution_prefetch_active = fa_poll_install());
+        if (cfg_chart_batch) FA_INSTALL("CHART_BATCH", &chart_batch_active, chart_batch_active = fa_chart_install());
+        if (cfg_tl_seek) FA_INSTALL("TL_SEEK", &tl_seek_active, tl_seek_active = fa_tl_seek_install(tl_seek_target));
+        if (cfg_tl_schedule > 0) FA_INSTALL("TL_SCHEDULE", &tl_schedule_active, install_tl_schedule_detour());
+        if (cfg_agt_idle > 0) FA_INSTALL("AGT_IDLE", &agt_idle_active, install_agt_idle_detour());
+        if (cfg_surface_phase > 0) FA_INSTALL("SURFACE_PHASE", &surface_phase_active, install_surface_phase_detour());
+        if (cfg_stats >= 2) fa_hook_finish();
     }
     if (!func_arena_table && cfg_churn_iso == 0 && cfg_pack_21 < 2) sym_release();
     remap_exe_huge_segments();
@@ -778,6 +779,7 @@ static void on_exit_stats(void) {
     char dbuf[1024];
     fa_discover_format_stats(dbuf, sizeof(dbuf));
     if (dbuf[0]) fa_write_stderr(dbuf, strlen(dbuf));
+    if (cfg_stats >= 2 && fa_hook_nfeatures > 0U) fa_hook_write_stats();
     if (cfg_ac_opt > 0 && cfg_stats >= 2) {
         char abuf[256];
         fa_ac_format_stats(abuf, sizeof(abuf));
