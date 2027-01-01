@@ -17,7 +17,7 @@ make quick -j8       # the same with the quick suite
 make sanitize -j8    # address, undefined behavior and thread sanitizer, needs Clang
 ```
 
-As many tests as the CPU has threads run side by side. `-j8` of `make` or `JOBS=8` of `run.sh` sets another number, `JOBS=1` runs them one after the other. Tests about huge pages, mapping limits or timing always run alone.
+As many tests as the CPU has threads run side by side. `-j8` of `make` or `JOBS=8` of `run.sh` sets another number, `JOBS=1` runs them one after the other. Tests about huge pages, mapping limits or timing run alone, after all others.
 
 Logs of every run are in `build/logs`. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
 `pool_exhaustion` keeps over 40000 OS mappings alive, where `vm.max_map_count`

@@ -22,17 +22,19 @@ failed=()
 JOBS=${JOBS:-$(grep -oP '(^| )-j\K[0-9]+' <<<"${MAKEFLAGS:-}" | tail -n 1)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || JOBS=$(nproc)
 
-# These run with nothing beside them: simulated 1 GiB pages, tens of thousands of mappings, and
+# These run after all others, with nothing beside them: simulated 1 GiB pages, tens of thousands of mappings, and
 # tests with a time limit of their own or threads which wait for each other
 ALONE='^(release |libfa_[a-z]*\.so |non-target |glibc |preset )?(hugepage|huge_refused|huge_text|pool_exhaustion|fork_handlers|thread_churn|layout|en_window|en_parallel)'
 
-pending=() # result files of started tests, printed in this order
+pending=() # result files of started tests and section titles, printed in this order
+later=()   # commands of the tests in ALONE
 serial=0   # 1 starts every test alone
 
 # Prints finished results, or all of them after waiting with "all"
 results() {
     local name rc secs log
     while [ ${#pending[@]} -gt 0 ]; do
+        if [[ ${pending[0]} == ==* ]]; then echo "${pending[0]}"; pending=("${pending[@]:1}"); continue; fi
         while [ ! -e "${pending[0]}" ]; do
             [ "${1:-}" = all ] || return 0
             wait -n
@@ -53,17 +55,18 @@ results() {
 }
 
 section() {
-    results all
-    echo "$1"
+    pending+=("$1")
+    results
 }
 
 # run NAME TIMEOUT LIB [VAR=value...] -- command
 # Variables go through env so only the final program is preloaded,
 # a preloaded timeout would strip LD_PRELOAD otherwise
 run() {
+    if [ "$MODE" = all_features ] && [[ $1 == *random_* ]]; then skip=$((skip + 1)); return; fi
+    if [ "$serial" = 0 ] && [[ $1 =~ $ALONE ]]; then later+=("$(printf '%q ' "$@")"); return; fi
     local name=$1 limit=$2 lib=$3
     shift 3
-    if [ "$MODE" = all_features ] && [[ $name == *random_* ]]; then skip=$((skip + 1)); return; fi
     local vars=()
     while [ "$1" != "--" ]; do
         vars+=("$1")
@@ -73,9 +76,7 @@ run() {
     local preload=()
     [ "$lib" != none ] && preload=("LD_PRELOAD=$PWD/$B/$lib")
     local log="$LOG/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.=' '_').log"
-    local result="$log.result" alone=$serial
-    [[ $name =~ $ALONE ]] && alone=1
-    [ "$alone" = 1 ] && results all
+    local result="$log.result"
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
     rm -f -- "$result"
     pending+=("$result")
@@ -85,7 +86,7 @@ run() {
         printf '%s\n' $? $((SECONDS - t0)) "$name" "$log" >"$result.part"
         mv -f -- "$result.part" "$result"
     ) &
-    if [ "$alone" = 1 ]; then results all; else results; fi
+    if [ "$serial" = 1 ]; then results all; else results; fi
 }
 
 T=FA_FORCE_INIT=1
@@ -538,6 +539,11 @@ case "$MODE" in
     *)      echo "unknown mode $MODE, use quick, all_features, full, matrix, smoke, huge, sanitize or all"; exit 2 ;;
 esac
 results all
+if [ ${#later[@]} -gt 0 ]; then
+    serial=1
+    section "== tests which run alone"
+    for cmd in "${later[@]}"; do eval "run $cmd"; done
+fi
 
 echo
 echo "passed $pass, failed $fail, skipped $skip"
