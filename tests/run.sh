@@ -18,9 +18,9 @@ fail=0
 skip=0
 failed=()
 
-# Tests at a time: JOBS, or the -jN of make
+# Tests at a time: JOBS, or the -jN of make, or one for each CPU thread
 JOBS=${JOBS:-$(grep -oP '(^| )-j\K[0-9]+' <<<"${MAKEFLAGS:-}" | tail -n 1)}
-[[ $JOBS =~ ^[1-9][0-9]*$ ]] || JOBS=1
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || JOBS=$(nproc)
 
 # These run with nothing beside them: simulated 1 GiB pages, tens of thousands of mappings, and
 # tests with a time limit of their own or threads which wait for each other

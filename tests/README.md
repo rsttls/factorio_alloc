@@ -6,7 +6,7 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
 ```bash
 cd tests
-make test -j8        # build everything and run all tests but the long randomized runs, eight at a time
+make test -j8        # build everything and run all tests but the long randomized runs
 make quick -j8       # the same with the quick suite
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # quick tests across 26 combinations of FA_* flags
@@ -17,7 +17,7 @@ make quick -j8       # the same with the quick suite
 make sanitize -j8    # address, undefined behavior and thread sanitizer, needs Clang
 ```
 
-`-j8` of `make` or `JOBS=8` of `run.sh` runs eight tests side by side, without it they run one after the other. Tests about huge pages, mapping limits or timing always run alone.
+As many tests as the CPU has threads run side by side. `-j8` of `make` or `JOBS=8` of `run.sh` sets another number, `JOBS=1` runs them one after the other. Tests about huge pages, mapping limits or timing always run alone.
 
 Logs of every run are in `build/logs`. Building all targets needs GCC, G++, Clang, static libstdc++ and the GCC UBSan runtime. SQLite is optional for the smoke suite.
 `pool_exhaustion` keeps over 40000 OS mappings alive, where `vm.max_map_count`
