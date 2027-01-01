@@ -19,7 +19,7 @@ Hardware: **Intel i7-12700KF** (`CB_OPT=1`) and **AMD Ryzen 5 5500** (`CB_OPT=2`
 | 5 | **`FA_EN_SPARSE=1`** (sparse full-power energy) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+3.24%** | **+2.49%** | 2-save geo (`abucnasty` `+4.00%`, `ammo` `+2.48%` Intel; `+1.75%` AMD on `CB=2`, Exp 15) |
 | 6 | **`FA_EOL_OPT=2`** (8-list AMAC prefetch) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+2.18%** | **+2.68%** | 2-save geo (`clux` + `ammo`) over `CB+HT+EN` (Exp 10) |
 | 7 | **`FA_CB_OPT=1/2` + `FA_HUGE_TEXT=2`** | **`FA_ALL_OPT=1`** | Vanilla-exact | **+2.77%** (`CB=1`) | **+1.92%** (`CB=2`) | 4-save geo vs `falloc` (Matrix; Zen 5 `CB=2` alone `-5.6%`) |
-| 8 | **`FA_EOL_SORT=2`** (all-8 addr radix sort) | Opt-in | Non-det (rare drift) | **+1.54% – +1.62%** | **+1.71%** | `clux` + `8M-prom` geo stacked on `EOL_WIN=4` (Exp 26) |
+| 8 | **`FA_EOL_SORT=2`** (all-8 addr radix sort) | Opt-in | Non-det (3 of 5 saves differ between runs, Exp 61) | **+1.54% – +1.62%** | **+1.71%** | `clux` + `8M-prom` geo stacked on `EOL_WIN=4` (Exp 26) |
 | 9 | **`FA_AC_NURBS=1` + `FA_AC_BLEND=2`** | **`FA_ALL_OPT=1`** | Vanilla-exact | **+1.46%** | **+1.36%** | Combined 4-save geo (Exp 43); `clux` `+2.72%/+2.28%`, `8M-prom` `+2.80%/+2.98%` |
 | 10 | **`FA_RADAR_OPT=1`** (in-place BMI2 `PDEP`) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+1.81%** | **+0.96%** | 2-save geo (`ammo` + `8M-prom`) stacked (`+1.19%` AMD on `CB=2`, Exp 16) |
 | 11 | **`FA_EOL_WIN=4`** (sliding-win 3-stage 2-hop) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.89%** | **+1.17% – +1.60%** | `clux` + `8M-prom` geo stacked (Exp 25) |
