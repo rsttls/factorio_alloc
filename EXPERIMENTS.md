@@ -1716,3 +1716,28 @@ Each chunk left by a dying asteroid is offered to all collectors of the platform
 | **AMD** | **Geomean** | — | **`+0.98%`** | **`+0.53%`** | **`+1.26%`** |
 
 - **Verdict: POSITIVE.** The loss on `Megabase_600` is gone and the two platform saves gain more than before. With `FA_EOL_PRED=1`: Intel `+1.16%`, all 5 saves faster. AMD `+1.26%` in spite of one slow run on `8M-ammo` (CV 4.47%).
+
+## Exp 54 — `FA_INS_STACKS=1`, Inserters Pass Over Empty Stacks (5 Saves)
+
+An inserter which takes from an inventory looks at its stacks one by one from the end. In 300 ticks on `Megabase_600` that were 123.7M stacks in 3.3M searches, and the loop took 6.9% of the main thread's samples.
+
+- **Stage A (`20270101T051847Z-b7e1a9d96020`, Intel, 1×500, shadow):** on in all 5 saves, 13.0M stacks taken up by the native loop, all where predicted, 0 mismatches.
+- **Stage B and stack (`20270101T052101Z-eff77de40347`, 2×1500, strict checksums, 30/30 vanilla-exact). `all3` is `FA_INS_STACKS=1 FA_EOL_PRED=1 FA_AC_SPAWN=1`:**
+
+| Server | Save | base | `stacks` (Δ% / CV%) | `all3` (Δ% / CV%) |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 193.30 | 199.51 (`+3.21%` / `0.03%`) | 201.77 (`+4.38%` / `0.02%`) |
+| Intel | `clux-5M-prom-106` | 108.11 | 108.05 (`-0.06%` / `0.05%`) | 110.24 (`+1.97%` / `0.06%`) |
+| Intel | `dmb_abucnasty` | 170.47 | 170.43 (`-0.02%` / `0.01%`) | 171.21 (`+0.44%` / `0.05%`) |
+| Intel | `mrx8024-8M-ammo` | 225.48 | 225.65 (`+0.08%` / `0.15%`) | 226.52 (`+0.46%` / `0.14%`) |
+| Intel | `mrx8024-8M-prom` | 72.69 | 72.57 (`-0.17%` / `0.01%`) | 73.93 (`+1.71%` / `0.01%`) |
+| **Intel** | **Geomean** | — | **`+0.60%`** | **`+1.78%`** |
+| AMD | `Megabase_600_Nauvis_done` | 122.87 | 127.86 (`+4.06%` / `0.72%`) | 130.60 (`+6.29%` / `0.43%`) |
+| AMD | `clux-5M-prom-106` | 69.34 | 69.26 (`-0.12%` / `0.55%`) | 70.60 (`+1.81%` / `0.90%`) |
+| AMD | `dmb_abucnasty` | 115.60 | 114.38 (`-1.06%` / `0.51%`) | 114.94 (`-0.57%` / `1.82%`) |
+| AMD | `mrx8024-8M-ammo` | 148.80 | 148.81 (`+0.00%` / `0.26%`) | 150.06 (`+0.85%` / `0.57%`) |
+| AMD | `mrx8024-8M-prom` | 47.01 | 46.89 (`-0.26%` / `0.34%`) | 47.97 (`+2.04%` / `0.51%`) |
+| **AMD** | **Geomean** | — | **`+0.51%`** | **`+2.06%`** |
+
+- **Verdict: POSITIVE.** `+3.21%` Intel and `+4.06%` AMD on `Megabase_600`, which keeps large and mostly empty chests, and within 0.2% on the other saves on Intel. The three flags together give `+1.78%` Intel and `+2.06%` AMD. All 5 saves are faster on Intel, and AMD `abucnasty` is `-0.57%` at a CV of 1.82%.
+- **Also tried, rejected on the laptop:** `FA_CHART_ORDER` (prefetch the nodes of the chart request set in last tick's order): `-0.61%` on `8M-ammo`, tree walk 0.43% to 0.35% of all user cycles. `FA_RELINK` (keep a moving entity in the map cells which it does not leave): no entity qualified in 300 ticks on `clux`, `8M-prom` and `Megabase_600`. The moves looked at on `clux` had a bounding box without extent, which covers a single cell, so there is nothing to keep.
