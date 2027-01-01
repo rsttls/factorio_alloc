@@ -2189,3 +2189,53 @@ Session `20270101T124641Z-9af62a976706`, 2×1500, `FA_STATS=0`, on top of `FA_AL
 | **AMD** | **Geomean (5 saves)** | — | **`-0.16%`** | **`-0.59%`** |
 
 - **Verdict: both stay rejected.** The asteroid prefetch is neutral on `clux` and `8M-prom`, the saves with many asteroids. A second helper is slower on both servers, most on `8M-ammo` and `abucnasty`.
+
+## Exp 63 — `FA_EOL_SORT=10`, Sorting Entities in Load Order (5 Saves)
+
+The second half of `FA_EOL_PACK` from Astra: a fixed rank for every entity, given while the save loads. Address order is the fastest sort but differs from run to run (Exp 61). Entities are loaded one after the other, so the load order is close to the address order and always the same.
+
+**Scratch version** (`20270101T134058Z-ee83dcb4af04`, 2×1500, `FA_STATS=0`, 80/80 complete). Cells: UPS (Δ% / CV%), the first column UPS (CV%).
+
+| Server | Save | `opt` | Address (2) | Position (7) | Load order |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600` | 202.13 (`0.06%`) | 204.94 (`+1.39%` / `0.12%`) | 204.54 (`+1.19%` / `0.04%`) | 204.75 (`+1.30%` / `0.01%`) |
+| Intel | `clux` | 110.35 (`0.02%`) | 111.97 (`+1.47%` / `0.13%`) | 111.34 (`+0.90%` / `0.04%`) | 111.52 (`+1.06%` / `0.09%`) |
+| Intel | `abucnasty` | 171.42 (`0.21%`) | 175.90 (`+2.61%` / `0.14%`) | 174.72 (`+1.93%` / `0.14%`) | 175.46 (`+2.35%` / `0.04%`) |
+| Intel | `8M-ammo` | 226.62 (`0.07%`) | 230.14 (`+1.55%` / `0.09%`) | 228.62 (`+0.89%` / `0.02%`) | 230.04 (`+1.51%` / `0.20%`) |
+| Intel | `8M-prom` | 74.07 (`0.05%`) | 75.22 (`+1.56%` / `0.06%`) | 74.86 (`+1.08%` / `0.03%`) | 75.13 (`+1.43%` / `0.04%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+1.72%`** | **`+1.20%`** | **`+1.53%`** |
+| AMD | `Megabase_600` | 128.93 (`0.72%`) | 132.78 (`+2.99%` / `1.21%`) | 132.14 (`+2.49%` / `0.90%`) | 134.28 (`+4.15%` / `0.94%`) |
+| AMD | `clux` | 71.24 (`0.04%`) | 71.96 (`+1.02%` / `0.59%`) | 71.36 (`+0.17%` / `0.07%`) | 71.68 (`+0.63%` / `0.07%`) |
+| AMD | `abucnasty` | 114.66 (`0.54%`) | 119.11 (`+3.88%` / `0.17%`) | 116.08 (`+1.24%` / `2.69%`) | 119.56 (`+4.27%` / `0.55%`) |
+| AMD | `8M-ammo` | 150.01 (`0.65%`) | 152.56 (`+1.70%` / `0.14%`) | 150.05 (`+0.03%` / `0.00%`) | 147.40 (`-1.74%` / `4.07%`) |
+| AMD | `8M-prom` | 47.89 (`0.29%`) | 48.67 (`+1.62%` / `0.38%`) | 48.23 (`+0.70%` / `0.18%`) | 48.41 (`+1.09%` / `0.58%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+2.24%`** | **`+0.92%`** | **`+1.65%`** |
+
+- **Checksums:** `opt` is vanilla-exact. Position and load order give one checksum per save in all 4 runs on both servers. Address order differs on `clux`, `8M-ammo` and `8M-prom`.
+- **Repeat of two noisy saves on AMD** (`20270101T140837Z-42de1f3c35fe`, 2×1500): load order `+1.11%` on `8M-ammo` (CV `0.07%`, in place of `-1.74%` with CV `4.07%`) and `+2.27%` on `abucnasty` (CV `0.32%`).
+- **An earlier session** (`20270101T130658Z-cf99cf83cde4`) showed Intel `-0.29%`, AMD `+0.92%` for load order. That version built a table of up to 13.7 million entries in the first tick, about 250 ms on the laptop. It says nothing about the order itself.
+
+**Committed version** (`f2aa6a5`), which ranks only the five sorted types: `20270101T144705Z-ef9852dbefa1`, 2×1500, `FA_STATS=0`, 80/80 complete.
+
+| Server | Save | `opt` | Load order (10) | `FA_RELAXED` | `FA_RELAXED` + 10 |
+|---|---|---:|---:|---:|---:|
+| Intel | `Megabase_600` | 201.67 (`0.18%`) | 204.54 (`+1.42%` / `0.08%`) | 206.68 (`+2.49%` / `0.10%`) | 207.54 (`+2.91%` / `0.31%`) |
+| Intel | `clux` | 110.23 (`0.12%`) | 111.40 (`+1.06%` / `0.02%`) | 112.47 (`+2.03%` / `0.00%`) | 112.35 (`+1.93%` / `0.31%`) |
+| Intel | `abucnasty` | 171.48 (`0.02%`) | 175.71 (`+2.46%` / `0.03%`) | 178.51 (`+4.10%` / `0.02%`) | 179.66 (`+4.77%` / `0.00%`) |
+| Intel | `8M-ammo` | 226.55 (`0.12%`) | 230.22 (`+1.62%` / `0.04%`) | 231.46 (`+2.17%` / `0.07%`) | 232.78 (`+2.75%` / `0.02%`) |
+| Intel | `8M-prom` | 73.94 (`0.02%`) | 75.06 (`+1.52%` / `0.09%`) | 75.43 (`+2.02%` / `0.02%`) | 75.74 (`+2.44%` / `0.04%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+1.62%`** | **`+2.56%`** | **`+2.96%`** |
+| AMD | `Megabase_600` | 130.10 (`0.44%`) | 133.31 (`+2.47%` / `0.44%`) | 133.86 (`+2.89%` / `0.46%`) | 135.21 (`+3.93%` / `1.21%`) |
+| AMD | `clux` | 71.30 (`0.09%`) | 70.91 (`-0.55%` / `0.73%`) | 72.05 (`+1.05%` / `0.04%`) | 72.50 (`+1.69%` / `0.04%`) |
+| AMD | `abucnasty` | 113.75 (`0.07%`) | 119.61 (`+5.15%` / `0.05%`) | 120.75 (`+6.15%` / `0.11%`) | 122.49 (`+7.68%` / `0.50%`) |
+| AMD | `8M-ammo` | 150.14 (`0.93%`) | 153.02 (`+1.92%` / `0.58%`) | 147.81 (`-1.55%` / `4.55%`) | 153.11 (`+1.98%` / `0.37%`) |
+| AMD | `8M-prom` | 48.16 (`0.04%`) | 48.60 (`+0.92%` / `0.01%`) | 48.58 (`+0.89%` / `0.15%`) | 48.86 (`+1.46%` / `0.01%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+1.96%`** | **`+1.85%`** | **`+3.32%`** |
+
+- **Checksums:** `opt` is vanilla-exact. Each of the three other settings gives one checksum per save in all 4 runs on both servers.
+- **Repeat of `8M-ammo` on AMD** (`20270101T153323Z-e66fd350b7ec`, 2×1500): mode 10 `+1.72%`, `FA_RELAXED` `+0.82%` (CV `0.15%`, in place of `-1.55%` with CV `4.55%`), both together `+2.10%`. With these values the AMD geomeans are `+1.92%`, `+2.34%` and `+3.35%`.
+- **Weak spot:** `clux` on AMD, `-0.55%` with CV `0.73%` in this session and `+0.63%` in the scratch session.
+
+**Bug found on the way:** all modes of `FA_EOL_SORT` went on counting calls when a second map was loaded in the same process. Mode 7 then gave another checksum for the same save. Fixed in `372deb6`, the first map of a process gives the same checksum as before.
+
+**Result:** kept as an option, off by default and in no preset. It is not vanilla-exact.
