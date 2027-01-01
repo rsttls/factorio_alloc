@@ -255,7 +255,7 @@ suite_quick() {
     run "en_lazy"                             300 libfa_test.so $T -- $B/en_lazy
     run "en_sparse"                           300 libfa_test.so $T -- $B/en_sparse
     run "en_window"                           300 libfa_test.so $T -- $B/en_window
-    run "en_parallel"                         300 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 20000
+    run "en_parallel"                         300 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 3000
 
     section "== allocator with the preset, target process"
     local P="$T FA_ALL_OPT=1"
@@ -306,6 +306,7 @@ suite_long() {
     for seed in $(seq 200 207); do
         run "random_threads seed $seed"           1800 libfa_test.so $T -- $B/random_threads $seed 40 12 40000
     done
+    run "en_parallel 20000"                   1800 libfa_test.so $T FA_STATS=2 -- $B/en_parallel 20000
     run "fork 2000"                           1800 libfa_test.so $T -- $B/fork 2000
     run "thread_churn 100000"                 1800 libfa_test.so $T -- $B/thread_churn 100000
 }
