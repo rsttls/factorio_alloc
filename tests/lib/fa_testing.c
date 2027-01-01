@@ -638,6 +638,18 @@ uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void 
     return n;
 }
 
+uint32_t fa_test_eol_pred_lab(void *sent, void **iter_ptr, uint8_t (*perf)(void *), uint32_t *calls) {
+    uintptr_t saved_perf = fa_eol_syms.lab_perf;
+    int saved_sort = cfg_eol_sort;
+    fa_eol_syms.lab_perf = (uintptr_t)perf;
+    cfg_eol_sort = 7;
+    uint32_t n = fa_eol_lab_pred(sent, iter_ptr);
+    *calls = eol_sort_find_slot(sent)->calls;
+    cfg_eol_sort = saved_sort;
+    fa_eol_syms.lab_perf = saved_perf;
+    return n;
+}
+
 void fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced) {
     *visits = eol_pred_visits[EOL_IDX_THRUSTER];
     *synced = eol_pred_hits[EOL_IDX_THRUSTER];

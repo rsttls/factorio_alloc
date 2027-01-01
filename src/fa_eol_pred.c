@@ -195,7 +195,6 @@ static inline __attribute__((always_inline)) void eol_pred_hop1(const uint8_t *e
 
 static inline __attribute__((always_inline)) uint32_t eol_pred_walk(
     void *sent, void **iter_ptr, int idx, uint32_t lines, int k, int stats) {
-    if (__builtin_expect(cfg_eol_sort > 0, 0) && idx == EOL_IDX_LAB) eol_sort_maybe(sent, idx, 0xb8U);
     FaEolPred p;
     FaEolPredSlot *slot = eol_pred_slot(sent);
     if (!slot || !eol_pred_begin(&p, slot)) {
@@ -204,6 +203,8 @@ static inline __attribute__((always_inline)) uint32_t eol_pred_walk(
         if (slot) slot->wanted = n;
         return n;
     }
+    // The fallback lab loop schedules its own sort. Advance exactly once per pass.
+    if (__builtin_expect(cfg_eol_sort > 0, 0) && idx == EOL_IDX_LAB) eol_sort_maybe(sent, idx, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
     uint32_t count = 0;

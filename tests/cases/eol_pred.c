@@ -99,6 +99,36 @@ static int compare(const char *what) {
     return 1;
 }
 
+static uint8_t research(void *ent) {
+    upd(ent);
+    return 0;
+}
+
+static int lab_schedule(void) {
+    static uint8_t energy[128] = { [0x10] = 1 }; // no energy update
+    static uint8_t progress[64];
+    static const int sizes[] = { 0, 1, 15, 20, 20, 1, 20, 20 };
+    World *x = &w[1];
+    cur_w = x;
+    for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); t++) {
+        reset(sizes[t]);
+        for (Node *p = x->sent.next; p != &x->sent; p = p->next) {
+            uint8_t *ent = (uint8_t *)p - NODE_OFF;
+            *(uint8_t **)(ent + 0x1a0) = energy;
+            *(uint8_t **)(ent + 0x108) = progress;
+            *(uint8_t **)(ent + 0x110) = progress + sizeof(progress);
+        }
+        x->n = 0;
+        uint32_t calls;
+        uint32_t n = fa_test_eol_pred_lab(&x->sent, (void **)&x->iter, research, &calls);
+        if (calls != t + 1 || n != (uint32_t)sizes[t] || x->n != sizes[t]) {
+            fprintf(stderr, "FAIL lab pass %zu, sort calls %u, visits %u/%d\n", t + 1, calls, n, x->n);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(void) {
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < MAX_N; i++) {
@@ -106,6 +136,7 @@ int main(void) {
             *(uint32_t *)w[k].ent[i] = (uint32_t)i;
         }
 
+    if (!lab_schedule()) return 1;
     static const int sizes[] = { 0, 1, 2, 15, 16, 17, 64, 2047, 2048, 2049, MAX_N };
     static const int churns[] = { 0, 5, 50, 400 };
     for (size_t c = 0; c < sizeof(churns) / sizeof(churns[0]); c++) {
