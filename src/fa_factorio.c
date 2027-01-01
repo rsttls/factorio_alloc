@@ -1098,81 +1098,111 @@ static int fa_decode_cb_prepare(const uint8_t *code, size_t len, const FaCbmInfo
     return got_tick && got_xchg;
 }
 
-typedef struct {
-    const char *sym;
-    uint8_t     required;
-} FaCbSkipSymSpec;
-
-static const FaCbSkipSymSpec fa_cb_skip_inval_specs[] = {
-    { "_ZN22ControlBehaviorManager14registerActiveEP24UpdatableControlBehavior", 1 },
-    { "_ZN16CircuitConnector25onNetworkConnectionChangeEb", 1 },
-    { "_ZN14CircuitNetwork12registerNodeERK20CircuitWireConnector", 1 },
-    { "_ZN14CircuitNetwork14unregisterNodeERK20CircuitWireConnector", 1 },
-    { "_ZN21CircuitNetworkManager19removeEmptyNetworksEv", 1 },
-    { "_ZN22ControlBehaviorManager4loadER15MapDeserialiser", 0 },
-    { "_ZN24UpdatableControlBehavior9setActiveEb", 0 },
-    { "_ZN19BaseControlBehavior9onDestroyEv", 0 },
-    { "_ZN23InserterControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN23InserterControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN23InserterControlBehavior16setCircuitSignalEhRK8SignalID", 0 },
-    { "_ZN23InserterControlBehavior20setCircuitSetFiltersEb", 0 },
-    { "_ZN23InserterControlBehavior22setCircuitSetStackSizeEb", 0 },
-    { "_ZN23InserterControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
-    { "_ZN23InserterControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN23InserterControlBehavior15setBehaviorModeEh", 0 },
-    { "_ZN23InserterControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN23InserterControlBehavior4loadERK12PropertyTree", 0 },
-    { "_ZN27GenericOnOffControlBehavior19setCircuitConditionEhRK16CircuitCondition", 0 },
-    { "_ZN27GenericOnOffControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN27GenericOnOffControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN27GenericOnOffControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN27GenericOnOffControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
-    { "_ZN35ControlBehaviorWithCircuitConnector17setOutputNetworksE23CircuitNetworkSelection", 0 },
-    { "_ZN30LuaGenericOnOffControlBehavior28luaWriteCircuitEnableDisableEP9lua_State", 0 },
-    { "_ZN26LuaInserterControlBehavior31luaWriteCircuitReadHandContentsEP9lua_State", 0 },
-    { "_ZN26LuaInserterControlBehavior27luaWriteCircuitReadHandModeEP9lua_State", 0 },
-    { "_ZN26LuaInserterControlBehavior40luaWriteCircuitStackControlInputSignalIDEP9lua_State", 0 },
-    { "_ZN25CombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN25CombinatorControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN32DeciderCombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN32DeciderCombinatorControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
-    { "_ZN32DeciderCombinatorControlBehavior4loadERK12PropertyTree", 0 },
-    { "_ZN35ArithmeticCombinatorControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN35ArithmeticCombinatorControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
-    { "_ZN35ArithmeticCombinatorControlBehavior4loadERK12PropertyTree", 0 },
-    { "_ZN32AssemblingMachineControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN32AssemblingMachineControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN32AssemblingMachineControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN32AssemblingMachineControlBehavior12copySettingsEPK19BaseControlBehaviorRK22CopyEntitySettingsData", 0 },
-    { "_ZN32AssemblingMachineControlBehavior4loadERK12PropertyTree", 0 },
-    { "_ZN32AssemblingMachineControlBehavior24applyBlueprintParametersERK26BlueprintParametersApplier", 0 },
-    { "_ZN32AgriculturalTowerControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN32AgriculturalTowerControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN32AgriculturalTowerControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN28TransportBeltControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN28TransportBeltControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN28TransportBeltControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN22FurnaceControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN22FurnaceControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN22FurnaceControlBehavior18setReadIngredientsEb", 0 },
-    { "_ZN22FurnaceControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN32AsteroidCollectorControlBehavior15setReadContentsEb", 0 },
-    { "_ZN32AsteroidCollectorControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN32AsteroidCollectorControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN32AsteroidCollectorControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN19LampControlBehavior15setBehaviorModeEh", 0 },
-    { "_ZN19LampControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN19LampControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN19LampControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN26MiningDrillControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN26MiningDrillControlBehavior27setConnectToLogisticNetworkEb", 0 },
-    { "_ZN26MiningDrillControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN27DisplayPanelControlBehavior5setupERK9SetupData", 0 },
-    { "_ZN32LogisticContainerControlBehavior14setSetRequestsEb", 0 },
-    { "_ZN32LogisticContainerControlBehavior17setCircuitEnabledEb", 0 },
-    { "_ZN32LogisticContainerControlBehavior25setCircuitModeOfOperationEhb", 0 },
-    { "_ZN32LogisticContainerControlBehavior5setupERK9SetupData", 0 },
+// Functions which change what a quiet behavior would do on its next visit. They are
+// selected by name, because a hand-written list of setters was incomplete: a missed
+// setter means that an edit is ignored while the circuit is quiet.
+// The game's own GameNotifications::queue sees most edits, but it belongs to the
+// GameView and does not run on a server without a GUI.
+static const char *const fa_cb_skip_exact[] = {
+    "_ZN22ControlBehaviorManager14registerActiveEP24UpdatableControlBehavior",
+    "_ZN22ControlBehaviorManager4loadER15MapDeserialiser",
+    "_ZN16CircuitConnector25onNetworkConnectionChangeEb",
+    "_ZN14CircuitNetwork12registerNodeERK20CircuitWireConnector",
+    "_ZN14CircuitNetwork14unregisterNodeERK20CircuitWireConnector",
+    "_ZN21CircuitNetworkManager19removeEmptyNetworksEv",
+    "_ZN10Combinator23setElectricEnergySourceEP20ElectricEnergySource",
+    "_ZN10Combinator9setFrozenEb",
+    "_ZN12DisplayPanel7setTextERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN12DisplayPanel24applyBlueprintParametersERK26BlueprintParametersApplier",
+    "_ZN9LuaEntity24luaWriteDisplayPanelTextEP9lua_State",
+    "_ZN9LuaEntity24luaWriteDisplayPanelIconEP9lua_State",
 };
+#define FA_CB_SKIP_N_EXACT (sizeof(fa_cb_skip_exact) / sizeof(fa_cb_skip_exact[0]))
+
+static const char *const fa_cb_skip_owners[] = {
+    "Base", "Updatable", "GenericOnOff", "Combinator", "DeciderCombinator",
+    "ArithmeticCombinator", "Inserter", "AssemblingMachine", "AgriculturalTower",
+    "TransportBelt", "Furnace", "AsteroidCollector", "Lamp", "MiningDrill",
+    "DisplayPanel", "LogisticContainer", "",
+};
+#define FA_CB_SKIP_N_OWNERS (sizeof(fa_cb_skip_owners) / sizeof(fa_cb_skip_owners[0]))
+
+static const char *const fa_cb_skip_methods[] = {
+    "set", "copySettings", "load", "apply", "update", "reInit", "checkActivate",
+    "onParametersChanged", "onDeconstruction", "onForceChanged", "onChangePosition",
+    "onNetworkChange", "onDestroy", "onStorageContentSorted",
+};
+static const char *const fa_cb_skip_lua_methods[] = {
+    "luaWrite", "luaSet", "luaAdd", "luaRemove", "luaMove",
+};
+static const char *const fa_cb_skip_actions[] = {
+    "setCircuitCondition", "setCircuitModeOfOperation", "setSignal", "setBehaviorMode",
+    "setControlBehavior", "switchConnectToLogisticNetwork", "editDisplayPanel",
+    "changeArithmeticCombinator", "dragDeciderCombinator", "addDeciderCombinator",
+    "modifyDeciderCombinator", "removeDeciderCombinator",
+};
+
+// Reads one <length><identifier> of a mangled name
+static const char *fa_mangled_ident(const char *p, const char **id, size_t *len) {
+    size_t n = 0;
+    if (*p < '1' || *p > '9') return NULL;
+    while (*p >= '0' && *p <= '9' && n < 4096U) n = n * 10U + (size_t)(*p++ - '0');
+    if (strnlen(p, n) < n) return NULL;
+    *id = p;
+    *len = n;
+    return p + n;
+}
+
+static int fa_cb_skip_has_prefix(const char *id, size_t len, const char *const *list, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        size_t l = strlen(list[i]);
+        if (len >= l && memcmp(id, list[i], l) == 0) return 1;
+    }
+    return 0;
+}
+
+static int fa_cb_skip_owner(const char *id, size_t len) {
+    static const char suffix[] = "ControlBehavior", wired[] = "ControlBehaviorWithCircuitConnector";
+    const size_t sl = sizeof(suffix) - 1U;
+    if (len == sizeof(wired) - 1U && memcmp(id, wired, len) == 0) return 1;
+    if (len < sl || memcmp(id + len - sl, suffix, sl) != 0) return 0;
+    for (size_t i = 0; i < FA_CB_SKIP_N_OWNERS; i++) {
+        if (strlen(fa_cb_skip_owners[i]) == len - sl && memcmp(id, fa_cb_skip_owners[i], len - sl) == 0) return 1;
+    }
+    return 0;
+}
+
+// Returns 0 or the kind of the function: 1 exact, 2 member, 3 Lua, 4 player action
+static int fa_cb_skip_is_setter(const char *name) {
+#define FA_CB_IN(list) fa_cb_skip_has_prefix(method, ml, list, sizeof(list) / sizeof((list)[0]))
+    const char *cls, *method, *p = name;
+    size_t cl, ml;
+    if (strncmp(p, "_ZThn", 5) == 0) {
+        p += 5;
+        while (*p >= '0' && *p <= '9') p++;
+        if (strncmp(p, "_N", 2) != 0) return 0;
+        p += 2;
+    } else if (strncmp(p, "_ZN", 3) == 0) {
+        p += 3;
+    } else {
+        return 0;
+    }
+    p = fa_mangled_ident(p, &cls, &cl);
+    if (p) p = fa_mangled_ident(p, &method, &ml);
+    if (!p || *p != 'E' || sym_ends_with(name, ".cold")) return 0;
+    for (size_t i = 0; i < FA_CB_SKIP_N_EXACT; i++) {
+        if (strcmp(name, fa_cb_skip_exact[i]) == 0) return 1;
+    }
+    // The visit itself is not a change
+    if (ml == 6U && memcmp(method, "update", 6) == 0) return 0;
+    if (fa_cb_skip_owner(cls, cl)) return FA_CB_IN(fa_cb_skip_methods) ? 2 : 0;
+    if (cl > 3U && memcmp(cls, "Lua", 3) == 0 && fa_cb_skip_owner(cls + 3, cl - 3U)) {
+        return FA_CB_IN(fa_cb_skip_lua_methods) ? 3 : 0;
+    }
+    if (cl == 18U && memcmp(cls, "InputActionHandler", 18) == 0) return FA_CB_IN(fa_cb_skip_actions) ? 4 : 0;
+    return 0;
+#undef FA_CB_IN
+}
 
 static const SymEntry *fa_sym_find_exact(const char *name) {
     for (uint32_t i = 0; i < sym_count; i++) {
@@ -1383,7 +1413,6 @@ static void fa_discover_cb_skip(uintptr_t goocb_cmp_addr) {
     fa_cb_skip.prepare_len     = 0;
     fa_cb_skip.inval_count     = 0;
     fa_cb_skip.inval_installed = 0;
-    fa_cb_skip.inval_failed    = 0;
     fa_cb_skip.diag_sym_count  = 0;
     if (!fa_cbm.valid || !fa_cbm.ins_valid) {
         fa_cb_skip.fail_step = 1;
@@ -1403,22 +1432,31 @@ static void fa_discover_cb_skip(uintptr_t goocb_cmp_addr) {
     fa_cb_skip.prepare_addr = paddr;
     fa_cb_skip.prepare_len  = plen;
 
-    size_t nspec = sizeof(fa_cb_skip_inval_specs) / sizeof(fa_cb_skip_inval_specs[0]);
-    if (nspec > FA_CB_SKIP_MAX_INVAL) nspec = FA_CB_SKIP_MAX_INVAL;
-    for (size_t i = 0; i < nspec; i++) {
-        const SymEntry *se = fa_sym_find_exact(fa_cb_skip_inval_specs[i].sym);
-        if (!se || se->end <= se->start) {
-            if (fa_cb_skip_inval_specs[i].required) {
-                fa_cb_skip.fail_step = (int)(10 + i);
-                return;
-            }
-            fa_cb_skip.inval_failed++;
-            continue;
+    uint32_t found[5] = {0};
+    for (uint32_t i = 0; i < sym_count; i++) {
+        const char *name = sym_name_at(sym_table[i].name_off);
+        int kind = name ? fa_cb_skip_is_setter(name) : 0;
+        if (!kind || sym_table[i].end <= sym_table[i].start) continue;
+        uintptr_t addr = exe_load_bias + (uintptr_t)sym_table[i].start;
+        size_t len = (size_t)(sym_table[i].end - sym_table[i].start);
+        found[kind]++;
+        // push %rbp; mov %rsp,%rbp; pop %rbp; ret: the base class does nothing
+        static const uint8_t empty[6] = { 0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3 };
+        if (len == sizeof(empty) && memcmp((const void *)addr, empty, len) == 0) continue;
+        int known = 0;
+        for (uint32_t k = 0; k < fa_cb_skip.inval_count && !known; k++) known = fa_cb_skip.inval_addrs[k] == addr;
+        if (known) continue;
+        if (fa_cb_skip.inval_count >= FA_CB_SKIP_MAX_INVAL) {
+            fa_cb_skip.fail_step = 4;
+            return;
         }
         uint32_t idx = fa_cb_skip.inval_count++;
-        fa_cb_skip.inval_addrs[idx] = exe_load_bias + (uintptr_t)se->start;
-        fa_cb_skip.inval_lens[idx]  = (size_t)(se->end - se->start);
-        fa_cb_skip.inval_req[idx]   = fa_cb_skip_inval_specs[i].required;
+        fa_cb_skip.inval_addrs[idx] = addr;
+        fa_cb_skip.inval_lens[idx]  = len;
+    }
+    if (found[1] != FA_CB_SKIP_N_EXACT || !found[2] || !found[3] || !found[4]) {
+        fa_cb_skip.fail_step = 5;
+        return;
     }
     fa_decode_cb_skip_classes(goocb_cmp_addr);
     for (uint32_t i = 0; i < sym_count && fa_cb_skip.diag_sym_count < FA_CB_SKIP_MAX_DIAG; i++) {
@@ -1541,6 +1579,95 @@ static int fa_patch_entry_jmp(uintptr_t addr, void *target) {
     memcpy(dst + 6, &taddr, 8);
     if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
     __builtin___clear_cache((char *)addr, (char *)(addr + 14U));
+    return 1;
+}
+
+// A hook which sets one byte and continues. It replaces only the first 5 bytes, so it
+// also fits functions which are too short, or branch too early, for fa_build_trampoline.
+// slot is FA_MARK_SLOT bytes within +-2 GB of addr. Returns 0 if the function can't be hooked.
+#define FA_MARK_SLOT 64U
+static int fa_build_mark_stub(uint8_t *slot, uintptr_t addr, size_t func_len, const uint8_t *flag) {
+    const uint8_t *code = (const uint8_t *)addr;
+    uint8_t *s = slot;
+    uint64_t flag_addr = (uint64_t)(uintptr_t)flag;
+    *s++ = 0x49; *s++ = 0xbb;                               // movabs $flag, %r11
+    memcpy(s, &flag_addr, 8); s += 8;
+    *s++ = 0x41; *s++ = 0xc6; *s++ = 0x03; *s++ = 0x01;     // movb $1, (%r11)
+    size_t steal = 0;
+    int64_t lowest_target = INT64_MAX;
+    while (steal < 5U) {
+        X86Insn ins;
+        if (steal >= func_len || !x86_decode_insn(code + steal, func_len - steal, &ins)) return 0;
+        if (ins.len == 0 || steal + ins.len > func_len) return 0;
+        const uint8_t *in = code + steal;
+        int short_jcc = ins.len == 2U && (in[0] & 0xf0U) == 0x70U;
+        int long_jcc  = ins.len == 6U && in[0] == 0x0fU && (in[1] & 0xf0U) == 0x80U;
+        if (short_jcc || long_jcc) {
+            int32_t d32;
+            if (short_jcc) d32 = (int8_t)in[1]; else memcpy(&d32, in + 2, 4);
+            int64_t target = (int64_t)(addr + steal + ins.len) + d32;
+            if (target < lowest_target) lowest_target = target;
+            if (target >= (int64_t)(addr + func_len)) return 0;
+            int64_t rel = target - (int64_t)(uintptr_t)(s + 6);
+            if (rel < INT32_MIN || rel > INT32_MAX) return 0;
+            d32 = (int32_t)rel;
+            *s++ = 0x0f;
+            *s++ = (uint8_t)(0x80U | ((short_jcc ? in[0] : in[1]) & 0x0fU));
+            memcpy(s, &d32, 4);
+            s += 4;
+            steal += ins.len;
+            continue;
+        }
+        if (ins.is_ret ? in[0] != 0xc3U : ins.is_branch) return 0;
+        memcpy(s, in, ins.len);
+        if (ins.is_rip_rel) {
+            if (!ins.has_disp || ins.has_imm) return 0;
+            int64_t rel = (int64_t)(addr + steal + ins.len) + ins.disp - (int64_t)(uintptr_t)(s + ins.len);
+            if (rel < INT32_MIN || rel > INT32_MAX) return 0;
+            int32_t d32 = (int32_t)rel;
+            memcpy(s + ins.len - 4U, &d32, 4);
+        }
+        s += ins.len;
+        steal += ins.len;
+    }
+    // A moved jump must not lead into the bytes which the hook replaces
+    if (lowest_target < (int64_t)(addr + steal)) return 0;
+    int64_t back = (int64_t)(addr + steal) - (int64_t)(uintptr_t)(s + 5);
+    int64_t to = (int64_t)(uintptr_t)slot - (int64_t)(addr + 5U);
+    if (back < INT32_MIN || back > INT32_MAX || to < INT32_MIN || to > INT32_MAX) return 0;
+    int32_t b32 = (int32_t)back;
+    *s++ = 0xe9;                                            // jmp back
+    memcpy(s, &b32, 4);
+    return 1;
+}
+
+static void *fa_mmap_near(uintptr_t addr, size_t size) {
+    uintptr_t base = addr & ~0x1FFFFFULL;
+    for (int step = 1; step <= 512; step++) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            int64_t cand = (int64_t)base + (int64_t)dir * (int64_t)step * 0x200000LL;
+            if (cand <= 0x10000LL) continue;
+            void *m = mmap((void *)(uintptr_t)cand, size, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) continue;
+            int64_t diff = (int64_t)(uintptr_t)m - (int64_t)addr;
+            if (diff < 0) diff = -diff;
+            if (diff < 0x60000000LL) return m;
+            munmap(m, size);
+        }
+    }
+    return NULL;
+}
+
+static int fa_patch_entry_jmp5(uintptr_t addr, const void *target) {
+    uintptr_t page = addr & ~4095ULL;
+    size_t plen = (((addr + 5U) + 4095ULL) & ~4095ULL) - page;
+    int32_t d32 = (int32_t)((int64_t)(uintptr_t)target - (int64_t)(addr + 5U));
+    if (mprotect((void *)page, plen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 0;
+    *(uint8_t *)addr = 0xe9;
+    memcpy((uint8_t *)addr + 1, &d32, 4);
+    if (mprotect((void *)page, plen, PROT_READ | PROT_EXEC) != 0) return 0;
+    __builtin___clear_cache((char *)addr, (char *)(addr + 5U));
     return 1;
 }
 
@@ -7390,10 +7517,10 @@ static void fa_discover_format_stats(char *buf, size_t cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");
         else n += snprintf(buf + n, cap - (size_t)n, "[FA DISCOVER] ");
         n += snprintf(buf + n, cap - (size_t)n,
-                      "cb_skip:req=%d,v=%d,on=%d,inv=%u/%u,fail=%u,err=%d",
+                      "cb_skip:req=%d,v=%d,on=%d,inv=%u/%u,err=%d",
                       cfg_cb_skip, fa_cb_skip.valid, cb_skip_active,
                       fa_cb_skip.inval_installed, fa_cb_skip.inval_count,
-                      fa_cb_skip.inval_failed, fa_cb_skip.fail_step);
+                      fa_cb_skip.fail_step);
     }
     if (cfg_eol_trace > 0 && (size_t)n < cap) {
         if (n > 0) n += snprintf(buf + n, cap - (size_t)n, " ");

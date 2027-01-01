@@ -121,6 +121,7 @@ suite_quick() {
     run "eol_win"                             300 libfa_test.so $T -- $B/eol_win
     run "eol_pred"                            300 libfa_test.so $T -- $B/eol_pred
     run "sp_chunks"                           300 libfa_test.so $T -- $B/sp_chunks
+    run "mark_hook"                           300 libfa_test.so $T -- $B/mark_hook
     run "ac_spawn"                            300 libfa_test.so $T -- $B/ac_spawn
     run "hub_counts"                          300 libfa_test.so $T -- $B/hub_counts
     run "ins_stacks"                          300 libfa_test.so $T -- $B/ins_stacks
@@ -227,6 +228,7 @@ suite_full() {
         run "$lib orbit_slots"                    300 $lib $T -- $B/orbit_slots
         run "$lib eol_pred"                       300 $lib $T -- $B/eol_pred
         run "$lib sp_chunks"                      300 $lib $T -- $B/sp_chunks
+        run "$lib mark_hook"                      300 $lib $T -- $B/mark_hook
         run "$lib ac_spawn"                       300 $lib $T -- $B/ac_spawn
         run "$lib hub_counts"                     300 $lib $T -- $B/hub_counts
         run "$lib ins_stacks"                     300 $lib $T -- $B/ins_stacks

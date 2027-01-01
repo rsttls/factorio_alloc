@@ -119,6 +119,16 @@ With a local Linux 2.1.28 installation and a built library, run the optional bas
 
 The scenario includes a player, powered radars, force sharing, chart clearing and recharting. It compares chart events and visibility snapshots with unmodified Factorio in shadow, submission-only, drain-only, prefetch-only, combined and preset runs. In mode 5 it requires active lookahead, every request submitted by Factorio and zero direct queue changes. It checks that both hooks execute, including with `FA_SYM=0`, and compares the number of predicted pops with live runs. It verifies that `FA_ALL_OPT=1` activates chart batching and CB skip mode 3, adding `FA_RELAXED=1` selects mode 1, and both features stay off with explicit zero overrides or no preset.
 
+## Settings on quiet circuits
+
+`FA_CB_SKIP` does not visit devices whose signals stay the same, so it has to notice every edit. `mark_hook` checks the hooks which report edits and the rule which selects the functions. With a local Linux 2.1.28 installation and a built library, the optional scenario compares the edits themselves with unmodified Factorio, tick by tick:
+
+```bash
+./tests/cb_settings.sh /path/to/factorio
+```
+
+It edits one device at a time on constant signals: combinator parameters, input wires, lamp colors, display panels, read options of machines, conditions, copied settings, a blueprint over an existing device, deconstruction, rotation and removed neighbors. It runs the preset, the preset without bitmap preparation, and the shadow mode. It fails if nothing was skipped, or if an edit which should be visible has no effect in Factorio. An optional second argument selects a different library.
+
 ## Pollution prefetch
 
 The quick suite checks the history with negative coordinates, inaccessible previous addresses, tick wrap, shrinking lists, empty rotations, capacity limits and surface eviction. The full suite repeats the checks with Clang and UBSan.

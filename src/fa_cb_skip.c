@@ -1033,13 +1033,13 @@ static void fa_cb_skip_format_stats(char *buf, size_t cap) {
     double ticks = cb_skip.stat_ticks ? (double)cb_skip.stat_ticks : 1.0;
     double tot_pct = cb_skip.stat_total_items ? 100.0 / (double)cb_skip.stat_total_items : 0.0;
     int off = snprintf(buf, cap,
-        "[FA CB SKIP] ticks=%lu rebuilds=%lu cls=%u/%u es=%u inv=%u/%u(fail=%u) nets/t=%.1f act_nets/t=%.2f | "
+        "[FA CB SKIP] ticks=%lu rebuilds=%lu cls=%u/%u es=%u inv=%u/%u nets/t=%.1f act_nets/t=%.2f | "
         "always/t=%.1f woken/t=%.1f nowire/t=%.1f skip=%.1f%% | shadow=%lu mm=%lu(k=%u,off=0x%x,mt=%u) | "
         "rej=[vt=%lu,inact=%lu,flg=%lu,out=%lu,nc=%lu,st=%lu,last=%lu] ins_flg=[logi=%lu,hand=%lu,oth=%lu]\n",
         (unsigned long)cb_skip.stat_ticks,
         (unsigned long)cb_skip.stat_rebuilds,
         cls_ok, (unsigned)CB_KIND_COUNT, (unsigned)fa_cb_skip.es_valid,
-        fa_cb_skip.inval_installed, fa_cb_skip.inval_count, fa_cb_skip.inval_failed,
+        fa_cb_skip.inval_installed, fa_cb_skip.inval_count,
         (double)cb_skip.stat_total_nets / ticks,
         (double)cb_skip.stat_active_nets / ticks,
         (double)cb_skip.stat_always_items / ticks,
@@ -1152,76 +1152,68 @@ static void fa_cb_skip_format_stats(char *buf, size_t cap) {
     }
 }
 
+// Every setter has to be hooked. Without one of them edits could go unnoticed,
+// so skipping stays off and a message says so.
 static void install_cb_skip_detours(void) {
-    if (!cfg_target_proc || cfg_cb_skip <= 0 || !cb_detour_active || !fa_cb_skip.valid) return;
+    if (!cfg_target_proc || cfg_cb_skip <= 0) return;
+    const uint32_t n = fa_cb_skip.inval_count;
+    const size_t size = ((size_t)n * FA_MARK_SLOT + 4095U) & ~(size_t)4095U;
+    uint8_t *page = NULL;
+    uintptr_t at = 0;
+    if (!cb_detour_active || !fa_cb_skip.valid || n == 0U) goto off;
 
-    uint8_t *stub_page = (uint8_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stub_page == MAP_FAILED) return;
-
-    void *tramps[FA_CB_SKIP_MAX_INVAL];
-    uint8_t *stubs[FA_CB_SKIP_MAX_INVAL];
-    memset(tramps, 0, sizeof(tramps));
-    memset(stubs, 0, sizeof(stubs));
-
-    uint64_t dirty_addr = (uint64_t)(uintptr_t)&cb_skip.dirty;
-    uint32_t built_ok = 0;
-    for (uint32_t i = 0; i < fa_cb_skip.inval_count; i++) {
-        void *tr = fa_build_trampoline(fa_cb_skip.inval_addrs[i], fa_cb_skip.inval_lens[i]);
-        if (!tr) {
-            if (fa_cb_skip.inval_req[i]) {
-                munmap(stub_page, 4096);
-                return;
-            }
-            fa_cb_skip.inval_failed++;
-            continue;
+    page = (uint8_t *)fa_mmap_near(fa_cb_skip.inval_addrs[0], size);
+    if (!page) { fa_cb_skip.fail_step = 20; goto off; }
+    for (uint32_t i = 0; i < n; i++) {
+        if (!fa_build_mark_stub(page + (size_t)i * FA_MARK_SLOT, fa_cb_skip.inval_addrs[i],
+                                fa_cb_skip.inval_lens[i], &cb_skip.dirty)) {
+            fa_cb_skip.fail_step = 1000 + (int)i;
+            at = fa_cb_skip.inval_addrs[i] - exe_load_bias;
+            goto off;
         }
-        uint8_t *s = stub_page + (size_t)i * 32U;
-        // movabs $&cb_skip.dirty, %r11  (49 bb <8>)
-        s[0] = 0x49; s[1] = 0xbb;
-        memcpy(s + 2, &dirty_addr, 8);
-        // movb $1, (%r11)               (41 c6 03 01)
-        s[10] = 0x41; s[11] = 0xc6; s[12] = 0x03; s[13] = 0x01;
-        // jmp *tr(%rip)                 (ff 25 00 00 00 00 <8>)
-        s[14] = 0xff; s[15] = 0x25;
-        s[16] = 0; s[17] = 0; s[18] = 0; s[19] = 0;
-        uint64_t tr_addr = (uint64_t)(uintptr_t)tr;
-        memcpy(s + 20, &tr_addr, 8);
-
-        tramps[i] = tr;
-        stubs[i]  = s;
-        built_ok++;
     }
+    if (mprotect(page, size, PROT_READ | PROT_EXEC) != 0) { fa_cb_skip.fail_step = 21; goto off; }
+    __builtin___clear_cache((char *)page, (char *)(page + size));
+    orig_cbm_prepare = (cb_prepare_fn)fa_build_trampoline(fa_cb_skip.prepare_addr, fa_cb_skip.prepare_len);
+    if (!orig_cbm_prepare) { fa_cb_skip.fail_step = 22; goto off; }
 
-    if (mprotect(stub_page, 4096, PROT_READ | PROT_EXEC) != 0) {
-        munmap(stub_page, 4096);
-        return;
-    }
-    __builtin___clear_cache((char *)stub_page, (char *)(stub_page + 4096));
-
-    orig_cbm_prepare = (cb_prepare_fn)fa_build_trampoline(fa_cb_skip.prepare_addr,
-                                                          fa_cb_skip.prepare_len);
-    if (!orig_cbm_prepare) return;
-
-    uint32_t installed = 0;
-    for (uint32_t i = 0; i < fa_cb_skip.inval_count; i++) {
-        if (!stubs[i]) continue;
-        if (!fa_patch_entry_jmp(fa_cb_skip.inval_addrs[i], stubs[i])) {
-            if (fa_cb_skip.inval_req[i]) return;
-            fa_cb_skip.inval_failed++;
-            continue;
+    // From here on the page stays: a patched setter only sets a flag which nobody reads
+    for (uint32_t i = 0; i < n; i++) {
+        if (!fa_patch_entry_jmp5(fa_cb_skip.inval_addrs[i], page + (size_t)i * FA_MARK_SLOT)) {
+            fa_cb_skip.fail_step = 2000 + (int)i;
+            at = fa_cb_skip.inval_addrs[i] - exe_load_bias;
+            page = NULL;
+            goto off;
         }
-        installed++;
+        fa_cb_skip.inval_installed++;
     }
-    fa_cb_skip.inval_installed = installed;
-    (void)built_ok;
-
+    page = NULL;
     if (fa_patch_entry_jmp(fa_cb_skip.prepare_addr, (void *)fa_cbm_prepare_wrap)) {
         cb_skip_active = 1;
+        return;
     }
+    fa_cb_skip.fail_step = 23;
+off:
+    if (page) munmap(page, size);
+    char msg[128];
+    int len = snprintf(msg, sizeof(msg), "[FA WARNING] FA_CB_SKIP is off: this game build is not supported (step %d, at 0x%lx)\n",
+                       fa_cb_skip.fail_step, (unsigned long)at);
+    if (len > 0) fa_write_stderr(msg, (size_t)len);
 }
 
 #ifdef FA_TESTING
+int fa_test_cb_skip_is_setter(const char *name) { return fa_cb_skip_is_setter(name); }
+// Hooks a function like install_cb_skip_detours does, returns 0 if it was left alone
+int fa_test_mark_hook(void *fn, size_t len, const uint8_t *flag) {
+    uint8_t *slot = (uint8_t *)fa_mmap_near((uintptr_t)fn, 4096);
+    if (!slot) return 0;
+    if (!fa_build_mark_stub(slot, (uintptr_t)fn, len, flag) ||
+        mprotect(slot, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(slot, 4096);
+        return 0;
+    }
+    return fa_patch_entry_jmp5((uintptr_t)fn, slot);
+}
 void fa_test_cb_skip_setup(uintptr_t ins_vtable, int32_t ins_delta,
                            uint32_t begin_off, uint32_t end_off,
                            uint32_t tick_off, uint32_t atomic_off,

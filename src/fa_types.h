@@ -707,7 +707,7 @@ typedef struct {
 
 static FaCbmInfo fa_cbm;
 
-#define FA_CB_SKIP_MAX_INVAL 80
+#define FA_CB_SKIP_MAX_INVAL 384
 #define FA_CB_SKIP_MAX_DIAG  64
 
 enum {
@@ -747,10 +747,8 @@ typedef struct {
     size_t    prepare_len;
     uintptr_t inval_addrs[FA_CB_SKIP_MAX_INVAL];
     size_t    inval_lens[FA_CB_SKIP_MAX_INVAL];
-    uint8_t   inval_req[FA_CB_SKIP_MAX_INVAL];
     uint32_t  inval_count;
     uint32_t  inval_installed;
-    uint32_t  inval_failed;
     FaCbSkipClassInfo classes[CB_KIND_COUNT];
     uintptr_t elec_es_vtable;
     uintptr_t void_es_vtable;
