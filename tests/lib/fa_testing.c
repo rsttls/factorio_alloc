@@ -643,6 +643,23 @@ void fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced) {
     *synced = eol_pred_hits[EOL_IDX_THRUSTER];
 }
 
+int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
+                          uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
+    static uint16_t empty;
+    FaSpcOut o;
+    memset(&o, 0, sizeof(o));
+    empty = empty_tile;
+    spc_empty_tile = &empty;
+    int r = spc_run(cur, end, idx, frame, platform, &o);
+    _mm_storeu_pd(out->pos, o.pos);
+    _mm_storel_epi64((__m128i *)(void *)&out->regs[0], o.now);
+    _mm_storel_epi64((__m128i *)(void *)&out->regs[2], o.tile);
+    _mm_storel_epi64((__m128i *)(void *)&out->regs[4], o.was);
+    out->cur = o.cur;
+    out->idx = o.idx;
+    return r;
+}
+
 uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
     uintptr_t saved_upd = fa_eol_syms.inserter_upd;
     FaInsStateInfo saved_st = fa_ins_st;

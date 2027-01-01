@@ -77,4 +77,5 @@
 #include "src/fa_tl_schedule.c"
 #include "src/fa_agt_idle.c"
 #include "src/fa_surface_phase.c"
+#include "src/fa_sp_chunks.c"
 #include "src/fa_alloc.c"

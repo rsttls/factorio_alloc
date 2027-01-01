@@ -76,6 +76,12 @@ With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` i
 
 With `FA_EOL_PRED=1`, the Thruster and Lab loops prefetch further ahead than the list links allow. Following links costs one dependent cache miss per node. Entities which stay in a list keep their order from tick to tick, and woken entities are linked at the front, so each pass records the visited nodes and the next pass uses that record to prefetch nodes 8 to 10 visits ahead. The record is aligned by node identity, and after a mismatch the loop searches for its place again and follows the links meanwhile. Recorded addresses are only prefetch hints. The live `*iter_ptr` still decides what is updated, so results do not change. Lists shorter than 16 nodes use the ordinary loop. Loops with longer updates got slower with this scheme and are not covered (Exp 50).
 
+## Asteroid chunks
+
+`SpacePlatform::update` moves every asteroid chunk of a platform on every tick. Fast platforms have thousands of them. Chunks which entered a new tile are checked against that tile and the platform bounds, one after the other, with a cache miss and unpredictable branches for each. `FA_SP_CHUNKS=1` replaces the loop head. It moves 64 chunks at a time, collects the ones to check without branching, prefetches their tiles and checks them in the native order. Chunks above a platform tile and a full removal list continue in the native code. The arithmetic keeps the native operations and their order, without fused multiply-add, so results do not change. `FA_SP_CHUNKS=2` runs the replacement on a copy and compares positions, flags and removals with the native loop.
+
+The installer needs one of the three Linux 2.1.28 builds and a matching fingerprint of the loop.
+
 ## Crafting machines
 
 These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. `FA_ALL_OPT=1` enables all three in mode `1`. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.

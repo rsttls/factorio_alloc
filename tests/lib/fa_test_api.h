@@ -120,6 +120,10 @@ FA_TEST_HOOK uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr
                                            void (*upd_fn)(void *));
 FA_TEST_HOOK uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void *));
 FA_TEST_HOOK void     fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced);
+// regs: position, tile and previous position, in 1/256 tiles except the tile
+typedef struct { double pos[2]; int32_t regs[6]; uint8_t *cur; uint64_t idx; } FaSpcTestOut;
+FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
+                                            uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out);
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
                                                 uint32_t *out_px, uint32_t *out_py, uint32_t *out_chk);
 FA_TEST_HOOK int      fa_test_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off);
