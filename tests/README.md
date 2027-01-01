@@ -162,6 +162,14 @@ With a local Linux 2.1.28 installation that includes Space Age, the optional che
 ./tests/platform.sh /path/to/factorio [libfactorio_alloc.so]
 ```
 
+## Script errors
+
+A script which fails in an event raised by the update of an entity ends the scenario with its message. That error is a C++ exception and passes the loops which `FA_EOL_OPT` replaces. `eol_unwind` walks the stack through a replaced loop. With a local Linux 2.1.28 installation, the optional check below lets a script fail while a rocket, a radar and a lab are updated, and fails if the game crashes instead:
+
+```bash
+./tests/script_error.sh /path/to/factorio [libfactorio_alloc.so]
+```
+
 ## Settings on quiet circuits
 
 `FA_CB_SKIP` does not visit devices whose signals stay the same, so it has to notice every edit. `mark_hook` checks the hooks which report edits and the rule which selects the functions. With a local Linux 2.1.28 installation and a built library, the optional scenario compares the edits themselves with unmodified Factorio, tick by tick:
