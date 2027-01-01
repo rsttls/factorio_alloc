@@ -108,10 +108,10 @@ $(B)/cxx_static: cases/cxx.cc $(HEADERS) | $(B)
 $(B):
 	mkdir -p $@
 
-test quick: all
-	./run.sh quick
+test: all
+	./run.sh all_features
 
-full matrix smoke huge: all
+quick full matrix smoke huge: all
 	./run.sh $@
 
 sanitize: $(SAN_TESTS)

@@ -6,7 +6,8 @@ huge pages (`FA_POOL_GB=-1` is exported for everything else).
 
 ```bash
 cd tests
-make test -j8        # build everything and run the quick suite, eight at a time
+make test -j8        # build everything and run all tests but the long randomized runs, eight at a time
+make quick -j8       # the same with the quick suite
 ./run.sh full        # quick suite plus long randomized runs, UBSan and clang builds
 ./run.sh matrix      # quick tests across 26 combinations of FA_* flags
 ./run.sh smoke       # python, git, gcc, sqlite and sort, output must match glibc
