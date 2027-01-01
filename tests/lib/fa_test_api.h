@@ -119,6 +119,8 @@ FA_TEST_HOOK int      fa_test_decode_eol_dyn(const uint8_t *belt_fn, size_t belt
 FA_TEST_HOOK int      fa_test_eol_dyn_table(void);
 FA_TEST_HOOK int      fa_test_decode_ins_state(const uint8_t *code, size_t len,
                                                uint32_t out7[7], uint8_t *out_fail_step);
+FA_TEST_HOOK size_t   fa_test_eol_bridge_code(int kind, uintptr_t entry, uintptr_t exit, uintptr_t loop,
+                                              uint8_t code[32]);
 FA_TEST_HOOK uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr,
                                            void (*upd_fn)(void *));
 FA_TEST_HOOK uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void *));

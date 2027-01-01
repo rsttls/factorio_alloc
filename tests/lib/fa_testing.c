@@ -718,6 +718,11 @@ int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_
     return r;
 }
 
+size_t fa_test_eol_bridge_code(int kind, uintptr_t entry, uintptr_t exit, uintptr_t loop, uint8_t code[32]) {
+    FaEolBridge b = { entry, exit, 0, 1, (uint8_t)kind };
+    return eol_bridge_code(&b, loop, code);
+}
+
 uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
     FaEolSyms saved_syms = fa_eol_syms;
     FaInsStateInfo saved_st = fa_ins_st;

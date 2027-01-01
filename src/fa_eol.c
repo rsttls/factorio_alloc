@@ -55,8 +55,6 @@ typedef uint8_t (*eol_lrobot_orders_fn)(void *);
 typedef void    (*eol_ent_deact_fn)(void *, void *);
 typedef void    (*eol_es_upd_fn)(void *, void *, void *, int, int);
 
-static uint8_t *eol_opt_tramp_page;
-static size_t   eol_opt_tramp_off;
 static uint32_t eol_lrobot_flag_off = 0xd9U;
 
 static inline int eol_insn_len(const uint8_t *code, size_t max_len) {
@@ -1450,64 +1448,42 @@ static inline __attribute__((always_inline)) uint32_t eol_agritower_impl(void *s
 static uint32_t fa_eol_agritower_d2(void *s, void **it)  { return eol_agritower_impl(s, it, 0); }
 static uint32_t fa_eol_agritower_d2w(void *s, void **it) { return eol_agritower_impl(s, it, 1); }
 
+// Calls the C loop from the start of the loop it replaces. Code elsewhere would have
+// no unwind info, and an exception which leaves an update has to pass this frame, for
+// example when a script fails in an event raised by a projectile, a radar or a lab.
+static size_t eol_bridge_code(const FaEolBridge *b, uintptr_t loop, uint8_t code[32]) {
+    static const struct { uint8_t sentinel[3], count[3]; } regs[] = {
+        [EOL_KIND_STD]  = {{0x4c, 0x89, 0xf7}, {0x41, 0x89, 0xc7}}, // mov r14, rdi; mov eax, r15d
+        [EOL_KIND_LAB]  = {{0x4c, 0x89, 0xff}, {0x41, 0x89, 0xc4}}, // mov r15, rdi; mov eax, r12d
+        [EOL_KIND_LOGI] = {{0x48, 0x89, 0xcf}, {0x41, 0x89, 0xc7}}, // mov rcx, rdi; mov eax, r15d
+    };
+    size_t o = 0;
+    memcpy(code, regs[b->kind].sentinel, 3); o += 3;
+    code[o++] = 0x48; code[o++] = 0x89; code[o++] = 0xde; // mov rbx, rsi
+    code[o++] = 0x48; code[o++] = 0xb8;                   // mov $loop, rax
+    memcpy(code + o, &loop, 8); o += 8;
+    code[o++] = 0xff; code[o++] = 0xd0;                   // call *rax
+    memcpy(code + o, regs[b->kind].count, 3); o += 3;
+    code[o++] = 0xe9;                                     // jmp exit
+    if (b->exit_addr < b->entry_addr + o + 4U || b->exit_addr - b->entry_addr > INT32_MAX) return 0;
+    int32_t rel = (int32_t)(b->exit_addr - (b->entry_addr + o + 4U));
+    memcpy(code + o, &rel, 4);
+    return o + 4U;
+}
+
 static int install_eol_one_bridge(const FaEolBridge *b, void *c_loop_fn) {
     if (!b || !b->valid || !c_loop_fn) return 0;
-    if (!eol_opt_tramp_page) {
-        void *tp = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (tp == MAP_FAILED) return 0;
-        eol_opt_tramp_page = (uint8_t *)tp;
-        eol_opt_tramp_off = 0;
-    }
-    if (eol_opt_tramp_off + 64U > 4096U) return 0;
-    uint8_t *br = eol_opt_tramp_page + eol_opt_tramp_off;
-    eol_opt_tramp_off += 64U;
-
-    size_t o = 0;
-    if (b->kind == EOL_KIND_LAB) {
-        // mov %r15,%rdi; mov %rbx,%rsi; movabs fn,%rax; call *%rax; mov %eax,%r12d; jmp exit
-        br[o++] = 0x4c; br[o++] = 0x89; br[o++] = 0xff;
-        br[o++] = 0x48; br[o++] = 0x89; br[o++] = 0xde;
-        br[o++] = 0x48; br[o++] = 0xb8;
-        uintptr_t fn = (uintptr_t)c_loop_fn;
-        memcpy(br + o, &fn, 8); o += 8;
-        br[o++] = 0xff; br[o++] = 0xd0;
-        br[o++] = 0x41; br[o++] = 0x89; br[o++] = 0xc4;
-    } else if (b->kind == EOL_KIND_LOGI) {
-        // mov %rcx,%rdi; mov %rbx,%rsi; movabs fn,%rax; call *%rax; mov %eax,%r15d; jmp exit
-        br[o++] = 0x48; br[o++] = 0x89; br[o++] = 0xcf;
-        br[o++] = 0x48; br[o++] = 0x89; br[o++] = 0xde;
-        br[o++] = 0x48; br[o++] = 0xb8;
-        uintptr_t fn = (uintptr_t)c_loop_fn;
-        memcpy(br + o, &fn, 8); o += 8;
-        br[o++] = 0xff; br[o++] = 0xd0;
-        br[o++] = 0x41; br[o++] = 0x89; br[o++] = 0xc7;
-    } else {
-        // mov %r14,%rdi; mov %rbx,%rsi; movabs fn,%rax; call *%rax; mov %eax,%r15d; jmp exit
-        br[o++] = 0x4c; br[o++] = 0x89; br[o++] = 0xf7;
-        br[o++] = 0x48; br[o++] = 0x89; br[o++] = 0xde;
-        br[o++] = 0x48; br[o++] = 0xb8;
-        uintptr_t fn = (uintptr_t)c_loop_fn;
-        memcpy(br + o, &fn, 8); o += 8;
-        br[o++] = 0xff; br[o++] = 0xd0;
-        br[o++] = 0x41; br[o++] = 0x89; br[o++] = 0xc7;
-    }
-    uint8_t back[14] = { 0xff, 0x25, 0, 0, 0, 0 };
-    memcpy(back + 6, &b->exit_addr, 8);
-    memcpy(br + o, back, 14); o += 14;
-    __builtin___clear_cache((char *)br, (char *)(br + o));
-
+    uint8_t code[32];
     uintptr_t entry = b->entry_addr;
+    size_t len = eol_bridge_code(b, (uintptr_t)c_loop_fn, code);
+    if (!len) return 0;
     uintptr_t pg = entry & ~4095ULL;
-    size_t mlen = ((entry + 14ULL) > pg + 4096ULL) ? 8192ULL : 4096ULL;
-    fa_hook_expect(entry, 14U, FA_HOOK_PATCH);
-    if (b->exit_addr > entry) fa_hook_skips(entry, b->exit_addr - entry);
+    size_t mlen = ((entry + len) > pg + 4096ULL) ? 8192ULL : 4096ULL;
+    fa_hook_expect(entry, len, FA_HOOK_PATCH);
+    fa_hook_skips(entry, b->exit_addr - entry);
     if (!fa_hook_unprotect(entry, (void *)pg, mlen, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
-    uint8_t stub[14] = { 0xff, 0x25, 0, 0, 0, 0 };
-    uintptr_t dst = (uintptr_t)br;
-    memcpy(stub + 6, &dst, 8);
-    memcpy((void *)entry, stub, 14);
-    __builtin___clear_cache((char *)entry, (char *)(entry + 14));
+    memcpy((void *)entry, code, len);
+    __builtin___clear_cache((char *)entry, (char *)(entry + len));
     mprotect((void *)pg, mlen, PROT_READ | PROT_EXEC);
     return 1;
 }

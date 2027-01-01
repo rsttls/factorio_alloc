@@ -214,6 +214,7 @@ suite_quick() {
     run "features"                            300 libfa_test.so $T -- $B/features
     run "eol_dyn"                             300 libfa_test.so $T -- $B/eol_dyn
     run "eol_win"                             300 libfa_test.so $T -- $B/eol_win
+    run "eol_unwind"                          300 libfa_test.so $T -- $B/eol_unwind
     run "eol_pred"                            300 libfa_test.so $T -- $B/eol_pred
     run "sp_chunks"                           300 libfa_test.so $T -- $B/sp_chunks
     run "mark_hook"                           300 libfa_test.so $T -- $B/mark_hook
