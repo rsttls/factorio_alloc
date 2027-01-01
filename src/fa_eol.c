@@ -618,9 +618,20 @@ static uint32_t fa_eol_furnace_d2_cmid_disc(void *s, void **it)    { return eol_
 // ----------------------------------------------------------------------------
 // 4. Lab (node_off = 0xb8, Lab::performResearch + conditional deactivate + ES update)
 // ----------------------------------------------------------------------------
+static inline __attribute__((always_inline)) void eol_lab_update(void *cur) {
+    uint8_t *ent = (uint8_t *)cur - 0xb8;
+    uint8_t st = ((eol_lab_perf_fn)fa_eol_syms.lab_perf)(ent);
+    ((uint8_t *)cur)[0x4c] = st;
+    if (st >= 2U) ((eol_ent_deact_fn)fa_eol_syms.ent_deact)((uint8_t *)cur - 8, ent);
+    uint8_t *es = *(uint8_t *const *)((uint8_t *)cur + 0xe8);
+    if ((es[0x10] & 0xfbU) == 0U) {
+        void *surf = *(void *const *)((uint8_t *)cur - 0x40);
+        const uintptr_t *vt = *(const uintptr_t *const *)es;
+        ((eol_es_upd_fn)vt[0x78 / 8])(es, surf, ent, 1, 0);
+    }
+}
+
 static inline __attribute__((always_inline)) uint32_t eol_lab_impl(void *sent, void **iter_ptr, int deep, int use_w) {
-    eol_lab_perf_fn  perf  = (eol_lab_perf_fn)fa_eol_syms.lab_perf;
-    eol_ent_deact_fn deact = (eol_ent_deact_fn)fa_eol_syms.ent_deact;
     if (__builtin_expect(cfg_eol_sort > 0, 0)) eol_sort_maybe(sent, EOL_IDX_LAB, 0xb8U);
     void *cur = *(void *const *)sent;
     *iter_ptr = cur;
@@ -669,16 +680,7 @@ static inline __attribute__((always_inline)) uint32_t eol_lab_impl(void *sent, v
                 }
             }
         }
-        uint8_t *ent = (uint8_t *)cur - 0xb8;
-        uint8_t st = perf(ent);
-        ((uint8_t *)cur)[0x4c] = st;
-        if (st >= 2U) deact((uint8_t *)cur - 8, ent);
-        uint8_t *es = *(uint8_t *const *)((uint8_t *)cur + 0xe8);
-        if ((es[0x10] & 0xfbU) == 0U) {
-            void *surf = *(void *const *)((uint8_t *)cur - 0x40);
-            const uintptr_t *vt = *(const uintptr_t *const *)es;
-            ((eol_es_upd_fn)vt[0x78 / 8])(es, surf, ent, 1, 0);
-        }
+        eol_lab_update(cur);
         cur = *iter_ptr;
         count++;
     }
