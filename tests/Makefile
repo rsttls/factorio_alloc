@@ -10,8 +10,10 @@ TSRC    := lib/fa_testing.c
 TDEPS   := $(wildcard lib/*.c lib/*.h)
 
 LIB_FLAGS := -O3 -march=native -fno-plt -Wall -Wextra -Werror -shared -fPIC -pthread -ldl
-# Tests write the whole usable size, which fortified builds report as overflow
-T_FLAGS   := -O2 -g -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -Wall -Wextra \
+# Tests write the whole usable size, which fortified builds report as overflow.
+# The references have to round like the game, which never uses FMA, but some compilers
+# use it by default
+T_FLAGS   := -O2 -g -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -ffp-contract=off -Wall -Wextra \
              -Wno-free-nonheap-object -Wno-unused-function -pthread -Ilib
 GCC_TEST_WARNINGS := -Wno-use-after-free -Wno-alloc-size-larger-than
 C_TEST_WARNINGS   := $(if $(findstring clang,$(shell $(CC) --version)),,$(GCC_TEST_WARNINGS))
@@ -58,7 +60,7 @@ $(B)/libfa_clang.so: $(TSRC) $(TDEPS) $(DEPS) | $(B)
 # loops over an empty range start with null + offset
 ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize=alignment,function,pointer-overflow -fno-sanitize-recover=undefined
 TSAN_FLAGS := -fsanitize=thread
-SAN_FLAGS  := -O1 -g -fno-omit-frame-pointer -pthread -Ilib -w
+SAN_FLAGS  := -O1 -g -fno-omit-frame-pointer -ffp-contract=off -pthread -Ilib -w
 SAN_TEST   := $(SAN_FLAGS) -fPIE -pie -fno-builtin -U_FORTIFY_SOURCE -L$(B) -Wl,--no-as-needed -Wl,-rpath,'$$ORIGIN'
 RENAME     := -include lib/san_rename.h
 
