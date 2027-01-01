@@ -76,7 +76,7 @@ With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` i
 
 ## Crafting machines
 
-These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. Neither preset enables them. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.
+These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. `FA_ALL_OPT=1` enables all three in mode `1`. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.
 
 To collect all three shadow reports with the regular preset, add these environment settings to the usual launch command.
 
@@ -199,7 +199,7 @@ With `FA_STATS=2`, look for `[FA POLLUTION_PREFETCH] on=1`. This indicates that 
 
 ### Experimental radar queue
 
-`FA_RADAR_QUEUE` is off in both presets. It requires a recognized Linux 2.1.28 build, BMI2 and scan mode 4. The queue only selects the sector. Factorio still handles chart requests, sharing and events.
+`FA_ALL_OPT=1` enables `FA_RADAR_QUEUE=1`. It requires a recognized Linux 2.1.28 build, BMI2 and scan mode 4. The queue only selects the sector. Factorio still handles chart requests, sharing and events.
 
 The cache holds up to 256 squares (about 3.7 MiB) keyed by chart, surface, center and radius. Each heap orders chunks by last charted tick and original ring rank. Cached ticks are lower bounds while charting advances. Refreshing a stale minimum and repeating until the minimum is current gives the same tie winner as a full scan. Pending minima move out of the heap until their live request bits clear. The search reads current grid and request storage every time.
 
@@ -210,7 +210,7 @@ Start with `FA_RADAR_QUEUE=2 FA_STATS=2`. Shadow mode returns the mode 4 result 
 ## Experimental `2.1.28-experiemental` additions
 
 - **`FA_CB_SKIP`** (requires `FA_CB_OPT > 0`): Groups quiet-eligible `ControlBehavior` objects across 12 subclasses by connected `CircuitNetwork*` in a CSR wake table, skipping behaviors whose network changed-bitmask is zero and draining idle combinator energy in parallel 256-item chunks. Mode `3` (the `FA_ALL_OPT=1` default) performs a vanilla-exact sorted merge. Mode `1` (the `FA_RELAXED=1` default) uses a self-deterministic two-segment wake pass.
-- **`FA_EN_LAZY`**: Provides a vanilla-exact `BEACON_STEADY` fast-path (mode `3`) that caches exact left-to-right IEEE-754 steady demand for Beacon groups, plus an experimental surplus-power multi-tick `PREFUNDED` path (mode `1`).
+- **`FA_EN_LAZY`**: Provides a vanilla-exact `BEACON_STEADY` fast-path (mode `3`, enabled by `FA_ALL_OPT=1`) that caches exact left-to-right IEEE-754 steady demand for Beacon groups, plus an experimental surplus-power multi-tick `PREFUNDED` path (mode `1`).
 - **`FA_EOL_SORT`**: Periodically re-links hot `EntityOrderList` doubly-linked lists in place to improve spatial/memory locality without moving entities. Address-independent modes (`4`, `7`, `8`, `9`) are self-deterministic across Intel and AMD CPUs.
 
 See [EXPERIMENTS.md](../EXPERIMENTS.md) for benchmarks and detailed design notes.

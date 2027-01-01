@@ -2,7 +2,7 @@
 
 > **Experimental branch (`2.1.28-experiemental`) targeting Factorio 2.1.28 on x86-64 Linux.** For general use on other versions, see [main](https://github.com/rsttls/factorio_alloc/tree/main). For the stable Factorio 2.1.28 preset, see [2.1.28](https://github.com/rsttls/factorio_alloc/tree/2.1.28).
 >
-> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes `FA_CB_SKIP=3`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2` and `FA_AC_NURBS=1` on supported builds. Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
+> **All optional optimizations are off by default on this branch (`FA_ALL_OPT=0`, `FA_RELAXED=0`).** Use `FA_ALL_OPT=1` for the vanilla-exact preset. It includes the complete vanilla-exact `all_opt_max` stack from Exp 49 on supported builds. See the [full preset](docs/CONFIGURATION.md#optional-features-vanilla-exact). Adding `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7` while keeping chart batching and both collector optimizations enabled.
 
 A custom memory allocator and performance optimization library for Factorio, designed to improve UPS (updates per second) without modifying the game itself on disk or requiring any changes to your saves or mods.
 
@@ -28,7 +28,11 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 
 ## Performance
 
-Measured across 5 saves (`2×1500` ticks, Exp 44, after the `src/fa_en.c` `fp-contract=off` fix). `FA_ALL_OPT=1` improves UPS over stock `glibc` by **+52.14% on Intel** and **+56.00% on AMD** (**+28.91%** and **+31.40%** over `mimalloc` with 1 GiB huge pages); adding `FA_RELAXED=1` reaches **+56.05% on Intel** and **+57.77% on AMD** (**+32.23%** and **+32.90%** over `mimalloc`).
+In Exp 49, the expanded `FA_ALL_OPT=1` preset matched vanilla checksums across five saves on Intel and AMD. The nine added modes improved UPS by **+2.84% on Intel** and **+1.63% on AMD** over the previous preset. Compared with the Exp 44 glibc results, the expanded preset reached **+57.51% on Intel** and **+59.93% on AMD**. Adding `FA_RELAXED=1` reached **+61.78%** and **+62.10%**, respectively, with matching Intel and AMD checksums. See [Exp 49](EXPERIMENTS.md#exp-49--full-stack-sweeps-all_opt-vs-all_opt_max-vs-relaxed-variants-5-saves).
+
+### Historical Exp 44 comparison
+
+Measured across 5 saves (`2×1500` ticks, after the `src/fa_en.c` `fp-contract=off` fix). The previous `FA_ALL_OPT=1` preset improved UPS over stock `glibc` by **+52.14% on Intel** and **+56.00% on AMD** (**+28.91%** and **+31.40%** over `mimalloc` with 1 GiB huge pages); adding `FA_RELAXED=1` reaches **+56.05% on Intel** and **+57.77% on AMD** (**+32.23%** and **+32.90%** over `mimalloc`).
 
 `mimalloc` was run with `MIMALLOC_PURGE_DELAY=-1 MIMALLOC_ALLOW_THP=1 MIMALLOC_ALLOW_LARGE_OS_PAGES=1` (`18 GiB` huge pages on Intel, `4 GiB` huge pages on AMD). All 5 saves match vanilla `glibc` simulation checksums exactly under `mimalloc`, `falloc`, and `FA_ALL_OPT=1` (`Intel == AMD`). `FA_RELAXED=1` is intentionally self-deterministic (`Intel == AMD`, 20/20 runs) across all 5 saves.
 
@@ -67,7 +71,7 @@ This branch targets Factorio 2.1.28 on x86-64 Linux only. Building requires GCC,
 falloc on `2.1.28-experiemental` has three risk and determinism tiers:
 
 - **Core allocator (default, `FA_ALL_OPT=0 FA_RELAXED=0`):** Pure `LD_PRELOAD` allocator without modifying game code. Stress-tested on large non-Factorio workloads and verified for bit-identical vanilla Factorio simulation checksums across versions 1.1, 2.0, and 2.1.
-- **Vanilla-exact game optimizations (`FA_ALL_OPT=1`, optional `FA_EN_LAZY=3`):** `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory only after validating ELF symbols and machine code at runtime, and preserve vanilla simulation checksums.
+- **Vanilla-exact game optimizations (`FA_ALL_OPT=1`):** `FA_HUGE_TEXT` remaps executable and read-only segments at startup. The other options modify code in memory only after validating ELF symbols and machine code at runtime, and preserve vanilla simulation checksums.
 - **Self-deterministic relaxed optimizations (`FA_RELAXED=1`, `FA_EOL_SORT`, `FA_CB_SKIP=1`, `FA_EN_LAZY=1`):** Opt-in optimizations that trade vanilla checksum compatibility for extra UPS while preserving run-to-run and cross-CPU (Intel == AMD) determinism and identical singleplayer gameplay/visuals. See [self-determinism and relaxed optimizations](docs/CONFIGURATION.md#self-determinism-and-relaxed-optimizations).
 - **Known caveat:** When using 1 GiB HugeTLB pages, disable Factorio's non-blocking saving (`non-blocking-saving=false`). See [huge-page configuration](docs/HUGE_PAGES.md) for details.
 
@@ -110,7 +114,7 @@ FA_ALL_OPT=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 To also enable the verified self-deterministic relaxed preset:
 
 ```bash
-FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
+FA_ALL_OPT=1 FA_RELAXED=1 LD_PRELOAD=/absolute/path/to/libfactorio_alloc.so %command%
 ```
 
 Replace `/absolute/path/to/` with the actual location of the library. If Steam Linux Runtime rejects the native build or host glibc version, see [building and testing](docs/BUILDING.md) for `make portable` and [troubleshooting](docs/TROUBLESHOOTING.md#steam-linux-runtime).
@@ -121,9 +125,9 @@ Individual flags override `FA_ALL_OPT=1` and `FA_RELAXED=1` defaults. See [confi
 
 On large polluted maps, `FA_POLLUTION_PREFETCH=1` [prefetches chunks](docs/INTERNALS.md#pollution-prefetch) for Factorio's diffusion loop. It works independently of chart batching on a supported Linux 2.1.28 build. Both presets leave it off. Allow at least 64 ticks for the first pass.
 
-For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices. Both presets leave it off. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
+For experimental radar sector selection, start with `FA_RADAR_QUEUE=2 FA_STATS=2` to check the queue against the existing scan. Mode `1` uses the queue's choices and is enabled by `FA_ALL_OPT=1`. See the [radar notes](docs/INTERNALS.md#radar) for limitations and counters.
 
-On rocket-heavy Space Age saves, try `FA_ORBIT_SLOTS=1` to reuse [cargo slot counts](docs/INTERNALS.md#orbital-cargo-slots) during a logistics update. This experiment is opt-in. Use `FA_ORBIT_SLOTS=2 FA_STATS=2` to verify cache hits against Factorio.
+On rocket-heavy Space Age saves, `FA_ALL_OPT=1` enables `FA_ORBIT_SLOTS=1` to reuse [cargo slot counts](docs/INTERNALS.md#orbital-cargo-slots) during a logistics update. Use `FA_ORBIT_SLOTS=2 FA_STATS=2` to verify cache hits against Factorio.
 
 For Space Age platforms with many collectors, `FA_AC_FANOUT=1` tests [new chunks against collectors](docs/INTERNALS.md#collector-fanout) four at a time on AVX2 CPUs. This experiment is opt-in. Use `FA_AC_FANOUT=2 FA_STATS=2` to compare each offer against Factorio.
 
@@ -133,7 +137,7 @@ For [inserters feeding labs from belts](docs/INTERNALS.md#inserters-feeding-labs
 
 For inserters picking up from belts, `FA_TL_SEEK=2 FA_STATS=2` compares shorter item searches with a full forward walk. Mode `1` uses the shorter searches. Both presets leave this [belt lookup experiment](docs/INTERNALS.md#inserter-belt-lookups) off.
 
-Three [crafting experiments](docs/INTERNALS.md#crafting-machines) target work in progress (`FA_CRAFT_STEP`), item availability and capacity checks (`FA_CRAFT_ITEMS`), and production statistics lookups (`FA_CRAFT_FLOW`). Each defaults to `0` under both presets. Use `2` with `FA_STATS=2` for shadow checks or `1` for live use. In [Exp 47](EXPERIMENTS.md), all 140 live runs matched vanilla checksums across five saves on Intel and AMD.
+Three [crafting experiments](docs/INTERNALS.md#crafting-machines) target work in progress (`FA_CRAFT_STEP`), item availability and capacity checks (`FA_CRAFT_ITEMS`), and production statistics lookups (`FA_CRAFT_FLOW`). `FA_ALL_OPT=1` enables all three in mode `1`. Use `2` with `FA_STATS=2` for shadow checks or `1` for live use. In [Exp 47](EXPERIMENTS.md), all 140 live runs matched vanilla checksums across five saves on Intel and AMD.
 
 ### Standalone and headless Factorio
 

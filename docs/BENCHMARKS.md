@@ -2,7 +2,7 @@
 
 [Back to README](../README.md) · [Configuration reference](CONFIGURATION.md) · [Huge-page guide](HUGE_PAGES.md)
 
-For the **Factorio 2.1.28-experiemental** branch, see [EXPERIMENTS.md](../EXPERIMENTS.md) for the complete 4-save benchmark history, including `FA_ALL_OPT=1`, `FA_CB_SKIP`, `FA_EN_LAZY`, and `FA_RELAXED=1`.
+For the **Factorio 2.1.28-experiemental** branch, see [EXPERIMENTS.md](../EXPERIMENTS.md) for the complete benchmark history, including `FA_ALL_OPT=1`, `FA_CB_SKIP`, `FA_EN_LAZY`, and `FA_RELAXED=1`.
 
 This page preserves an earlier, single-save comparison of the RC allocator with glibc and mimalloc. Its only optional features were `FA_CB_OPT` and `FA_HUGE_TEXT`. The results below exclude the energy, entity and radar optimizations.
 
@@ -199,7 +199,7 @@ FA_ALL_OPT=1 FA_POOL_GB=-1 \
   ./bin/x64/factorio --benchmark save.zip --benchmark-ticks 1500 --benchmark-runs 10
 ```
 
-This example uses THP. To reproduce the Exp 43 baseline, add `FA_AC_BLEND=0 FA_AC_NURBS=0`. For the earlier baseline through Exp 42, also add `FA_CB_SKIP=0 FA_CHART_BATCH=0`. To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
+This example uses THP and the expanded Exp 49 preset. To reproduce the original `all_opt` stack or older baselines, see the [explicit overrides](CONFIGURATION.md#optional-features-vanilla-exact). To isolate the extra optimizations, replace `FA_ALL_OPT=1` with `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=1` on Intel or `FA_ALL_OPT=0 FA_HUGE_TEXT=2 FA_CB_OPT=2` on AMD.
 
 ### Vanilla (glibc)
 

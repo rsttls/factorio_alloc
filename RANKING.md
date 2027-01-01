@@ -28,25 +28,29 @@ Hardware: **Intel i7-12700KF** (`CB_OPT=1`) and **AMD Ryzen 5 5500** (`CB_OPT=2`
 | 14 | **`FA_AC_NURBS=1`** (fused spline eval) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+1.03%** | **+0.91%** | 4-save geo standalone (Exp 43); `clux` `+1.99%/+1.90%`, `8M-prom` `+2.04%/+2.11%` |
 | 15 | **`FA_EN_OPT=1`** (`useDemand` store-skip AVX2) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.14%** | **+2.02%** *(+1.61%)* | Over `CB+HT` in 4-save Matrix (`+0.07%` Intel / `+1.61%` AMD in 3×2000 confirm, Exp 5) |
 | 16 | **`FA_EN_WINDOW=1`** (2-way LPT demand window) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.66%** | **+0.76% – +1.15%** | 2-save geo (`abucnasty` + `ammo`) stacked (`+1.15%` AMD on `CB=2`, Exp 20) |
-| 17 | **`FA_EN_LAZY=3`** (Beacon steady fast-path) | Opt-in | Vanilla-exact | **+0.61%** | **+0.41%** | 4-save geo (`+0.70/+0.67 pp` on `FA_RELAXED=1`, Exp 29) |
+| 17 | **`FA_EN_LAZY=3`** (Beacon steady fast-path) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.61%** | **+0.41%** | 4-save geo (`+0.70/+0.67 pp` on `FA_RELAXED=1`, Exp 29) |
 | 18 | **`FA_COLOC_OPT=3`** (`Asm+Furn+Lab` co-loc) | Branch `COLOC_OPT` | Vanilla-exact | **+0.07%** *(+0.03% stk)* | **+0.73%** *(-0.01% stk)* | Over `CB2+HT2` alone; flat once `EN+EOL` are on (Exp 14) |
-| 19 | **`FA_RADAR_QUEUE=1`** (sector priority queue) | Opt-in | Vanilla-exact | **+0.50%** | **+0.18%** | 4-save geo (Exp 38); `8M-ammo` `+1.52%/-0.02%`, `8M-prom` `+0.60%/-0.34%` |
+| 19 | **`FA_RADAR_QUEUE=1`** (sector priority queue) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.50%** | **+0.18%** | 4-save geo (Exp 38); `8M-ammo` `+1.52%/-0.02%`, `8M-prom` `+0.60%/-0.34%` |
 | 20 | **`FA_AC_BLEND=2`** (arm blend row limit) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.34%** | **+0.33%** | 4-save geo standalone (Exp 43); `clux` `+0.72%/+0.58%`, `8M-prom` `+0.62%/+0.78%` |
-| 21 | **`FA_ORBIT_SLOTS=1`** (cargo slot count cache) | Opt-in | Vanilla-exact | **+0.59%** | **+0.04%** | 5-save geo (Exp 45); `abucnasty` `+2.15%` Intel / `-0.32%` AMD |
-| 22 | **`FA_REPACK=2`** (online POD `Inventory` repack) | Opt-in | Vanilla-exact | **+0.23%** | **+0.29%** | 4-save geo, 7/8 save×host positive (Exp 7) |
-| 23 | **`FA_TL_SCHEDULE=1`** (bounded suffix promo) | Opt-in | Vanilla-exact | **+0.08%** | **+0.43%** | 4-save geo (Exp 34); `abucnasty` `+0.44%/+0.83%` |
-| 24 | **`FA_PACK_21=3`** (tight 2.1 + odd64B) | Opt-in | Vanilla-exact | **+0.02%** | **+0.33%** | 4-save geo (Exp 9); `=1` saves ~11.5 MiB |
+| 21 | **`FA_ORBIT_SLOTS=1`** (cargo slot count cache) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.59%** | **+0.04%** | 5-save geo (Exp 45); `abucnasty` `+2.15%` Intel / `-0.32%` AMD |
+| 22 | **`FA_REPACK=2`** (online POD `Inventory` repack) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.23%** | **+0.29%** | 4-save geo, 7/8 save×host positive (Exp 7) |
+| 23 | **`FA_TL_SCHEDULE=1`** (bounded suffix promo) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.08%** | **+0.43%** | 4-save geo (Exp 34); `abucnasty` `+0.44%/+0.83%` |
+| 24 | **`FA_PACK_21=3`** (tight 2.1 + odd64B) | **`FA_ALL_OPT=1`** | Vanilla-exact | **+0.02%** | **+0.33%** | 4-save geo (Exp 9); `=1` saves ~11.5 MiB |
 | 25 | **`FA_POLLUTION_PREFETCH=1`** | Opt-in | Vanilla-exact | **-0.18%** | **+0.46%** | 4-save geo (Exp 42) |
 | 26 | **`FA_CRAFT_OPT=3`** (fused crafting setup) | Opt-in | Vanilla-exact | **+0.12%** | — | Intel 2-save (`1×600`, Exp 21) |
 
 ---
 
+Exp 47 also measured `FA_CRAFT_FLOW=1` (+0.56% Intel / +0.75% AMD), `FA_CRAFT_ITEMS=1` (+0.30% / +0.69%) and `FA_CRAFT_STEP=1` (+0.11% / +0.11%). All three are included in `FA_ALL_OPT=1`.
+
 ## Presets & Full-Stack Totals
 
 | Preset / Stack | Source | Baseline | Intel Geomean | AMD Geomean | Determinism |
 |---|---|---|---:|---:|---|
-| **`FA_ALL_OPT=1 + FA_RELAXED=1`** | Exp 44 (5 saves, `2×1500`) | `glibc` | **+56.05%** | **+57.77%** | Self-det (`Intel == AMD`) |
-| **`FA_ALL_OPT=1`** | Exp 44 (5 saves, `2×1500`) | `glibc` | **+52.14%** | **+56.00%** | **Vanilla-exact** (`Intel == AMD`) |
+| **`FA_ALL_OPT=1 + FA_RELAXED=1`** | Exp 49 (5 saves, `2×1500`) | Exp 44 `glibc` | **+61.78%** | **+62.10%** | Self-det (`Intel == AMD`) |
+| **`FA_ALL_OPT=1`** | Exp 49 (5 saves, `2×1500`) | Exp 44 `glibc` | **+57.51%** | **+59.93%** | Vanilla-exact (`Intel == AMD`) |
+| Previous `FA_ALL_OPT=1 + FA_RELAXED=1` | Exp 44 (5 saves, `2×1500`) | `glibc` | **+56.05%** | **+57.77%** | Self-det (`Intel == AMD`) |
+| Previous `FA_ALL_OPT=1` | Exp 44 (5 saves, `2×1500`) | `glibc` | **+52.14%** | **+56.00%** | **Vanilla-exact** (`Intel == AMD`) |
 | **`falloc`** (default, all opts off) | Exp 44 (5 saves, `2×1500`) | `glibc` | **+22.60%** | **+24.63%** | Vanilla-exact |
 | **`mimalloc`** (`18G/4G` HugePages) | Exp 44 (5 saves, `2×1500`) | `glibc` | **+18.01%** | **+18.72%** | Vanilla-exact |
 

@@ -47,7 +47,7 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2` and `FA_AC_NURBS=1`. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
+| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2`, `FA_AC_NURBS=1`, `FA_CRAFT_FLOW=1`, `FA_CRAFT_ITEMS=1`, `FA_CRAFT_STEP=1`, `FA_EN_LAZY=3`, `FA_RADAR_QUEUE=1`, `FA_ORBIT_SLOTS=1`, `FA_REPACK=2`, `FA_TL_SCHEDULE=1` and `FA_PACK_21=3`. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
 | `FA_HUGE_TEXT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` (`2` AMD / `1` Intel w/ `FA_ALL_OPT`) | Yes | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Yes | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -67,12 +67,27 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 | `FA_RADAR_SCAN` | `0` (`4` w/ `FA_ALL_OPT`) | Yes | BMI2 `Radar::update` sector search geometry optimization (`0` off, `1` ordered axes, `2` shadow verify, `3` ordered + prefetch, `4` columns-first, `5` columns-first + prefetch). |
 | `FA_CHART_BATCH` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | [Chart batching](INTERNALS.md#chart-batching) for Linux 2.1.28 with BMI2. `1` enables both paths, `2` checks predictions while Factorio does the work, `3` submits only, `4` drains only and `5` prefetches while Factorio handles every request. Independent of radar options. |
 | `FA_AC_BLEND` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. Limit temporary angle rows during collector arm targeting. `1` handles zero extension, `2` includes partial extension and `3` checks the mode 2 bound while retaining full native work. Independent of `FA_AC_RELAXED`. See [collector arm blending](INTERNALS.md#collector-arm-blending). |
-| `FA_ORBIT_SLOTS` | `0` | Yes | Linux 2.1.28, Space Age. `1` reuses [cargo slot counts](INTERNALS.md#orbital-cargo-slots) within one logistics update. `2` checks each hit against Factorio. Enable `FA_STATS=2` for counters. |
+| `FA_ORBIT_SLOTS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. `1` reuses [cargo slot counts](INTERNALS.md#orbital-cargo-slots) within one logistics update. `2` checks each hit against Factorio. Enable `FA_STATS=2` for counters. |
 | `FA_AC_FANOUT` | `0` | Yes | Linux 2.1.28, Space Age with AVX2. `1` projects [new chunks against collectors](INTERNALS.md#collector-fanout) in groups of four. `2` compares the native offer stream. Use `FA_STATS=2` for counters. |
 | `FA_AC_NURBS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Linux 2.1.28, Space Age. `1` evaluates [quadratic arm splines](INTERNALS.md#collector-arm-splines) in one pass. `2` compares the point and tangent bit for bit while keeping native results. Independent of `FA_AC_BLEND`. |
-| `FA_RADAR_QUEUE` | `0` | Yes | Experimental Linux 2.1.28 radar cache for fully charted areas. `1` uses the queue, `2` checks its choices and returns the existing scan result. Both select `FA_RADAR_SCAN=4` if unset. An explicit scan mode other than `4` disables the queue. Requires BMI2 and matching chart hooks. See [radar diagnostics](INTERNALS.md#radar). |
+| `FA_RADAR_QUEUE` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Experimental Linux 2.1.28 radar cache for fully charted areas. `1` uses the queue, `2` checks its choices and returns the existing scan result. Both select `FA_RADAR_SCAN=4` if unset. An explicit scan mode other than `4` disables the queue. Requires BMI2 and matching chart hooks. See [radar diagnostics](INTERNALS.md#radar). |
+| `FA_CRAFT_STEP` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Skip idle output probes and pair electric [crafting calculations](INTERNALS.md#crafting-machines). `1` live, `2` shadow. Explicit `FA_CRAFT_OPT` or `FA_CRAFT_MID` takes precedence and prevents the step hook from installing. |
+| `FA_CRAFT_ITEMS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Shorten [item checks](INTERNALS.md#crafting-machines) for ingredients and products. `1` live, `2` shadow. |
+| `FA_CRAFT_FLOW` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Reuse validated [item statistics indices](INTERNALS.md#crafting-machines) for the shared item and quality map. `1` live, `2` shadow. |
+| `FA_PACK_21` | `0` (`3` w/ `FA_ALL_OPT`) | Yes | Factorio 2.1.28 tight size-class packing (`0`–`3`, Exp 9). |
+| `FA_REPACK` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Online repacking of empty POD `Inventory::data` buffers (`0`–`2`, Exp 7). |
+| `FA_TL_SCHEDULE` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Transport-line group scheduling (`0` off, `1` bounded suffix promotion, `2` shadow/audit/replay, `3` boundary census, `4` identity control; Exp 33–34). |
+| `FA_TL_SCHED_WIN` | `256` | Yes | Maximum suffix promotion window (clamped to `1`–`256`). |
+| `FA_TL_SCHED_THRESH` | `64` | Yes | Minimum group count for scheduling (clamped to `1`–`65536`). |
 
-When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. Use `FA_ALL_OPT=1 FA_AC_BLEND=0 FA_AC_NURBS=0` for the Exp 43 baseline. Add `FA_CB_SKIP=0 FA_CHART_BATCH=0` for the baseline through Exp 42.
+When both presets are enabled, `FA_RELAXED=1` takes precedence for `FA_CB_SKIP` only and adds `FA_EOL_SORT=7`. Explicit feature settings always win, including `0`. Exp 49 called this expanded preset `all_opt_max`. To reproduce its original `all_opt` baseline, set `FA_ALL_OPT=1` and disable the nine added modes:
+
+```bash
+FA_CRAFT_FLOW=0 FA_CRAFT_ITEMS=0 FA_CRAFT_STEP=0 FA_EN_LAZY=0 \
+FA_RADAR_QUEUE=0 FA_ORBIT_SLOTS=0 FA_REPACK=0 FA_TL_SCHEDULE=0 FA_PACK_21=0
+```
+
+For the Exp 43 baseline, also set `FA_AC_BLEND=0 FA_AC_NURBS=0`. For the baseline through Exp 42, also set `FA_CB_SKIP=0 FA_CHART_BATCH=0`.
 
 The control behavior lookaheads are nonnegative and ordered `D1 >= D2 >= D3`. Values outside this order are clamped. Batches of length `D1` or less skip the pipeline.
 
@@ -90,7 +105,7 @@ Standard falloc optimizations preserve **vanilla-exact determinism**: every tick
 | `FA_CB_SKIP` | `0` (`3` w/ `FA_ALL_OPT`, `1` w/ `FA_RELAXED`) | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No\* | Yes (Intel == AMD) | Event-driven dirty-network `ControlBehavior` dispatch across 12 classes + parallel idle combinator drain. Requires `FA_CB_OPT > 0`. Modes: `0` off, `1` relaxed two-segment (`always_items` + `woken_items`, zero merge copy), `2` diagnostic + full-object shadow exactness verifier (runs full vanilla), `3` vanilla-exact sorted merge (verified exact on 4/4 saves on Intel & AMD). |
 | `FA_EOL_SORT` | `0` (`7` w/ `FA_RELAXED`) | No | Modes 4, 7, 8, 9: Yes (address-independent, Intel == AMD)<br>Modes 1, 2, 3, 5, 6: Address-dependent | Periodic staggered `EntityOrderList` re-linking. Modes: `0` off, `1` Inserter by node address, `2` all 8 hot lists by node address, `3` Inserter by target + node address (other 7 by address), `4` all 8 by 2D Morton (`pos.x, pos.y`), `5` all 8 by Chunk Morton + node address, `6` diagnostic (mode 2 + timing/inversion counters), `7` row-major `(cx, cy) + unitNumber` (skips Projectile & Radar), `8` `unitNumber` only (skips Projectile & Radar), `9` row-major `(cy, cx) + unitNumber` (skips Projectile & Radar). |
 | `FA_EOL_SORT_PERIOD` | `64` | — | Yes | Ticks between staggered sorts per list (clamped to `1`–`4096`). |
-| `FA_EN_LAZY` | `0` | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No | Yes | `ElectricSourceGroup` lazy fast-path. Modes: `0` off, `1` `BEACON_STEADY` + surplus-power multi-tick `PREFUNDED`, `2` diagnostic + live bitwise Beacon shadow verifier, `3` vanilla-exact `BEACON_STEADY` only (verified exact on 4/4 saves on Intel & AMD). |
+| `FA_EN_LAZY` | `0` (`3` w/ `FA_ALL_OPT`) | Mode 3: Yes<br>Mode 2: Yes<br>Mode 1: No | Yes | `ElectricSourceGroup` lazy fast-path. Modes: `0` off, `1` `BEACON_STEADY` + surplus-power multi-tick `PREFUNDED`, `2` diagnostic + live bitwise Beacon shadow verifier, `3` vanilla-exact `BEACON_STEADY` only (verified exact on 4/4 saves on Intel & AMD). |
 | `FA_EN_LAZY_PERIOD` | `16` | — | Yes | Multi-tick period `K` for `FA_EN_LAZY=1` (clamped to `2`–`64`). |
 | `FA_EN_LAZY_MIN` | `64` | — | Yes | Minimum source count for a group to enter `FA_EN_LAZY` (clamped to `4`–`4096`). |
 
@@ -99,8 +114,7 @@ Standard falloc optimizations preserve **vanilla-exact determinism**: every tick
 ### Recommended presets
 
 - **Vanilla-exact `2.1.28` preset:** `FA_ALL_OPT=1` (auto-selects `FA_CB_OPT=1` on Intel, `FA_CB_OPT=2` on AMD).
-- **Vanilla-exact preset with lazy energy updates:** `FA_ALL_OPT=1 FA_EN_LAZY=3`.
-- **Relaxed preset with lazy energy updates:** `FA_ALL_OPT=1 FA_RELAXED=1 FA_EN_LAZY=3`.
+- **Relaxed preset:** `FA_ALL_OPT=1 FA_RELAXED=1`.
 
 ### Experimental R&D flags
 
@@ -117,9 +131,6 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | `FA_EOL_DYN_PERIOD` | `128` | Yes | Ticks between lazy scout rebuilds for `FA_EOL_DYN` (clamped to `4`–`4096`). |
 | `FA_EOL_DYN_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_EOL_DYN` scout thread. |
 | `FA_CRAFT_OPT` | `0` | Yes | CraftingMachine full-power fast path & 1-entry setup cache (`0`–`4`, Exp 21). |
-| `FA_CRAFT_STEP` | `0` | Yes (Exp 47) | Skip idle output probes and pair electric [crafting calculations](INTERNALS.md#crafting-machines). `1` live, `2` shadow. Leave `FA_CRAFT_OPT` and `FA_CRAFT_MID` off. |
-| `FA_CRAFT_ITEMS` | `0` | Yes (Exp 47) | Shorten [item checks](INTERNALS.md#crafting-machines) for ingredients and products. `1` live, `2` shadow. |
-| `FA_CRAFT_FLOW` | `0` | Yes (Exp 47) | Reuse validated [item statistics indices](INTERNALS.md#crafting-machines) for the shared item and quality map. `1` live, `2` shadow. |
 | `FA_PHASE_OPT` | `0` | Yes | Dedicated phased 704-byte Inserter arena (`0`, `1`/0B, `2`/16B, `3`/32B, `4`/48B, Exp 17). |
 | `FA_PHASE_EOL_PF` | `0` | Yes | Also prefetch `e2+0x2a0` in Inserter EOL when `FA_PHASE_OPT` is active. |
 | `FA_PHASE_DIAG` | `0` | Yes | Sample Inserter EOL layout/distances (`0`–`1`). |
@@ -129,9 +140,7 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | `FA_CN_OPT` | `0` | Yes | `CircuitNetwork::nextTick` + `SignalMapping::operator+=` AVX2 (`0`–`1`, Exp 11). |
 | `FA_LN_OPT` | `0` | Yes | `LogisticNetwork::isInNetworkArea` AVX2 (`0`–`1`, Exp 11). |
 | `FA_SURF_PART` | `0` | Yes | Surface/SpacePlatform-partitioned arenas (`0`–`3`, Exp 6). |
-| `FA_PACK_21` | `0` | Yes | Factorio 2.1.28 tight size-class packing (`0`–`3`, Exp 9). |
 | `FA_CHURN_ISO` | `0` | Yes | Churn-arena isolation in Zone-1 (`0`–`2`, Exp 9). |
-| `FA_REPACK` | `0` | Yes | Online repacking of empty POD `Inventory::data` buffers (`0`–`2`, Exp 7). |
 | `FA_SCOUT` | `0` | Yes | Surgical entity prefetcher thread (`0`–`5`, Exp 8). |
 | `FA_SCOUT_LEAD_KB` | `0` | Yes | Optional prefetch lead distance in KiB for `FA_SCOUT`. |
 | `FA_SCOUT_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_SCOUT` thread. |

@@ -15,7 +15,7 @@ At exit, look for the following fields on standard error.
 - With `FA_ALL_OPT=1`, look for `cbsk=3(on=1)` and `chart=1(on=1)`. CB skipping needs an active `FA_CB_OPT` hook. Chart batching requires BMI2 and a supported Linux 2.1.28 build.
 - On a supported Linux 2.1.28 build, `FA_ALL_OPT=1` should report `acb=2(on=1) acn=1(on=1)`. Use `FA_STATS=2` to check for collector activity in `[FA AC_BLEND]` and `[FA AC_NURBS]`.
 - Adding `FA_RELAXED=1` changes the expected skip mode to `cbsk=1(on=1)` and enables `eols=7(on=1,p=64)`.
-- `enlz=3(on=1)` reports `FA_EN_LAZY` configuration and activation.
+- `enlz=3(on=1)` reports lazy energy activation. The expanded preset also requests `craft_flow=1`, `craft_items=1`, `craft_step=1`, `rq=1`, `orbit=1`, `repack=2`, `tl_s=1` and `p21=3`. Check the corresponding `on` flags where present.
 - `sym=1(20000 funcs)` for the requested function grouping mode and number of loaded function symbols.
 - `htext=2(24M)` for the requested remapping mode and amount successfully remapped.
 - `cb=2(b=64,16/10/4,on=1)` for the configured CB mode, effective batch and distances, and whether the detour was installed.
@@ -24,9 +24,9 @@ At exit, look for the following fields on standard error.
 - `en`, `ensp`, `enw` and `enlz` for the shared energy hooks, sparse replay, parallel windows and lazy groups. Each `on` flag reports whether installation succeeded. Without AVX2, expect `on=0` for all four even with `FA_ALL_OPT=1`. On AVX2 CPUs you can see `en=0(on=1)` if sparse replay, parallel windows or lazy groups still need the shared hooks.
 - `eol_opt=2(n=8,m=0x0)` when all eight entity loops were installed in mode 2. A smaller count can result from a mask or an unrecognized loop.
 - `eolw=4(on=1)` when `FA_EOL_WIN` is active.
-- `radar` and `rscan` for chart lookups and sector search. Without BMI2, expect `on=0` for both even with `FA_ALL_OPT=1`.
+- `radar`, `rscan` and `rq` for chart lookups, sector search and the radar queue. Without BMI2, expect `on=0` for all three even with `FA_ALL_OPT=1`.
 
-With `FA_STATS=2`, check `dispatches` for actual parallel work and `replay_g` for sparse replay. Small networks may have neither. With `FA_EN_WINDOW=3`, `shadow` compares the parallel results to a serial rerun of the same calculation. With `FA_EN_SPARSE=2`, `mismatch` counts discrepancies in the changed-block log. If either reports differences, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0` and check the same input with native Factorio.
+With `FA_STATS=2`, check `dispatches` for actual parallel work and `replay_g` for sparse replay. Small networks may have neither. With `FA_EN_WINDOW=3`, `shadow` compares the parallel results to a serial rerun of the same calculation. With `FA_EN_SPARSE=2`, `mismatch` counts discrepancies in the changed-block log. If either reports differences, set `FA_EN_OPT=0 FA_EN_SPARSE=0 FA_EN_WINDOW=0 FA_EN_LAZY=0` and check the same input with native Factorio.
 
 A large save can exceed the available HugeTLB reservation and continue in the THP portion of the pool. Check `high-water` and `peak-live` when choosing the number of 1 GiB huge pages to reserve.
 
