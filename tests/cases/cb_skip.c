@@ -140,7 +140,7 @@ static int test_extended_classes(void *h) {
     memcpy(ent_vd + 0x48, &pp, 8);     memcpy(ent_vd + 0xb8, &pvd, 8);
 
     // Individual subclass eligibility checks
-    uint8_t b[864];
+    uint8_t b[864] = {0};
     init_ins_quiet(b, vt_asm, netA, NULL, 1, 0, 10);
     fail |= check(classify(b + 512, 100) == 1, "asm quiet eligible");
     b[0x219] = 1; fail |= check(classify(b + 512, 100) == 0, "asm readContents rejected"); b[0x219] = 0;
