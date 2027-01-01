@@ -20,7 +20,7 @@ This repository contains the Linux implementation. The [Windows port](https://gi
 - Optional huge-page remapping of executable code and read-only data.
 - Optional batched prefetching for control network behaviors.
 - Optional electric network, entity update and radar optimizations.
-- Optional self-deterministic relaxed optimizations (`FA_RELAXED=1`, `FA_EOL_SORT`, `FA_CB_SKIP=1`, `FA_EN_LAZY=1`) for singleplayer / homogeneous setups.
+- Optional self-deterministic relaxed optimizations (`FA_RELAXED=1`, `FA_EOL_SORT`, `FA_CB_SKIP=1`, `FA_EN_LAZY=1`) for singleplayer only.
 - Configurable optimization parameters.
 - No external allocator dependencies.
 

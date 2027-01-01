@@ -98,7 +98,7 @@ The four energy options (`FA_EN_OPT`, `FA_EN_SPARSE`, `FA_EN_WINDOW`, and `FA_EN
 
 Standard falloc optimizations preserve **vanilla-exact determinism**: every tick produces the exact same simulation checksum as unmodded Factorio.
 
-**Self-determinism** relaxes compatibility with vanilla checksums while keeping **strict run-to-run consistency** (repeated runs on the same save produce identical checksums) and, for address-independent modes, **cross-CPU consistency** (Intel == AMD). Gameplay, visuals, and 60 FPS behavior remain equivalent, making these modes well suited for singleplayer play. In multiplayer, all clients and the server must use the same falloc build and flags.
+**Self-determinism** relaxes compatibility with vanilla checksums while keeping **strict run-to-run consistency** (repeated runs on the same save produce identical checksums) and, for address-independent modes, **cross-CPU consistency** (Intel == AMD). Gameplay, visuals, and 60 FPS behavior remain equivalent, making these modes well suited for singleplayer play. Do not use them in multiplayer, not even with the same build and flags everywhere: with `FA_RELAXED=1`, a game which was saved and loaded goes on differently from one which kept running (Exp 65), so a client which joins would no longer match the server.
 
 | Variable | Default | Vanilla checksum | Self-deterministic | Description |
 | :--- | :---: | :---: | :---: | :--- |
