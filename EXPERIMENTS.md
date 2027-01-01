@@ -1741,3 +1741,24 @@ An inserter which takes from an inventory looks at its stacks one by one from th
 
 - **Verdict: POSITIVE.** `+3.21%` Intel and `+4.06%` AMD on `Megabase_600`, which keeps large and mostly empty chests, and within 0.2% on the other saves on Intel. The three flags together give `+1.78%` Intel and `+2.06%` AMD. All 5 saves are faster on Intel, and AMD `abucnasty` is `-0.57%` at a CV of 1.82%.
 - **Also tried, rejected on the laptop:** `FA_CHART_ORDER` (prefetch the nodes of the chart request set in last tick's order): `-0.61%` on `8M-ammo`, tree walk 0.43% to 0.35% of all user cycles. `FA_RELINK` (keep a moving entity in the map cells which it does not leave): no entity qualified in 300 ticks on `clux`, `8M-prom` and `Megabase_600`. The moves looked at on `clux` had a bounding box without extent, which covers a single cell, so there is nothing to keep.
+
+## Exp 55 — `-DFA_EN_V128=1`, Electric Network Without 256-bit Vectors (5 Saves)
+
+Exp 53 lost time on Intel at unchanged user cycles until its 256-bit floating point was removed. The electric network code of the preset uses 256-bit floating point as well, so this build does the same operations as two 128-bit halves. It is a build option, so each session below holds one build.
+
+- **Clock hint (`20270101T051335Z-530f174fa301`, Intel, 2×1000, `perf` counters of the whole process):** user cycles per task-clock second were 4.477 GHz with the preset and 4.501 GHz with `FA_EN_OPT`, `FA_EN_SPARSE`, `FA_EN_WINDOW` and `FA_EN_LAZY` at 0 on `Megabase_600`, and 4.455 and 4.514 GHz on `clux`. This is indirect, the work differs between the two. The clock itself was not measured.
+- **Prototype, Intel, base only, 2×1500, builds in turn** (256 bit `20270101T054115Z-0fc65a40f6f3`, `20270101T055132Z-635c454072ca`; 128 bit `20270101T054624Z-54fdca8d2954`, `20270101T055642Z-79e686d72118`): every save faster in both pairs.
+- **Final build, both CPUs, 2×1500, builds in turn** (128 bit `20270101T061436Z-c6a0270ad8d6`, `20270101T064158Z-b1578d9e36d6`; 256 bit `20270101T062818Z-bc0f51d28dee`, `20270101T065540Z-49062f979d1f`), 80/80 vanilla-exact. Change of the 128-bit against the 256-bit build, mean of two sessions each. `all3` is `FA_INS_STACKS=1 FA_EOL_PRED=1 FA_AC_SPAWN=1`:
+
+| Save | Intel `base` | Intel `all3` | AMD `base` | AMD `all3` |
+|---|---:|---:|---:|---:|
+| `Megabase_600_Nauvis_done` | `+1.58%` | `+1.72%` | `-0.25%` | `-0.19%` |
+| `clux-5M-prom-106` | `+1.23%` | `+1.20%` | `-0.01%` | `+0.01%` |
+| `dmb_abucnasty` | `+0.69%` | `+0.77%` | `-0.94%` | `-0.64%` |
+| `mrx8024-8M-ammo` | `+1.69%` | `+1.68%` | `-1.85%` | `+1.71%` |
+| `mrx8024-8M-prom` | `+0.58%` | `+0.53%` | `+0.05%` | `-0.43%` |
+| **Geomean** | **`+1.15%`** | **`+1.18%`** | **`-0.60%`** | **`+0.09%`** |
+
+  Intel sessions of the same build agree within 0.2%. AMD `8M-ammo` has single runs which are several percent slow (CV up to 5.1%), so its two AMD values mean little.
+- **Everything together on Intel:** `all3` on the 128-bit build against the preset on the 256-bit build is `+2.94%` (`+6.17%` `Megabase_600`, `+3.25%` `clux`, `+1.11%` `abucnasty`, `+2.10%` `8M-ammo`, `+2.12%` `8M-prom`).
+- **Verdict: POSITIVE on Intel, no gain on AMD.** Use it for the i7-12700KF and keep 256 bit on AMD. Other Intel CPUs were not tested.
