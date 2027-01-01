@@ -478,6 +478,8 @@ static uint64_t mock_m4(void *rbp, const void *plat, const void *best,
 
 static BridgeRes g_br;
 static uint64_t g_saved_rsp;
+// Operands of CALL_STUB. In registers, one could be overwritten before it is read.
+static uint64_t g_in_stub, g_in_r15, g_in_rdx, g_in_r13, g_in_mis;
 
 static void test_live_bridge(emit_bridge_fn_t emit_fn) {
     uint8_t *page = (uint8_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
@@ -529,11 +531,16 @@ static void test_live_bridge(emit_bridge_fn_t emit_fn) {
         memset(&g_br, 0, sizeof(g_br)); \
         g_mock_calls = 0; \
         g_mock_sp_misaligned = 0; \
+        g_in_stub = (uint64_t)(STUB); \
+        g_in_r15 = (uint64_t)(R15); \
+        g_in_rdx = (uint64_t)(RDX); \
+        g_in_r13 = (uint64_t)(R13); \
+        g_in_mis = (uint64_t)(MIS); \
         __asm__ volatile ( \
             "push %%rbx\n\tpush %%r12\n\tpush %%r13\n\tpush %%r14\n\tpush %%r15\n\t" \
             "lea 1f(%%rip), %%rax\n\tpush %%rax\n\t" \
             "mov %%rsp, %[sp]\n\t" \
-            "test %[mis], %[mis]\n\tjz 2f\n\tsub $8, %%rsp\n\t2:\n\t" \
+            "cmpq $0, %[mis]\n\tje 2f\n\tsub $8, %%rsp\n\t2:\n\t" \
             "mov %[stub], %%r11\n\t" \
             "mov %[r15], %%r15\n\tmov %[rdx], %%rdx\n\tmov %[r13], %%r13\n\t" \
             "mov $0x1111, %%rax\n\tmov $0x2222, %%rcx\n\tmov $0x3333, %%r10\n\t" \
@@ -541,8 +548,8 @@ static void test_live_bridge(emit_bridge_fn_t emit_fn) {
             "1:\n\t" \
             "pop %%r15\n\tpop %%r14\n\tpop %%r13\n\tpop %%r12\n\tpop %%rbx\n\t" \
             : [sp]"=m"(g_saved_rsp) \
-            : [stub]"r"(STUB), [r15]"r"((uint64_t)(R15)), [rdx]"r"((uint64_t)(RDX)), \
-              [r13]"r"((uint64_t)(R13)), [mis]"r"(MIS) \
+            : [stub]"m"(g_in_stub), [r15]"m"(g_in_r15), [rdx]"m"(g_in_rdx), \
+              [r13]"m"(g_in_r13), [mis]"m"(g_in_mis) \
             : "rax", "rcx", "rdx", "rdi", "rsi", "r8", "r9", "r10", "r11", "memory", "cc" \
         ); \
     } while (0)
