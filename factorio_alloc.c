@@ -78,4 +78,5 @@
 #include "src/fa_agt_idle.c"
 #include "src/fa_surface_phase.c"
 #include "src/fa_sp_chunks.c"
+#include "src/fa_ac_spawn.c"
 #include "src/fa_alloc.c"

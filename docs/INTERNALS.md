@@ -82,6 +82,8 @@ With `FA_EOL_PRED=1`, the Thruster and Lab loops prefetch further ahead than the
 
 The installer needs one of the three Linux 2.1.28 builds and a matching fingerprint of the loop.
 
+When an asteroid dies, each new chunk is offered to every collector of the platform it will drift past. The native search walks the collector set and follows three pointers per collector, although nearly all are out of reach. `FA_AC_SPAWN=1` keeps position and squared range of the collectors of one platform in set order and tests four at a time with AVX2. Collectors in reach get the native call with the same arrival tick and in the same order. The copy is dropped when `AsteroidCollector::setup`, `onDestroy`, `setupBoundingBox`, `unsetupBoundingBox` or the destructor runs, which are the places that change the set or the position of a placed collector, and when the set size or its first node differ. `FA_AC_SPAWN=2` leaves the work to the native search and compares its calls.
+
 ## Crafting machines
 
 These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. `FA_ALL_OPT=1` enables all three in mode `1`. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.

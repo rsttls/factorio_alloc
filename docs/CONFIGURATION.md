@@ -127,6 +127,7 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | `FA_EOL_PRED` | `0` | Yes | [Order-predicted prefetch](INTERNALS.md#entity-updates) for the thruster and lab loops. `1` live, `2` live with prediction counters. Vanilla-exact. Requires `FA_EOL_OPT=2` with `FA_EOL_WIN` `0` or `4`, `FA_EOL_DYN` and `FA_EOL_TRACE` off. |
 | `FA_EOL_PRED_MASK` | `0` | Yes | Limits `FA_EOL_PRED` to single loops, same bits as `FA_EOL_MASK` (labs `0x8`, thrusters `0x1000`). Zero selects both. |
 | `FA_SP_CHUNKS` | `0` | Yes | Linux 2.1.28, Space Age. Moves and checks [asteroid chunks](INTERNALS.md#asteroid-chunks) of space platforms in blocks. `1` live, `2` shadow, native results are compared. Vanilla-exact. Not together with `FA_SP_OPT`. |
+| `FA_AC_SPAWN` | `0` | Yes | Linux 2.1.28, Space Age, AVX2. Vectorised [collector search](INTERNALS.md#asteroid-chunks) for new asteroid chunks. `1` live, `2` shadow, native calls are compared. Vanilla-exact. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |

@@ -643,6 +643,21 @@ void fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced) {
     *synced = eol_pred_hits[EOL_IDX_THRUSTER];
 }
 
+int fa_test_ac_spawn_run(const uint8_t *platform, uint8_t *chunk, const uint8_t *const *qualities,
+                         const void *(*next)(const void *), void (*offer)(const uint8_t *, uint8_t *, uint64_t)) {
+    static const double factor = 1.4142135623730951, limit = 18446744073709551616.0;
+    static const uint8_t *const *list;
+    list          = qualities;
+    spn_qualities = &list;
+    spn_range_k   = &factor;
+    spn_limit     = &limit;
+    spn_increment = (const SpnNode *(*)(const SpnNode *))next;
+    spn_offer     = offer;
+    return spn_run(platform, chunk);
+}
+
+void fa_test_ac_spawn_changed(void) { spn_epoch++; }
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;
