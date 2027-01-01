@@ -2129,3 +2129,35 @@ Idea from Astra: place the item buffers of the belt lines next to each other in 
 - The counts are one moment per save, and the game may have been in the middle of a belt update. They show the layout, not the number of active lines per tick.
 - The larger load reads the line objects. Other objects point to them, so they cannot be moved. A prefetch for them was tried in Exp 2 and was not faster.
 - **Verdict: rejected** before building.
+
+## Exp 61 — `FA_EOL_PACK`, `FA_EOL_BLOCK` and `FA_EOL_SCOUT`: Packing After the Sort, Two More Sort Keys (5 Saves)
+
+Three ideas from Astra. `FA_REPACK` copies the inventory buffers into the order of the entity lists, but runs once per surface **before** the first `FA_EOL_SORT`. So after the sort, the buffers are in the old order.
+
+- **`FA_EOL_PACK`:** run the repack after the first sort. Scratch build, with address order (`FA_EOL_SORT=2`) and position order (`7`).
+- **`FA_EOL_BLOCK`:** two more keys on top of mode 7. "recipe" sorts assemblers and furnaces by chunk, recipe, quality and unit number. "target" sorts inserters by chunk and tile of their pickup and drop target.
+- None of this is in `FA_ALL_OPT=1`, as sorting changes the order of updates and is not vanilla-exact.
+
+Session `20270101T120110Z-e7c3dd2c1cc2`, 2×1500, `FA_STATS=0`, `--allow-checksum-mismatch`, 140/140 complete. Cells: UPS (Δ% / CV%), the first column UPS (CV%).
+
+| Server | Save | `opt` | Address (2) | Address, packed after | Position (7) | Position, packed after | Recipe key | Target key |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Intel | `Megabase_600` | 202.08 (`0.04%`) | 205.01 (`+1.45%` / `0.18%`) | 205.35 (`+1.62%` / `0.12%`) | 203.92 (`+0.91%` / `0.19%`) | 204.64 (`+1.27%` / `0.18%`) | 202.84 (`+0.38%` / `0.18%`) | 204.78 (`+1.34%` / `0.15%`) |
+| Intel | `clux` | 110.09 (`0.01%`) | 111.79 (`+1.54%` / `0.07%`) | 111.76 (`+1.52%` / `0.04%`) | 111.24 (`+1.05%` / `0.11%`) | 111.28 (`+1.08%` / `0.08%`) | 110.95 (`+0.78%` / `0.13%`) | 111.18 (`+0.99%` / `0.05%`) |
+| Intel | `abucnasty` | 171.22 (`0.02%`) | 175.33 (`+2.40%` / `0.17%`) | 175.22 (`+2.33%` / `0.19%`) | 174.24 (`+1.76%` / `0.06%`) | 174.30 (`+1.80%` / `0.06%`) | 172.89 (`+0.97%` / `0.08%`) | 174.16 (`+1.71%` / `0.10%`) |
+| Intel | `8M-ammo` | 226.34 (`0.04%`) | 229.89 (`+1.57%` / `0.06%`) | 229.64 (`+1.46%` / `0.00%`) | 228.22 (`+0.83%` / `0.03%`) | 228.13 (`+0.79%` / `0.03%`) | 226.24 (`-0.04%` / `0.13%`) | 228.09 (`+0.77%` / `0.07%`) |
+| Intel | `8M-prom` | 73.91 (`0.11%`) | 75.15 (`+1.67%` / `0.03%`) | 75.10 (`+1.60%` / `0.09%`) | 74.47 (`+0.76%` / `0.41%`) | 74.70 (`+1.06%` / `0.10%`) | 74.51 (`+0.81%` / `0.01%`) | 74.67 (`+1.02%` / `0.16%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+1.72%`** | **`+1.71%`** | **`+1.06%`** | **`+1.20%`** | **`+0.58%`** | **`+1.17%`** |
+| AMD | `Megabase_600` | 130.75 (`0.17%`) | 133.83 (`+2.36%` / `0.27%`) | 134.07 (`+2.54%` / `0.43%`) | 132.61 (`+1.42%` / `0.18%`) | 132.44 (`+1.30%` / `0.98%`) | 131.87 (`+0.86%` / `0.53%`) | 131.82 (`+0.82%` / `0.08%`) |
+| AMD | `clux` | 70.93 (`0.28%`) | 72.25 (`+1.87%` / `0.03%`) | 72.14 (`+1.71%` / `0.38%`) | 71.37 (`+0.63%` / `0.21%`) | 71.47 (`+0.77%` / `0.01%`) | 71.32 (`+0.55%` / `0.22%`) | 71.07 (`+0.20%` / `0.15%`) |
+| AMD | `abucnasty` | 116.37 (`1.17%`) | 119.45 (`+2.65%` / `0.05%`) | 120.19 (`+3.28%` / `0.62%`) | 116.91 (`+0.47%` / `1.61%`) | 118.12 (`+1.51%` / `0.14%`) | 116.56 (`+0.16%` / `0.40%`) | 118.55 (`+1.87%` / `0.07%`) |
+| AMD | `8M-ammo` | 149.38 (`0.35%`) | 151.18 (`+1.21%` / `0.81%`) | 151.99 (`+1.75%` / `0.60%`) | 150.40 (`+0.68%` / `0.53%`) | 150.78 (`+0.94%` / `0.46%`) | 150.23 (`+0.57%` / `0.29%`) | 149.58 (`+0.14%` / `0.46%`) |
+| AMD | `8M-prom` | 47.86 (`0.15%`) | 48.47 (`+1.27%` / `0.01%`) | 48.66 (`+1.67%` / `0.53%`) | 48.22 (`+0.76%` / `0.09%`) | 47.97 (`+0.23%` / `0.11%`) | 48.06 (`+0.42%` / `0.46%`) | 48.14 (`+0.58%` / `0.42%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+1.87%`** | **`+2.19%`** | **`+0.79%`** | **`+0.95%`** | **`+0.51%`** | **`+0.72%`** |
+
+- **Packing after the sort:** address order Intel -0.01, AMD +0.32 points. Position order Intel +0.14, AMD +0.16 points. Far below 1%, and partly noise.
+- **Recipe key:** slower than mode 7 on both servers. **Target key:** Intel +0.11, AMD -0.07 points against mode 7. No gain.
+- **Determinism:** `opt` is vanilla-exact on all saves. Position order, recipe and target key give one checksum per save in all 4 runs on both servers. Packing after the sort does not change the checksum of mode 7. **Address order does not repeat:** `clux`, `8M-ammo` and `8M-prom` gave 2 to 4 different checksums in 4 runs.
+- **Why so little:** the repack moves 29,000 to 71,000 empty buffers per save and leaves 2,400 to 8,300 with contents where they are. The loops also prefetch the next entities already (`FA_EOL_OPT`, `FA_EOL_WIN`).
+- **`FA_EOL_SCOUT` not built.** The idea was a helper thread which keeps the packed order fresh between sorts. There is no packing gain which could fade. The older `FA_SCOUT` cost 1.7 to 2.6% UPS on Intel (Exp 8).
+- **Verdict: all three rejected.** `FA_EOL_SORT=7` stays the best sort which gives the same result on every run.
