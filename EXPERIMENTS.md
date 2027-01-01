@@ -2078,3 +2078,30 @@ Before the circuit workers start, `FA_CB_SKIP=3` sorts and merges the behaviors 
 | **AMD** | **Geomean (5 saves)** | — | **`+0.86%`** |
 
 - **Verdict: keep.** Positive on all 10 server and save pairs. The AMD `abucnasty` baseline is noisy, and the AMD gains on `8M-ammo` and `8M-prom` are about as large as the noise. Intel is clear on every save.
+
+## Exp 59 — `FA_HUB_COUNTS=1`, Platform Hub Totals From the Requester (5 Saves)
+
+Wait conditions and orbital logistics count all slots of a platform hub to get its item totals, up to 11,381 slots per call on `Megabase_600`. The requester of the hub keeps the same totals. `FA_HUB_COUNTS=1` (`746cb4c`) takes them from there. Off by default.
+
+- **Ceiling on the laptop (600 ticks, time of the native calls minus the replacement):** 2.6 / 0.9 / 0.9 / 1.2 / 1.7% of the tick on `Megabase_600` / `clux` / `abucnasty` / `8M-ammo` / `8M-prom`.
+- **Stage A, shadow (`20270101T111848Z-9f2ab5927bdf`, 1×500, both servers):** 83,311 totals compared per server, 0 mismatches, checksums match.
+- **Stage B (`20270101T112148Z-bdd5153736ea`, 4×1500, `FA_STATS=0`), on top of `FA_ALL_OPT=1`:** 120/120 complete, checksums **vanilla-exact**.
+
+| Server | Save | `opt` (CV%) | `opt_hub` (Δ% / CV%) | `opt_hub_prep`, with `FA_CB_PREP=1` (Δ% / CV%) |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 202.53 (`0.54%`) | 212.10 (`+4.72%` / `0.54%`) | 213.98 (`+5.65%` / `0.26%`) |
+| Intel | `clux-5M-prom-106` | 110.29 (`0.09%`) | 111.47 (`+1.07%` / `0.13%`) | 112.22 (`+1.75%` / `0.05%`) |
+| Intel | `dmb_abucnasty` | 171.51 (`0.07%`) | 173.90 (`+1.39%` / `0.13%`) | 176.53 (`+2.92%` / `0.11%`) |
+| Intel | `mrx8024-8M-ammo` | 226.44 (`0.10%`) | 229.68 (`+1.43%` / `0.08%`) | 231.21 (`+2.11%` / `0.03%`) |
+| Intel | `mrx8024-8M-prom` | 73.96 (`0.09%`) | 75.11 (`+1.55%` / `0.07%`) | 75.56 (`+2.16%` / `0.07%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+2.02%`** | **`+2.91%`** |
+| AMD | `Megabase_600_Nauvis_done` | 130.20 (`0.64%`) | 136.58 (`+4.90%` / `0.72%`) | 136.77 (`+5.04%` / `1.71%`) |
+| AMD | `clux-5M-prom-106` | 71.05 (`0.23%`) | 71.70 (`+0.92%` / `0.51%`) | 71.97 (`+1.29%` / `0.20%`) |
+| AMD | `dmb_abucnasty` | 114.66 (`1.63%`) | 118.45 (`+3.31%` / `0.77%`) | 119.81 (`+4.50%` / `1.08%`) |
+| AMD | `mrx8024-8M-ammo` | 150.22 (`0.48%`) | 153.05 (`+1.88%` / `0.55%`) | 153.75 (`+2.35%` / `0.24%`) |
+| AMD | `mrx8024-8M-prom` | 47.83 (`0.17%`) | 48.48 (`+1.36%` / `0.29%`) | 48.62 (`+1.64%` / `0.27%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+2.46%`** | **`+2.95%`** |
+
+- **More than the ceiling.** The gain is larger than the time of the calls on the laptop. A walk reads up to 273 KB and probably pushes other data out of the cache, which the time of the call does not show. This was not measured.
+- **Later change:** `62db8b5` leaves hubs without the flag `not-deconstructable` to the native walk, which only a mod can cause. Checked on the laptop in shadow mode (300 ticks, 43,678 totals on 5 saves, 0 mismatches), not benchmarked again.
+- **Verdict: keep.** Faster on all 10 server and save pairs.
