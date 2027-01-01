@@ -2047,3 +2047,28 @@ perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main th
 - Belts keep 11 to 16 threads busy and circuits 9 to 13. Nothing to gain from more threads there.
 
 **Verdict: no single +10% among these.** The study led to `FA_CB_PREP`, serial work in front of the circuit workers.
+
+## Exp 58 — `FA_CB_PREP=1`, Order Woken Control Behaviors With a Bitmap (5 Saves)
+
+Before the circuit workers start, `FA_CB_SKIP=3` sorts and merges the behaviors to visit on the main thread. `FA_CB_PREP=1` (`667fb8a`) builds the same list from a bitmap. Needs `FA_CB_SKIP=3`, off by default.
+
+- **Laptop, preparation in ms per tick, off / on:** `Megabase_600` 0.156 / 0.117, `clux` 0.204 / 0.133, `abucnasty` 0.391 / 0.285, `8M-ammo` 0.190 / 0.139, `8M-prom` 0.319 / 0.224.
+- **Stage A, shadow (`20270101T104852Z-4051d2becfdd`, 1×500, both servers):** 10/10 with `fallback=0 mismatch=0`, checksums match.
+- **Stage B (`20270101T105154Z-f1b759cf0640`, 4×1500, `FA_STATS=0`), on top of `FA_ALL_OPT=1`:** 80/80 complete, checksums **vanilla-exact**.
+
+| Server | Save | `opt` (CV%) | `opt_prep` (Δ% / CV%) |
+|---|---|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 202.13 (`0.04%`) | 203.00 (`+0.43%` / `0.12%`) |
+| Intel | `clux-5M-prom-106` | 110.19 (`0.22%`) | 111.11 (`+0.83%` / `0.05%`) |
+| Intel | `dmb_abucnasty` | 171.16 (`0.15%`) | 173.44 (`+1.33%` / `0.06%`) |
+| Intel | `mrx8024-8M-ammo` | 226.27 (`0.08%`) | 227.80 (`+0.68%` / `0.13%`) |
+| Intel | `mrx8024-8M-prom` | 74.00 (`0.01%`) | 74.39 (`+0.54%` / `0.04%`) |
+| **Intel** | **Geomean (5 saves)** | — | **`+0.76%`** |
+| AMD | `Megabase_600_Nauvis_done` | 130.38 (`0.40%`) | 131.39 (`+0.77%` / `0.27%`) |
+| AMD | `clux-5M-prom-106` | 70.94 (`0.26%`) | 71.41 (`+0.67%` / `0.13%`) |
+| AMD | `dmb_abucnasty` | 115.43 (`1.28%`) | 117.83 (`+2.08%` / `0.25%`) |
+| AMD | `mrx8024-8M-ammo` | 149.53 (`0.30%`) | 150.15 (`+0.41%` / `0.17%`) |
+| AMD | `mrx8024-8M-prom` | 47.96 (`0.42%`) | 48.14 (`+0.38%` / `0.32%`) |
+| **AMD** | **Geomean (5 saves)** | — | **`+0.86%`** |
+
+- **Verdict: keep.** Positive on all 10 server and save pairs. The AMD `abucnasty` baseline is noisy, and the AMD gains on `8M-ammo` and `8M-prom` are about as large as the noise. Intel is clear on every save.
