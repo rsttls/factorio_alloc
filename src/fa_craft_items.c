@@ -16,8 +16,8 @@ static inline unsigned ci_slots(const uint8_t *count, const uint8_t *size) {
     return n < slots ? n : slots;
 }
 
-static inline uint8_t ci_take(const uint8_t *inv, const void *fluids,
-                              const uint8_t *rec, uint8_t quality) {
+static inline __attribute__((always_inline)) uint8_t ci_take(
+        const uint8_t *inv, const void *fluids, const uint8_t *rec, uint8_t quality) {
     if (fluids && cmid_ld_ptr(rec + 0x200) != cmid_ld_ptr(rec + 0x208)) return CI_NATIVE;
     uintptr_t begin = cmid_ld_ptr(rec + 0x1e8), end = cmid_ld_ptr(rec + 0x1f0);
     if (begin == end) return CI_OK;
@@ -35,7 +35,8 @@ static inline uint8_t ci_take(const uint8_t *inv, const void *fluids,
     return CI_OK;
 }
 
-static inline uint8_t ci_give(const uint8_t *m, const uint8_t *rec, const uint8_t *params) {
+static inline __attribute__((always_inline)) uint8_t ci_give(
+        const uint8_t *m, const uint8_t *rec, const uint8_t *params) {
     if (cmid_ld_ptr(rec + 0x248) != cmid_ld_ptr(rec + 0x250)) return CI_NATIVE;
     uintptr_t begin = cmid_ld_ptr(rec + 0x230), end = cmid_ld_ptr(rec + 0x238);
     if (begin == end) return CI_OK;
@@ -84,14 +85,27 @@ static inline uint8_t ci_compare(uint8_t answer, uint8_t native) {
 static uint8_t citems_take(const uint8_t *inv, const void *fluids,
                            const uint8_t *rec, uint32_t q) {
     uint8_t answer = ci_take(inv, fluids, rec, (uint8_t)q);
-    if (cfg_stats >= 2) ci_record(answer, 0);
-    if (cfg_craft_items == 2) return ci_compare(answer, citems_orig_take(inv, fluids, rec, q));
     return answer ? answer : citems_orig_take(inv, fluids, rec, q);
 }
 
 static uint8_t citems_give(const uint8_t *m, const uint8_t *rec, const uint8_t *params) {
     uint8_t answer = ci_give(m, rec, params);
-    if (cfg_stats >= 2) ci_record(answer, 1);
+    return answer ? answer : citems_orig_give(m, rec, params);
+}
+
+// Keep counter writes and shadow calls out of the live loops. In particular
+// the normal success path does not need to spill arguments for a second call.
+static uint8_t citems_diag_take(const uint8_t *inv, const void *fluids,
+                                const uint8_t *rec, uint32_t q) {
+    uint8_t answer = ci_take(inv, fluids, rec, (uint8_t)q);
+    ci_record(answer, 0);
+    if (cfg_craft_items == 2) return ci_compare(answer, citems_orig_take(inv, fluids, rec, q));
+    return answer ? answer : citems_orig_take(inv, fluids, rec, q);
+}
+
+static uint8_t citems_diag_give(const uint8_t *m, const uint8_t *rec, const uint8_t *params) {
+    uint8_t answer = ci_give(m, rec, params);
+    ci_record(answer, 1);
     if (cfg_craft_items == 2) return ci_compare(answer, citems_orig_give(m, rec, params));
     return answer ? answer : citems_orig_give(m, rec, params);
 }
@@ -145,10 +159,13 @@ static int fa_craft_items_install(void) {
     if (!page) return 0;
     FaRsEmit e = { page, 4096, 0, 0 };
     FaRsPatch patches[2];
+    int diag = cfg_stats >= 2 || cfg_craft_items == 2;
+    CraftTakeFn take = diag ? citems_diag_take : citems_take;
+    CraftGiveFn give = diag ? citems_diag_give : citems_give;
     for (unsigned i = 0; i < 2; ++i) {
         rs_align16(&e);
         patches[i] = (FaRsPatch){ addr[i], rs_pc(&e), 6 };
-        rs_jmp_abs(&e, i ? (uintptr_t)citems_give : (uintptr_t)citems_take);
+        rs_jmp_abs(&e, i ? (uintptr_t)give : (uintptr_t)take);
         rs_align16(&e);
         if (i) citems_orig_give = (CraftGiveFn)rs_pc(&e);
         else citems_orig_take = (CraftTakeFn)rs_pc(&e);
