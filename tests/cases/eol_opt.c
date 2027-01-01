@@ -155,5 +155,10 @@ static int test_offline_2128(const char *path) {
 }
 
 int main(void) {
-    return test_offline_2128("/home/rsttls/tmp/factorio_linux");
+    const char *path = getenv("FA_TEST_FACTORIO");
+    if (!path) {
+        printf("PASS (set FA_TEST_FACTORIO to the 2.1.28 headless binary for the offline decode)\n");
+        return 0;
+    }
+    return test_offline_2128(path);
 }

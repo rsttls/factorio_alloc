@@ -48,7 +48,46 @@ run() {
 
 T=FA_FORCE_INIT=1
 
+# Tests of single features which need no arguments
+feature_cases="avx2_opts cb_skip craft_opt eol_opt phase_opt radar_opt"
+
+# run_features NAME_PREFIX LIB
+run_features() {
+    local t m
+    for t in $feature_cases; do
+        run "$1$t"                            300 $2 $T -- $B/$t
+    done
+    for m in 0 1 2 3; do
+        run "$1pack_churn FA_PACK_21=$m"      300 $2 $T FA_PACK_21=$m -- $B/pack_churn
+    done
+    for m in 1 2; do
+        run "$1repack_inv FA_REPACK=$m"       300 $2 $T FA_REPACK=$m -- $B/repack_inv
+    done
+    run "$1scout_eol"                         300 $2 $T FA_SCOUT=1 -- $B/scout_eol
+    for m in 0 1; do
+        run "$1surf_part FA_SURF_PART=$m"     300 $2 $T FA_SURF_PART=$m -- $B/surf_part
+    done
+}
+
+# A test which nobody runs finds nothing
+all_cases_listed() {
+    local f name missing=0
+    for f in cases/*.c; do
+        name=$(basename "$f" .c)
+        [[ " $feature_cases " == *" $name "* ]] && continue
+        grep -qE "\\\$B/$name( |\$)" run.sh && continue
+        echo "cases/$name.c is not in run.sh"
+        missing=1
+    done
+    return $missing
+}
+export -f all_cases_listed
+export feature_cases
+
 suite_quick() {
+    echo "== every test case is part of a suite"
+    run "all cases are listed" 30 none -- bash -c all_cases_listed
+
     echo "== entry point prologues"
     run "no stack realignment in entry points" 60 none -- ./check_prologue.sh \
         $B/libfa_release.so $B/libfa_v3.so $B/libfa_v4.so $B/libfa_clang.so
@@ -146,6 +185,7 @@ suite_quick() {
     run "surface_phase"                       300 libfa_test.so $T -- $B/surface_phase
     run "surface_phase FA_SYM=0"              300 libfa_test.so $T FA_SYM=0 -- $B/surface_phase
     run "eol_sort"                            300 libfa_test.so $T -- $B/eol_sort
+    run_features "" libfa_test.so
     run "layout"                     300 libfa_test.so $T -- $B/layout
     run "sym grouping default"       300 libfa_test.so $T -- $B/sym_grouping 1
     run "sym grouping disabled"      300 libfa_test.so $T FA_SYM=0 -- $B/sym_grouping 0
@@ -212,6 +252,7 @@ suite_full() {
         run "$lib cxx_static"                     600 $lib $T -- $B/cxx_static
         run "$lib universal"                      300 $lib $T -- $B/universal
         run "$lib features"                       300 $lib $T -- $B/features
+        run_features "$lib " $lib
         run "$lib layout"                300 $lib $T -- $B/layout
         run "$lib decoder_patch"                  300 $lib $T -- $B/decoder_patch
         run "$lib sym_grouping"           300 $lib $T -- $B/sym_grouping 1
