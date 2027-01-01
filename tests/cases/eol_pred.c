@@ -107,6 +107,8 @@ static uint8_t research(void *ent) {
 static int lab_schedule(void) {
     static uint8_t energy[128] = { [0x10] = 1 }; // no energy update
     static uint8_t progress[64];
+    static uint8_t surface[256], map[512];       // a game in tick 0
+    *(uint8_t **)(surface + 0xd0) = map;
     static const int sizes[] = { 0, 1, 15, 20, 20, 1, 20, 20 };
     World *x = &w[1];
     cur_w = x;
@@ -114,15 +116,16 @@ static int lab_schedule(void) {
         reset(sizes[t]);
         for (Node *p = x->sent.next; p != &x->sent; p = p->next) {
             uint8_t *ent = (uint8_t *)p - NODE_OFF;
+            *(uint8_t **)(ent + 0x70) = surface;
             *(uint8_t **)(ent + 0x1a0) = energy;
             *(uint8_t **)(ent + 0x108) = progress;
             *(uint8_t **)(ent + 0x110) = progress + sizeof(progress);
         }
         x->n = 0;
-        uint32_t calls;
-        uint32_t n = fa_test_eol_pred_lab(&x->sent, (void **)&x->iter, research, &calls);
-        if (calls != t + 1 || n != (uint32_t)sizes[t] || x->n != sizes[t]) {
-            fprintf(stderr, "FAIL lab pass %zu, sort calls %u, visits %u/%d\n", t + 1, calls, n, x->n);
+        uint64_t lists;
+        uint32_t n = fa_test_eol_pred_lab(&x->sent, (void **)&x->iter, research, &lists);
+        if (lists != (sizes[t] > 0) || n != (uint32_t)sizes[t] || x->n != sizes[t]) {
+            fprintf(stderr, "FAIL lab pass %zu, lists sorted %lu, visits %u/%d\n", t + 1, (unsigned long)lists, n, x->n);
             return 0;
         }
     }

@@ -642,13 +642,16 @@ uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void 
     return n;
 }
 
-uint32_t fa_test_eol_pred_lab(void *sent, void **iter_ptr, uint8_t (*perf)(void *), uint32_t *calls) {
+uint32_t fa_test_eol_pred_lab(void *sent, void **iter_ptr, uint8_t (*perf)(void *), uint64_t *lists) {
     uintptr_t saved_perf = fa_eol_syms.lab_perf;
     int saved_sort = cfg_eol_sort;
     fa_eol_syms.lab_perf = (uintptr_t)perf;
     cfg_eol_sort = 7;
+    cfg_eol_sort_period = 1;
+    uint64_t before = sort_stat_sorts + sort_stat_already + sort_stat_skips;
     uint32_t n = fa_eol_lab_pred(sent, iter_ptr);
-    *calls = eol_sort_find_slot(sent)->calls;
+    *lists = sort_stat_sorts + sort_stat_already + sort_stat_skips - before;
+    cfg_eol_sort_period = 64;
     cfg_eol_sort = saved_sort;
     fa_eol_syms.lab_perf = saved_perf;
     return n;
@@ -790,16 +793,20 @@ FA_TEST_HOOK int fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t node_of
     return rc;
 }
 
-// One sort call of a list as the game makes it. Returns the number which staggers the list
-FA_TEST_HOOK uint32_t fa_test_eol_sort_schedule(void *sent, uint32_t *calls) {
+// One update of a list as the game makes it. Returns whether it was sorted
+FA_TEST_HOOK int fa_test_eol_sort_update(void *sent, int eol_idx) {
     int mode = cfg_eol_sort;
+    uint32_t unit_num_off = fa_eol_pos.unit_num_off;
+    uint64_t before = sort_stat_sorts + sort_stat_already + sort_stat_skips;
+    fa_eol_pos.unit_num_off = 0xa0U;
     cfg_eol_sort = 8;
-    eol_sort_maybe(sent, 0, 0xb8U);
+    eol_sort_maybe(sent, eol_idx, 0xb8U);
     cfg_eol_sort = mode;
-    FaEolSortSlot *sl = eol_sort_find_slot(sent);
-    *calls = sl->calls;
-    return sl->slot_id;
+    fa_eol_pos.unit_num_off = unit_num_off;
+    return sort_stat_sorts + sort_stat_already + sort_stat_skips != before;
 }
+
+FA_TEST_HOOK uint32_t fa_test_eol_rank_count(void) { return eol_rank_n; }
 
 // Starts an empty table, as for a new map
 FA_TEST_HOOK int fa_test_eol_rank_reset(void) {

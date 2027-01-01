@@ -31,25 +31,20 @@ typedef struct {
     FaEolNode *node;
 } FaEolSortItem;
 
-typedef struct {
-    void    *sent;
-    uint32_t calls;
-    uint32_t slot_id;
-} FaEolSortSlot;
+// Same offsets in the three Linux 2.1.28 builds
+enum { EOL_ENT_SURFACE = 0x70, EOL_SURFACE_INDEX = 0x28, EOL_SURFACE_MAP = 0xd0, EOL_MAP_TICK = 0x190 };
 
-#define EOL_SORT_MAX_SLOTS   512U
 #define EOL_SORT_INIT_CAP    65536U
 #define EOL_SORT_MAX_NODES   (1U << 20)
 #define EOL_SORT_MIN_NODES   64U
 
 static uint32_t      eol_rank_n;
 static unsigned long eol_rank_missing;
+static void          eol_rank_clear(void);
 static void          eol_rank_prefetch(uint64_t unit);
 static uint64_t      eol_rank_key(uint64_t unit);
 
-static FaEolSortSlot  eol_sort_slots[EOL_SORT_MAX_SLOTS];
-static uint32_t       eol_sort_next_id = 0;
-static int            eol_sort_used = 0;    // cleared when a map is loaded (fa_eol_load.c)
+static uint64_t       eol_sort_last_tick = 0;
 static int            eol_load_active = 0;
 static FaEolSortItem *eol_sort_buf_a   = NULL;
 static FaEolSortItem *eol_sort_buf_b   = NULL;
@@ -306,23 +301,28 @@ static int eol_sort_list_impl(void *sent_v, int eol_idx, uint32_t node_off, int 
     return 1;
 }
 
-static FaEolSortSlot *eol_sort_find_slot(void *sent) {
-    uint64_t h = (uint64_t)(uintptr_t)sent;
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccdULL;
-    h ^= h >> 33;
-    uint32_t idx = (uint32_t)h & (EOL_SORT_MAX_SLOTS - 1U);
-    for (uint32_t step = 0; step < EOL_SORT_MAX_SLOTS; step++) {
-        FaEolSortSlot *sl = &eol_sort_slots[(idx + step) & (EOL_SORT_MAX_SLOTS - 1U)];
-        if (sl->sent == sent) return sl;
-        if (!sl->sent) {
-            sl->sent    = sent;
-            sl->calls   = 0;
-            sl->slot_id = eol_sort_next_id++;
-            return sl;
-        }
-    }
-    return NULL;
+// Whether the list is sorted in this tick. Uses nothing but the game's state
+// (tick, surface, type of the list), so neither addresses nor the time of
+// loading matter, and a reloaded game sorts in the same ticks as one which
+// kept running. Surfaces and types take turns.
+static int eol_sort_due(const FaEolNode *sent, int eol_idx, uint32_t node_off) {
+    const FaEolNode *first = sent->next;
+    if (!first || first == sent) return 0;
+    const uint8_t *surface, *map;
+    uint32_t index;
+    uint64_t tick;
+    memcpy(&surface, (const uint8_t *)first - node_off + EOL_ENT_SURFACE, sizeof(surface));
+    if (!surface) return 0;
+    memcpy(&index, surface + EOL_SURFACE_INDEX, sizeof(index));
+    memcpy(&map, surface + EOL_SURFACE_MAP, sizeof(map));
+    if (!map) return 0;
+    memcpy(&tick, map + EOL_MAP_TICK, sizeof(tick));
+    // A new game was started without loading a map. Its unit numbers start
+    // over, so the ranks of the last map would be wrong.
+    if (tick < eol_sort_last_tick) eol_rank_clear();
+    eol_sort_last_tick = tick;
+    uint64_t phase = (uint64_t)index * EOL_NUM_BRIDGES + (uint64_t)eol_idx;
+    return (tick + phase) % (uint64_t)cfg_eol_sort_period == 0;
 }
 
 static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off) {
@@ -333,13 +333,7 @@ static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off) {
         (eol_idx == EOL_IDX_PROJECTILE || eol_idx == EOL_IDX_RADAR)) return;
     if (__builtin_expect(eol_sort_in_progress, 0)) return;
 
-    __atomic_store_n(&eol_sort_used, 1, __ATOMIC_RELAXED);
-    FaEolSortSlot *sl = eol_sort_find_slot(sent);
-    if (!sl) return;
-    uint32_t c = sl->calls++;
-    uint32_t period = (uint32_t)cfg_eol_sort_period;
-    if (period == 0U) period = 64U;
-    if (c != 0U && ((c + sl->slot_id) % period) != 0U) return;
+    if (!eol_sort_due((const FaEolNode *)sent, eol_idx, node_off)) return;
 
     eol_sort_in_progress = 1;
     if (mode == 6) {
@@ -357,8 +351,6 @@ static void eol_sort_maybe(void *sent, int eol_idx, uint32_t node_off) {
 }
 
 static void eol_sort_atfork_child(void) {
-    memset(eol_sort_slots, 0, sizeof(eol_sort_slots));
-    eol_sort_next_id = 0;
     eol_sort_buf_a   = NULL;
     eol_sort_buf_b   = NULL;
     eol_sort_cap     = 0;

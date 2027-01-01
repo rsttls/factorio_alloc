@@ -703,8 +703,13 @@ static void on_load(void) {
         }
         if (cfg_sp_opt > 0) FA_INSTALL("SP_OPT", &sp_opt_active, install_sp_detour());
         if (cfg_sp_chunks) FA_INSTALL("SP_CHUNKS", &sp_chunks_active, sp_chunks_active = sp_chunks_install());
+        if (cfg_eol_sort > 0 && !fa_build_id_2128(exe_build_id, exe_build_id_valid)) {
+            static const char msg[] = "[FA WARNING] FA_EOL_SORT is off, it needs a known build of Factorio 2.1.28\n";
+            fa_write_stderr(msg, sizeof(msg) - 1);
+            cfg_eol_sort = 0;
+        }
         if (cfg_eol_sort == 10 && !eol_rank_ready()) cfg_eol_sort = 7;
-        if (cfg_eol_sort > 0) FA_INSTALL("EOL_SORT", &eol_load_active, eol_load_active = eol_load_install());
+        if (cfg_eol_sort == 10) FA_INSTALL("EOL_SORT", &eol_load_active, eol_load_active = eol_load_install());
         if (cfg_eol_sort == 10 && !eol_load_active) cfg_eol_sort = 7;
         if (cfg_ac_spawn) FA_INSTALL("AC_SPAWN", &ac_spawn_active, ac_spawn_active = ac_spawn_install());
         if (cfg_hub_counts) FA_INSTALL("HUB_COUNTS", &hub_counts_active, hub_counts_active = hub_counts_install());

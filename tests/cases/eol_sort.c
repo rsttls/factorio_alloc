@@ -273,22 +273,110 @@ static void test_load_order(void) {
     free(ents);
 }
 
-// A new map starts the schedule over, more entities of the same map do not
-static void test_schedule_per_map(void) {
-    uint32_t (*schedule)(void *, uint32_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_schedule");
+// The schedule of FA_EOL_SORT may depend on nothing but the tick, the number of
+// the surface and the type of the list. In particular not on the address of a
+// list, on its history, or on what this process played before.
+typedef struct { uint8_t bytes[0x200]; } Blob;
+typedef struct { Blob surface; Node *sent; FakeEnt *ents; } World;
+enum { LIST_N = 80, PERIOD = 64, TYPES = 7 };
+static Blob game;
+
+static World *new_world(uint32_t index) {
+    World *w = calloc(1, sizeof(*w));
+    assert(w && (w->ents = calloc(LIST_N, sizeof(FakeEnt))) && (w->sent = malloc(sizeof(Node))));
+    memcpy(w->surface.bytes + 0x28, &index, 4);
+    void *map = &game;
+    memcpy(w->surface.bytes + 0xd0, &map, 8);
+    for (size_t i = 0; i < LIST_N; i++) {
+        void *surface = &w->surface;
+        memcpy((uint8_t *)&w->ents[i] + 0x70, &surface, 8);
+        w->ents[i].unit_num = i + 1;
+    }
+    build_scrambled_ring(w->sent, w->ents, LIST_N);
+    return w;
+}
+
+static void free_world(World *w) {
+    free(w->ents);
+    free(w->sent);
+    free(w);
+}
+
+static int update(World *w, uint64_t tick, int type) {
+    int (*fn)(void *, int) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_update");
+    assert(fn);
+    memcpy(game.bytes + 0x190, &tick, 8);
+    return fn(w->sent, type);
+}
+
+// Bit per tick in which the list was sorted
+static uint64_t sorted_ticks(World *w, uint64_t from, int type) {
+    uint64_t bits = 0;
+    for (uint64_t t = from; t < from + PERIOD; t++) bits |= (uint64_t)update(w, t, type) << (t % PERIOD);
+    return bits;
+}
+
+static void test_schedule(void) {
+    uint64_t want[4][TYPES], used = 0;
+    for (uint32_t s = 0; s < 4; s++) {
+        World *w = new_world(s);
+        for (int t = 0; t < TYPES; t++) {
+            if (t == 5) continue;       // projectiles are not sorted
+            want[s][t] = sorted_ticks(w, 1000000, t);
+            assert(want[s][t] && !(want[s][t] & (want[s][t] - 1)));     // once per period
+            assert(!(used & want[s][t]));                               // and not all at once
+            used |= want[s][t];
+        }
+        free_world(w);
+    }
+    // Later in the game, after other surfaces were created and deleted, and at other addresses
+    World *kept[600];
+    for (uint32_t i = 0; i < 600; i++) {
+        kept[i] = new_world(1000 + i);
+        update(kept[i], 2000000 + i, 0);
+    }
+    for (int round = 0; round < 3; round++) {
+        uint32_t s = (uint32_t)round + 1;
+        World *w = new_world(s);
+        for (int t = 0; t < TYPES; t++)
+            if (t != 5) assert(sorted_ticks(w, 3000000 + 777 * s, t) == want[s][t]);
+        // The next surface gets the list of the deleted one
+        memcpy(w->surface.bytes + 0x28, &(uint32_t){0}, 4);
+        for (int t = 0; t < TYPES; t++)
+            if (t != 5) assert(sorted_ticks(w, 4000000, t) == want[0][t]);
+        free_world(w);
+    }
+    for (uint32_t i = 0; i < 600; i++) free_world(kept[i]);
+    // Nothing to sort, and no entity to ask for the tick
+    Node empty = { &empty, &empty };
+    int (*fn)(void *, int) = dlsym(RTLD_DEFAULT, "fa_test_eol_sort_update");
+    for (int i = 0; i < 2 * PERIOD; i++) assert(!fn(&empty, 0));
+}
+
+// Ranks belong to one map: loading another one or starting a new game drops them
+static void test_ranks_per_map(void) {
+    int (*reset)(void) = dlsym(RTLD_DEFAULT, "fa_test_eol_rank_reset");
+    void (*add)(uint64_t) = dlsym(RTLD_DEFAULT, "fa_test_eol_rank_add");
+    uint32_t (*count)(void) = dlsym(RTLD_DEFAULT, "fa_test_eol_rank_count");
     void (*load)(const uint8_t *) = dlsym(RTLD_DEFAULT, "fa_test_eol_load_note");
-    assert(schedule && load);
-    Node a = { &a, &a }, b = { &b, &b };
+    assert(reset && add && count && load && reset());
     static const uint8_t entity[256];
-    uint32_t calls = 0;
+    World *w = new_world(0);
     load(entity);
-    assert(schedule(&a, &calls) == 0 && calls == 1);
-    assert(schedule(&b, &calls) == 1 && calls == 1);
-    assert(schedule(&a, &calls) == 0 && calls == 2);
-    load(entity);
-    load(entity);
-    assert(schedule(&b, &calls) == 0 && calls == 1);
-    assert(schedule(&a, &calls) == 1 && calls == 1);
+    add(1);
+    load(entity);               // more entities of the same map
+    add(2);
+    assert(count() == 2);
+    for (uint64_t t = 5000; t < 5100; t++) update(w, t, 0);
+    assert(count() == 2);
+    load(entity);               // an older save
+    assert(count() == 0);
+    add(3);
+    for (uint64_t t = 400; t < 500; t++) update(w, t, 0);
+    assert(count() == 1);
+    update(w, 1, 0);            // a new game, nothing was loaded
+    assert(count() == 0);
+    free_world(w);
 }
 
 int main(void) {
@@ -296,7 +384,8 @@ int main(void) {
     test_decoder_real_factorio();
     test_sort_modes();
     test_load_order();
-    test_schedule_per_map();
+    test_schedule();
+    test_ranks_per_map();
     printf("PASS eol_sort\n");
     return 0;
 }

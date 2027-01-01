@@ -1,26 +1,18 @@
 // ============================================================================
-// Map loading, for FA_EOL_SORT
-//
-// The sort schedule counts the calls of every entity list and numbers the lists
-// in the order of their first call. Both must start over with every map, or a
-// second map in the same process is sorted at other ticks than in a fresh one.
+// Map loading, for FA_EOL_SORT=10
 //
 // Surface::load adds every loaded entity to its surface with one call, which
-// goes through eol_load_note, also to rank it for mode 10. The first entity after a sort belongs to a new map.
+// goes through eol_load_note to rank it. Surfaces are loaded one after the
+// other. The first entity after an update of a map belongs to a new one.
 // ============================================================================
-
-static unsigned long eol_load_maps;
 
 static __attribute__((noinline)) void eol_load_note(const void *surface, const uint8_t *entity) {
     (void)surface;
-    if (__atomic_load_n(&eol_sort_used, __ATOMIC_RELAXED)) {
-        memset(eol_sort_slots, 0, sizeof(eol_sort_slots));
-        eol_sort_next_id = 0;
+    if (eol_sort_last_tick) {
+        eol_sort_last_tick = 0;
         eol_rank_clear();
-        eol_load_maps++;
-        __atomic_store_n(&eol_sort_used, 0, __ATOMIC_RELEASE);
     }
-    if (cfg_eol_sort == 10) eol_rank_note(entity);
+    eol_rank_note(entity);
 }
 
 static int eol_load_install(void) {
