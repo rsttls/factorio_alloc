@@ -269,6 +269,8 @@ static int            scout_active     = 0;
 static int            cfg_eol_opt      = 0;
 static uint32_t       cfg_eol_mask     = 0;
 static int            eol_opt_count    = 0;
+static int            cfg_eol_pred     = 0;  // 0=off, 1=live, 2=live with prediction counters
+static uint32_t       cfg_eol_pred_mask = 0; // 0=all supported lists
 static int            cfg_eol_trace    = 0;  // 0=off, 1=guard8, 2=record-only, 3=guard4, 4=unguard8, 5=cool8
 static int            eol_trace_active = 0;
 static int            eol_trace_load_hook_ok = 0;
@@ -491,6 +493,9 @@ typedef struct {
 
 static FaInsStateInfo fa_ins_st;
 static void *eol_win_pick_fn(int idx);
+static void *eol_pred_pick_fn(int idx);
+static uint32_t eol_pred_mask(void);
+static int eol_pred_active;
 static void  eol_win_format_stats(char *buf, size_t cap, int *n);
 static int   cfg_eol_sort        = 0;  // 0=off, 1=ins addr, 2=all8 addr, 3=ins tgt+addr, 4=morton, 5=chunk+addr, 6=diag
 static int   cfg_eol_sort_period = 64; // ticks between staggered sorts [1..4096]

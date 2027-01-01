@@ -630,6 +630,19 @@ int fa_test_decode_ins_state(const uint8_t *code, size_t len,
     return ok;
 }
 
+uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
+    uintptr_t saved_upd = fa_eol_syms.thruster_upd;
+    fa_eol_syms.thruster_upd = (uintptr_t)upd_fn;
+    uint32_t n = fa_eol_thruster_pred_st(sent, iter_ptr);
+    fa_eol_syms.thruster_upd = saved_upd;
+    return n;
+}
+
+void fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced) {
+    *visits = eol_pred_visits[EOL_IDX_THRUSTER];
+    *synced = eol_pred_hits[EOL_IDX_THRUSTER];
+}
+
 uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr, void (*upd_fn)(void *)) {
     uintptr_t saved_upd = fa_eol_syms.inserter_upd;
     FaInsStateInfo saved_st = fa_ins_st;

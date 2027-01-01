@@ -53,6 +53,7 @@
 #include "src/fa_ins_motion.c"
 #include "src/fa_ins_lab.c"
 #include "src/fa_eol_win.c"
+#include "src/fa_eol_pred.c"
 #include "src/fa_eol_sort.c"
 #include "src/fa_sp.c"
 #include "src/fa_cn.c"

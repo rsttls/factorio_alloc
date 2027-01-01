@@ -119,6 +119,7 @@ suite_quick() {
     run "features"                            300 libfa_test.so $T -- $B/features
     run "eol_dyn"                             300 libfa_test.so $T -- $B/eol_dyn
     run "eol_win"                             300 libfa_test.so $T -- $B/eol_win
+    run "eol_pred"                            300 libfa_test.so $T -- $B/eol_pred
     run "ins_motion"                          300 libfa_test.so $T -- $B/ins_motion
     run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion
     run "ac_relaxed"                          300 libfa_test.so $T -- $B/ac_relaxed
@@ -220,6 +221,7 @@ suite_full() {
         run "$lib ac_nurbs"                       300 $lib $T -- $B/ac_nurbs
         run "$lib ac_fanout"                      300 $lib $T -- $B/ac_fanout
         run "$lib orbit_slots"                    300 $lib $T -- $B/orbit_slots
+        run "$lib eol_pred"                       300 $lib $T -- $B/eol_pred
         run "$lib tl_seek"                        300 $lib $T -- $B/tl_seek
         run "$lib chart_batch"                    300 $lib $T -- $B/chart_batch
         run "$lib pollution_prefetch"             300 $lib $T -- $B/pollution_prefetch

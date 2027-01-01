@@ -87,6 +87,12 @@ static int ensure_init(void) {
         cfg_eol_dyn_period = target_proc ? env_flag("FA_EOL_DYN_PERIOD", 128) : 128;
         cfg_eol_dyn_cpu  = target_proc ? env_flag("FA_EOL_DYN_CPU", -1) : -1;
         cfg_eol_win      = target_proc ? env_flag("FA_EOL_WIN", cfg_all_opt ? 4 : 0) : 0;
+        cfg_eol_pred     = target_proc ? env_flag("FA_EOL_PRED", 0) : 0;
+        if (cfg_eol_pred < 0 || cfg_eol_pred > 2) cfg_eol_pred = 0;
+        {
+            const char *pm = target_proc ? getenv("FA_EOL_PRED_MASK") : NULL;
+            cfg_eol_pred_mask = (pm && *pm) ? (uint32_t)strtoul(pm, NULL, 0) : 0U;
+        }
         cfg_ins_lab      = target_proc ? env_flag("FA_INS_LAB", 0) : 0;
         if (cfg_ins_lab < 0 || cfg_ins_lab > 2) cfg_ins_lab = 0;
         cfg_ins_motion   = target_proc ? env_flag("FA_INS_MOTION", 0) : 0;
@@ -812,6 +818,7 @@ static void on_exit_stats(void) {
         if (imbuf[0]) fa_write_stderr(imbuf, strlen(imbuf));
     }
     if (cfg_stats >= 2 && cfg_ac_blend) fa_acb_report();
+    if (cfg_eol_pred == 2) eol_pred_report();
     if (cfg_stats >= 2 && cfg_orbit_slots) orbit_report();
     if (cfg_stats >= 2 && cfg_ac_fanout) acf_report();
     if (cfg_stats >= 2 && cfg_ac_nurbs) fa_acn_report();

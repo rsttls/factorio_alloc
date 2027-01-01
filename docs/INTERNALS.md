@@ -74,6 +74,8 @@ With `FA_EOL_OPT=2`, the installer checks eight entity update loops. Both ends m
 
 With `FA_EOL_WIN=4` (enabled by default under `FA_ALL_OPT=1` when `FA_EOL_OPT` is `1` or `2`), the Inserter loop uses a register-resident K=4 sliding window with state-gated 1-hop and 2-hop target prefetching (`TransportLine`, `ContainerEntity` inventory, and `CraftingMachine` inventory data). Field offsets are decoded from the executable at startup and the live `*iter_ptr` remains authoritative across mutations.
 
+With `FA_EOL_PRED=1`, the Thruster and Lab loops prefetch further ahead than the list links allow. Following links costs one dependent cache miss per node. Entities which stay in a list keep their order from tick to tick, and woken entities are linked at the front, so each pass records the visited nodes and the next pass uses that record to prefetch nodes 8 to 10 visits ahead. The record is aligned by node identity, and after a mismatch the loop searches for its place again and follows the links meanwhile. Recorded addresses are only prefetch hints. The live `*iter_ptr` still decides what is updated, so results do not change. Lists shorter than 16 nodes use the ordinary loop. Loops with longer updates got slower with this scheme and are not covered (Exp 50).
+
 ## Crafting machines
 
 These three independent experiments target Linux 2.1.28 headless, Steam and standalone graphical builds. Each checks the build ID, symbol sizes and code fingerprints before installing. `FA_ALL_OPT=1` enables all three in mode `1`. Mode `1` uses the optimization. Mode `2` runs the original operations and compares predictions. No experiment batches inventory changes across crafts.

@@ -1525,6 +1525,8 @@ static void install_eol_opt_detours(void) {
     else if (cfg_eol_opt == 4) def_mask = 0x0ffffU;
     else if (cfg_eol_opt >= 5) def_mask = 0x7ffffU;
     uint32_t mask = (cfg_eol_mask > 0U) ? cfg_eol_mask : def_mask;
+    const uint32_t pred_mask = eol_pred_mask();
+    mask |= pred_mask;
     int deep  = (cfg_eol_opt == 3);
     int use_w = (cfg_eol_opt == 6 && fa_has_prefetchw()) ? 1 : 0;
 
@@ -1629,6 +1631,11 @@ static void install_eol_opt_detours(void) {
                 void *wfn = eol_win_pick_fn(i);
                 if (wfn) { fn = wfn; eol_win_active = 1; }
             }
+            int try_pred = 0;
+            if (pred_mask & (1U << i)) {
+                void *pfn = eol_pred_pick_fn(i);
+                if (pfn) { fn = pfn; try_pred = 1; }
+            }
             int try_cmid_cls = -1;
             if ((i == EOL_IDX_ASSEMBLER || i == EOL_IDX_FURNACE) && cfg_craft_mid > 0) {
                 int cls = (i == EOL_IDX_ASSEMBLER) ? CMID_CLS_ASM : CMID_CLS_FUR;
@@ -1677,6 +1684,7 @@ static void install_eol_opt_detours(void) {
                 if (installed) craft_mid_active_mask |= (1U << try_cmid_cls);
                 else           craft_mid_inactive_reason = 4U;
             }
+            if (try_pred && installed) eol_pred_active++;
             ok += installed;
         }
     }

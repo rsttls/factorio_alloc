@@ -118,6 +118,8 @@ FA_TEST_HOOK int      fa_test_decode_ins_state(const uint8_t *code, size_t len,
                                                uint32_t out7[7], uint8_t *out_fail_step);
 FA_TEST_HOOK uint32_t fa_test_eol_win_walk(int mode, void *sent, void **iter_ptr,
                                            void (*upd_fn)(void *));
+FA_TEST_HOOK uint32_t fa_test_eol_pred_walk(void *sent, void **iter_ptr, void (*upd_fn)(void *));
+FA_TEST_HOOK void     fa_test_eol_pred_counts(uint64_t *visits, uint64_t *synced);
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
                                                 uint32_t *out_px, uint32_t *out_py, uint32_t *out_chk);
 FA_TEST_HOOK int      fa_test_decode_unit_num_off(const uint8_t *code, size_t len, uint32_t *out_off);

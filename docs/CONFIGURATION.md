@@ -124,6 +124,8 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | :--- | :---: | :---: | :--- |
 | `FA_POLLUTION_PREFETCH` | `0` | Local checks only | `1` enables [pollution prefetch](INTERNALS.md#pollution-prefetch) on Linux 2.1.28. The hook needs no expansion or CPU features beyond the build target. Factorio still performs all pollution updates in order. |
 | `FA_INS_LAB` | `0` | Unverified | Skip [rejected belt-to-lab pickups](INTERNALS.md#inserters-feeding-labs). `1` live, `2` shadow. Requires the inserter loop with `FA_EOL_OPT=2 FA_EOL_WIN=4` or window `5`. Leave `FA_INS_MOTION` and `FA_EOL_DYN` off. |
+| `FA_EOL_PRED` | `0` | Yes | [Order-predicted prefetch](INTERNALS.md#entity-updates) for the thruster and lab loops. `1` live, `2` live with prediction counters. Vanilla-exact. Requires `FA_EOL_OPT=2` with `FA_EOL_WIN` `0` or `4`, `FA_EOL_DYN` and `FA_EOL_TRACE` off. |
+| `FA_EOL_PRED_MASK` | `0` | Yes | Limits `FA_EOL_PRED` to single loops, same bits as `FA_EOL_MASK` (labs `0x8`, thrusters `0x1000`). Zero selects both. |
 | `FA_TL_SEEK` | `0` | Unverified | Linux 2.1.28. Shorten [inserter belt lookups](INTERNALS.md#inserter-belt-lookups). `1` uses live results. `2` checks predictions and runs the original code. Use `FA_STATS=2` for counters. |
 | `FA_CB_INS` | `0` | Yes | Evaluate simple `InserterControlBehavior` controls inline in `fa_cb.c` (`0`–`4`, Exp 19). |
 | `FA_EOL_TRACE` | `0` | Yes | Predictive Inserter visit-order prefetcher (`0`–`5`, Exp 18). |
