@@ -236,13 +236,14 @@ end)
 EOF_LUA
 ticks=2400
 fail=0
-for mode in vanilla ${MODES:-preset noprep alone shadow}; do
+for mode in vanilla ${MODES:-preset noprep alone relaxed shadow}; do
     opts=("LD_PRELOAD=$lib" FA_STATS=2 FA_ALL_OPT=1)
     case "$mode" in
         vanilla) opts=() ;;
         preset) ;;
         noprep) opts+=(FA_CB_PREP=0) ;;
         alone) opts=("LD_PRELOAD=$lib" FA_STATS=2 FA_ALL_OPT=0 FA_CB_OPT=1 FA_CB_SKIP=3) ;;
+        relaxed) opts+=(FA_CB_SKIP=1) ;;
         shadow) opts+=(FA_CB_SKIP=2) ;;
     esac
     log="$tmp/run-$mode.log"
