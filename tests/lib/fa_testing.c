@@ -658,6 +658,20 @@ int fa_test_ac_spawn_run(const uint8_t *platform, uint8_t *chunk, const uint8_t 
 
 void fa_test_ac_spawn_changed(void) { spn_epoch++; }
 
+// 1 when the totals of the requester were used, -1 when shadow mode found a difference
+int fa_test_hub_counts(int mode, const uint8_t *entity, void *map, uint32_t external, uintptr_t get_inventory,
+                       void (*native)(const uint8_t *, void *, uint32_t), void (*slots)(const uint8_t *, uint16_t, void *),
+                       uint32_t *(*subscript)(void *, const void *)) {
+    cfg_hub_counts    = mode;
+    hbc_get_inventory = get_inventory;
+    hbc_native        = (FaHbcSum)native;
+    hbc_sum_slots     = (void (*)(const uint8_t *, uint16_t, FaHbcMap *))slots;
+    hbc_subscript     = (uint32_t *(*)(FaHbcMap *, const FaHbcPair *))subscript;
+    unsigned long hubs = hbc_stats.hubs, mism = hbc_stats.mism;
+    hub_counts_sum(entity, map, external);
+    return hbc_stats.mism != mism ? -1 : (int)(hbc_stats.hubs - hubs);
+}
+
 int64_t fa_test_ins_stacks_skip(const uint8_t *stack, int64_t left, const uint8_t **last, const uint8_t *inserter) {
     FaIskPos p = isk_skip(stack, left, *last, inserter);
     *last = p.last;

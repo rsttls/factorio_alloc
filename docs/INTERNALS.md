@@ -80,6 +80,10 @@ With `FA_EOL_PRED=1`, the Thruster and Lab loops prefetch further ahead than the
 
 An inserter which takes from an inventory walks its stacks from the last to the first. It passes over empty stacks, stacks with the same item as the last one it took up and, with an item in hand, stacks of other items. Chests are filled from the front, so mostly empty chests cost the most: one 600 UPS base looks at 412,000 stacks per tick this way, 37 per search. `FA_INS_STACKS=1` hands these stretches to a loop which tests four stacks at a time and returns to the native loop at the first other stack. Stacks whose items carry data are compared by the native code. `FA_INS_STACKS=2` lets the native loop do everything and checks that it takes up exactly the stacks found by the new loop.
 
+## Platform hub totals
+
+Wait conditions, circuit conditions and orbital logistics ask for the item totals of a platform hub. The native code walks every slot for that, up to 11,000 per call on `Megabase_600`, and finds 6 to 28 different items. The requester of the hub already keeps the totals of the main inventory and updates them on every transfer. `FA_HUB_COUNTS` copies those, leaves out items with a count of zero, and counts only the trash slots. Anything unusual goes to the native walk: another entity, a requester in another mode or with other inventories, a list which is not empty.
+
 ## Asteroid chunks
 
 `SpacePlatform::update` moves every asteroid chunk of a platform on every tick. Fast platforms have thousands of them. Chunks which entered a new tile are checked against that tile and the platform bounds, one after the other, with a cache miss and unpredictable branches for each. `FA_SP_CHUNKS=1` replaces the loop head. It moves 64 chunks at a time, collects the ones to check without branching, prefetches their tiles and checks them in the native order. Chunks above a platform tile and a full removal list continue in the native code. The arithmetic keeps the native operations and their order, without fused multiply-add, so results do not change. `FA_SP_CHUNKS=2` runs the replacement on a copy and compares positions, flags and removals with the native loop.

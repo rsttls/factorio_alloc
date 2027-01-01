@@ -122,6 +122,7 @@ suite_quick() {
     run "eol_pred"                            300 libfa_test.so $T -- $B/eol_pred
     run "sp_chunks"                           300 libfa_test.so $T -- $B/sp_chunks
     run "ac_spawn"                            300 libfa_test.so $T -- $B/ac_spawn
+    run "hub_counts"                          300 libfa_test.so $T -- $B/hub_counts
     run "ins_stacks"                          300 libfa_test.so $T -- $B/ins_stacks
     run "ins_motion"                          300 libfa_test.so $T -- $B/ins_motion
     run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion
@@ -227,6 +228,7 @@ suite_full() {
         run "$lib eol_pred"                       300 $lib $T -- $B/eol_pred
         run "$lib sp_chunks"                      300 $lib $T -- $B/sp_chunks
         run "$lib ac_spawn"                       300 $lib $T -- $B/ac_spawn
+        run "$lib hub_counts"                     300 $lib $T -- $B/hub_counts
         run "$lib ins_stacks"                     300 $lib $T -- $B/ins_stacks
         run "$lib tl_seek"                        300 $lib $T -- $B/tl_seek
         run "$lib chart_batch"                    300 $lib $T -- $B/chart_batch

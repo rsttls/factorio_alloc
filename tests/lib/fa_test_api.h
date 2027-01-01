@@ -126,6 +126,9 @@ FA_TEST_HOOK int      fa_test_ac_spawn_run(const uint8_t *platform, uint8_t *chu
                                            const void *(*next)(const void *),
                                            void (*offer)(const uint8_t *, uint8_t *, uint64_t));
 FA_TEST_HOOK void     fa_test_ac_spawn_changed(void);
+FA_TEST_HOOK int      fa_test_hub_counts(int mode, const uint8_t *entity, void *map, uint32_t external, uintptr_t get_inventory,
+                                         void (*native)(const uint8_t *, void *, uint32_t), void (*slots)(const uint8_t *, uint16_t, void *),
+                                         uint32_t *(*subscript)(void *, const void *));
 FA_TEST_HOOK int64_t  fa_test_ins_stacks_skip(const uint8_t *stack, int64_t left, const uint8_t **last, const uint8_t *inserter);
 FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                                             uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out);
