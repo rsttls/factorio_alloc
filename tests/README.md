@@ -109,6 +109,8 @@ make all portable
 FA_TEST_LIB=./libfactorio_alloc_portable.so ./tests/linux_builds.sh /path/to/standalone
 ```
 
+`preset_flags.sh` starts the game with every flag of `FA_ALL_OPT=1` on its own and `FA_SYM=0`, and fails if one stays off. It also fails if a flag of the preset is not in its table, not documented with its value, or has no test. It takes the same arguments.
+
 ## Chart batching
 
 The quick suite checks 24,000 requests and 20,000 queues against independent indexing and bit masks. It exercises negative coordinates, wrapped heads, missing cells, duplicate requests, priority misses, storage limits and equal timestamps. The full suite repeats the test under Clang and UBSan. The case skips CPUs without BMI2.
