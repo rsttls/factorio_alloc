@@ -171,10 +171,21 @@ static inline __attribute__((always_inline)) void eol_pred_lines(const uint8_t *
 #define EOL_PRED_LN_LAB        0x01feU  // 040 080 0c0 100 140 180 1c0 200
 #define EOL_PRED_LN_THRUSTER   0x0cceU  // 040 080 0c0 180 1c0 280 2c0
 
+// The research progress has 16 bytes per science pack and is searched from its start
+static inline __attribute__((always_inline)) void eol_pred_rest(const uint8_t *lab) {
+    const uint8_t *p = *(const uint8_t *const *)(lab + 0x108), *end = *(const uint8_t *const *)(lab + 0x110);
+    for (int i = 0; i < 4; i++) {
+        p += 64;
+        if (p >= end) break;
+        __builtin_prefetch(p, 0, 3);
+    }
+}
+
 static inline __attribute__((always_inline)) void eol_pred_hop1(const uint8_t *e, int idx) {
     if (idx == EOL_IDX_LAB) {
         eol_pf_es(*(const uint8_t *const *)(e + 0x1a0));
         __builtin_prefetch(*(const void *const *)(e + 0x108), 0, 3);
+        eol_pred_rest(e);
         __builtin_prefetch(*(const void *const *)(e + 0x128), 0, 3);
     } else {
         __builtin_prefetch(*(const void *const *)(e + 0x180), 0, 3);
