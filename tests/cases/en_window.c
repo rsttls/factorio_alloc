@@ -222,6 +222,17 @@ static void test_diag_walk(void) {
     if (sum[20] != (1000ULL + 800ULL + 100ULL)) die("Mode B lpt2 mismatch");
 }
 
+// The helpers must not sleep through the end of the process. A hang ends in SIGALRM.
+static void test_start_stop(void) {
+    int (*start_stop)(int) = dlsym(RTLD_DEFAULT, "fa_test_en_window_start_stop");
+    if (!start_stop) die("missing fa_test_en_window_start_stop");
+    alarm(120);
+    for (int i = 0; i < 20000; i++) {
+        if (!start_stop(1 + i % 3)) die("helpers do not start");
+    }
+    alarm(0);
+}
+
 int main(void) {
     p_decode   = dlsym(RTLD_DEFAULT, "fa_test_decode_enm_window");
     p_diag_run = dlsym(RTLD_DEFAULT, "fa_test_en_window_diag_run");
@@ -230,6 +241,7 @@ int main(void) {
     }
     test_real_elf_decoder();
     test_diag_walk();
+    test_start_stop();
     printf("PASS en_window\n");
     return 0;
 }

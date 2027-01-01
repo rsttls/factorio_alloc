@@ -1382,6 +1382,7 @@ static void *en_win_helper_main(void *arg) {
                 spins++;
             }
         }
+        if (__atomic_load_n(&p->shutdown, __ATOMIC_ACQUIRE)) return NULL;
         uint32_t jmx = p->job_mxcsr;
         if (jmx != my_mxcsr) { _mm_setcsr(jmx); my_mxcsr = jmx; }
         uint32_t log_used = 0U;
@@ -1466,7 +1467,8 @@ static void fa_en_window_shutdown(void) {
     for (int i = 0; i < p->n_helpers; i++) {
         EnWinHelper *h = &p->helpers[i];
         if (!h->started) continue;
-        __atomic_fetch_add(&h->cmd_seq, 0U, __ATOMIC_SEQ_CST);
+        // A helper which has just checked shutdown must not fall asleep on the old value
+        __atomic_fetch_add(&h->cmd_seq, 1U, __ATOMIC_SEQ_CST);
         syscall(SYS_futex, &h->cmd_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
         pthread_join(h->tid, NULL);
         h->started = 0;
@@ -2625,6 +2627,21 @@ int fa_test_decode_enm_window(const uint8_t *code, size_t len, uintptr_t base_ad
         out_fields[12] = info.prio_gd_mask;
         out_fields[13] = info.prio_nocall_mask;
     }
+    return 1;
+}
+
+// Starts the helpers and stops them again, as at the end of the process
+int fa_test_en_window_start_stop(int n_helpers) {
+    EnWinPool *p = en_win_ensure_pool(n_helpers);
+    if (!p) return 0;
+    fa_en_window_shutdown();
+    for (int i = 0; i < p->n_helpers; i++) {
+        munmap(p->helpers[i].log_buf, (size_t)EN_WIN_LOG_CAP * sizeof(uint32_t));
+    }
+    munmap(p->owner_log_buf, (size_t)EN_WIN_LOG_CAP * sizeof(uint32_t));
+    munmap(p->shadow_log_buf, (size_t)EN_WIN_LOG_CAP * sizeof(uint32_t));
+    munmap(p, sizeof(EnWinPool));
+    en_win_pool = NULL;
     return 1;
 }
 
