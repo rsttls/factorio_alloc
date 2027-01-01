@@ -1762,3 +1762,246 @@ Exp 53 lost time on Intel at unchanged user cycles until its 256-bit floating po
   Intel sessions of the same build agree within 0.2%. AMD `8M-ammo` has single runs which are several percent slow (CV up to 5.1%), so its two AMD values mean little.
 - **Everything together on Intel:** `all3` on the 128-bit build against the preset on the 256-bit build is `+2.94%` (`+6.17%` `Megabase_600`, `+3.25%` `clux`, `+1.11%` `abucnasty`, `+2.10%` `8M-ammo`, `+2.12%` `8M-prom`).
 - **Verdict: POSITIVE on Intel, no gain on AMD.** Use it for the i7-12700KF and keep 256 bit on AMD. Other Intel CPUs were not tested.
+
+## Exp 56 — Tick Breakdown With the Current Preset (5 Saves, Profiling Only)
+
+Where the time of a tick goes with `FA_ALL_OPT=1`, as a budget for further work. Nothing was changed or compared here.
+
+- Session `20270101T092553Z-8f11a7484715`, both servers, 2x1500 ticks (3,000 per save and server), `--benchmark-verbose all`, perf off.
+- Configuration: `FA_ALL_OPT=1 FA_INS_STACKS=1 FA_AC_SPAWN=1 FA_EOL_PRED=1 FA_STATS=0`, commit `ab3b5ca`, normal (256-bit) build.
+- Plain UPS without timings: mean of sessions `20270101T062818Z-bc0f51d28dee` and `20270101T065540Z-49062f979d1f` (`all3`, 2x1500 each).
+- Values are averages in ms per tick and percent of `wholeUpdate`.
+
+### How to read it
+
+- **main**: work on the main thread. **parallel**: the main thread waits while workers run, so the row is real wall time, but the work is spread over threads.
+- Nesting was checked against the timer code in the Linux binary. `entityUpdate` is the only top row with sub-rows that add up. The rows under "Overlapping or nested" are NOT added: electric, heat and fluid run side by side inside `electricHeatFluidCircuitUpdate`, the others run on workers, across ticks, or inside another row.
+- The remainder is main-thread work outside every timer. In the sampled profile it is mostly `OrbitalLogistics::update` and production statistics.
+
+### Plain speed against the timings run
+
+| Server | Save | UPS plain | ms plain | UPS with timings | wholeUpdate ms | timings cost |
+|---|---|---:|---:|---:|---:|---:|
+| intel | Megabase | 201.8 | 4.955 | 201.6 | 4.956 | +0.1% |
+| intel | clux | 110.2 | 9.074 | 110.2 | 9.065 | -0.0% |
+| intel | abucnasty | 171.2 | 5.840 | 171.2 | 5.836 | +0.0% |
+| intel | 8M-ammo | 226.4 | 4.418 | 226.1 | 4.418 | +0.1% |
+| intel | 8M-prom | 73.9 | 13.536 | 74.0 | 13.512 | -0.1% |
+| amd | Megabase | 130.4 | 7.669 | 130.6 | 7.652 | -0.1% |
+| amd | clux | 70.9 | 14.097 | 70.9 | 14.091 | +0.0% |
+| amd | abucnasty | 115.0 | 8.697 | 115.0 | 8.685 | -0.0% |
+| amd | 8M-ammo | 147.2 | 6.793 | 149.6 | 6.681 | -1.6% |
+| amd | 8M-prom | 48.0 | 20.812 | 48.0 | 20.830 | +0.1% |
+
+### Intel: top rows, they add up to wholeUpdate
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| entityUpdate | main | 2.598 (52.4%) | 5.599 (61.8%) | 2.958 (50.7%) | 2.091 (47.3%) | 8.392 (62.1%) |
+| transportLinesUpdate | parallel | 0.477 (9.6%) | 0.635 (7.0%) | 0.440 (7.5%) | 0.343 (7.8%) | 0.908 (6.7%) |
+| electricHeatFluidCircuitUpdate | parallel | 0.492 (9.9%) | 0.524 (5.8%) | 0.736 (12.6%) | 0.519 (11.7%) | 0.744 (5.5%) |
+| controlBehaviorUpdate | parallel | 0.314 (6.3%) | 0.404 (4.5%) | 0.756 (12.9%) | 0.361 (8.2%) | 0.638 (4.7%) |
+| spacePlatforms | main | 0.114 (2.3%) | 0.518 (5.7%) | 0.111 (1.9%) | 0.074 (1.7%) | 0.811 (6.0%) |
+| particleUpdate | main | 0.122 (2.5%) | 0.240 (2.7%) | 0.068 (1.2%) | 0.008 (0.2%) | 0.364 (2.7%) |
+| turretTargetAcquisition | parallel | 0.077 (1.6%) | 0.225 (2.5%) | 0.066 (1.1%) | 0.063 (1.4%) | 0.318 (2.4%) |
+| chartUpdate | main | 0.075 (1.5%) | 0.084 (0.9%) | 0.089 (1.5%) | 0.310 (7.0%) | 0.237 (1.8%) |
+| pollutionUpdate | main | 0.075 (1.5%) | 0.100 (1.1%) | 0.055 (0.9%) | 0.226 (5.1%) | 0.171 (1.3%) |
+| trains | main | 0.061 (1.2%) | 0.063 (0.7%) | 0.109 (1.9%) | 0.023 (0.5%) | 0.074 (0.5%) |
+| logisticManagerUpdate | main | 0.064 (1.3%) | 0.092 (1.0%) | 0.036 (0.6%) | 0.041 (0.9%) | 0.043 (0.3%) |
+| lightningUpdate | main (not confirmed) | 0.061 (1.2%) | 0.046 (0.5%) | 0.032 (0.5%) | 0.081 (1.8%) | 0.091 (0.7%) |
+| constructionManagerUpdate | main | 0.027 (0.5%) | 0.014 (0.2%) | 0.021 (0.4%) | 0.018 (0.4%) | 0.024 (0.2%) |
+| collectorNavMesh | main | 0.015 (0.3%) | 0.033 (0.4%) | 0.024 (0.4%) | 0.010 (0.2%) | 0.047 (0.3%) |
+| tileHeatingUpdate | main | 0.007 (0.1%) | 0.011 (0.1%) | 0.018 (0.3%) | 0.017 (0.4%) | 0.018 (0.1%) |
+| consistencyScraper | main | 0.012 (0.2%) | 0.015 (0.2%) | 0.009 (0.2%) | 0.007 (0.2%) | 0.023 (0.2%) |
+| luaGarbageIncremental | main | 0.007 (0.1%) | 0.007 (0.1%) | 0.007 (0.1%) | 0.007 (0.2%) | 0.007 (0.1%) |
+| Remainder (untimed) | main | 0.357 (7.2%) | 0.453 (5.0%) | 0.298 (5.1%) | 0.220 (5.0%) | 0.600 (4.4%) |
+| **wholeUpdate** |  | 4.956 (100.0%) | 9.065 (100.0%) | 5.836 (100.0%) | 4.418 (100.0%) | 13.512 (100.0%) |
+
+Top rows below 0.1% in every save, not shown: scriptUpdate, planetsUpdate (together at most 0.0025 ms).
+
+#### Intel: inside entityUpdate (main thread), they add up to entityUpdate
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| Inserter | main | 0.895 (18.1%) | 1.786 (19.7%) | 1.013 (17.4%) | 0.640 (14.5%) | 2.169 (16.1%) |
+| AssemblingMachine | main | 0.470 (9.5%) | 0.636 (7.0%) | 0.558 (9.6%) | 0.358 (8.1%) | 0.932 (6.9%) |
+| Furnace | main | 0.147 (3.0%) | 0.266 (2.9%) | 0.501 (8.6%) | 0.209 (4.7%) | 0.661 (4.9%) |
+| AsteroidCollector | main | 0.062 (1.3%) | 0.883 (9.7%) | 0.079 (1.4%) | 0.033 (0.8%) | 1.299 (9.6%) |
+| Lab | main | 0.249 (5.0%) | 0.248 (2.7%) | 0.088 (1.5%) | 0.130 (2.9%) | 0.372 (2.8%) |
+| Asteroid | main | 0.023 (0.5%) | 0.568 (6.3%) | 0.030 (0.5%) | 0.018 (0.4%) | 0.879 (6.5%) |
+| AgriculturalTower | main | 0.150 (3.0%) | 0.112 (1.2%) | 0.094 (1.6%) | 0.188 (4.3%) | 0.224 (1.7%) |
+| Projectile | main | 0.009 (0.2%) | 0.408 (4.5%) | 0.003 (0.1%) | 0.000 (0.0%) | 0.619 (4.6%) |
+| Radar | main | 0.009 (0.2%) | 0.007 (0.1%) | 0.012 (0.2%) | 0.171 (3.9%) | 0.172 (1.3%) |
+| RocketSilo | main | 0.029 (0.6%) | 0.048 (0.5%) | 0.089 (1.5%) | 0.093 (2.1%) | 0.108 (0.8%) |
+| MiningDrill | main | 0.056 (1.1%) | 0.106 (1.2%) | 0.065 (1.1%) | 0.023 (0.5%) | 0.086 (0.6%) |
+| SpiderVehicle | main | 0.125 (2.5%) | 0.000 (0.0%) | 0.104 (1.8%) | 0.009 (0.2%) | 0.000 (0.0%) |
+| CargoPod | main | 0.039 (0.8%) | 0.085 (0.9%) | 0.011 (0.2%) | 0.017 (0.4%) | 0.181 (1.3%) |
+| Turret | main | 0.014 (0.3%) | 0.130 (1.4%) | 0.013 (0.2%) | 0.006 (0.1%) | 0.190 (1.4%) |
+| Thruster | main | 0.053 (1.1%) | 0.058 (0.6%) | 0.034 (0.6%) | 0.007 (0.2%) | 0.078 (0.6%) |
+| FusionGenerator | main | 0.055 (1.1%) | 0.034 (0.4%) | 0.020 (0.3%) | 0.030 (0.7%) | 0.044 (0.3%) |
+| RocketSiloRocket | main | 0.012 (0.2%) | 0.035 (0.4%) | 0.000 (0.0%) | 0.005 (0.1%) | 0.064 (0.5%) |
+| FusionReactor | main | 0.018 (0.4%) | 0.014 (0.2%) | 0.009 (0.1%) | 0.011 (0.3%) | 0.017 (0.1%) |
+| Pump | main | 0.004 (0.1%) | 0.005 (0.1%) | 0.037 (0.6%) | 0.008 (0.2%) | 0.011 (0.1%) |
+| OffshorePump | main | 0.006 (0.1%) | 0.009 (0.1%) | 0.014 (0.2%) | 0.008 (0.2%) | 0.012 (0.1%) |
+| Reactor | main | 0.004 (0.1%) | 0.007 (0.1%) | 0.014 (0.2%) | 0.006 (0.1%) | 0.007 (0.1%) |
+| Roboport | main | 0.004 (0.1%) | 0.002 (0.0%) | 0.006 (0.1%) | 0.011 (0.2%) | 0.011 (0.1%) |
+| Character | main | 0.014 (0.3%) | 0.000 (0.0%) | 0.010 (0.2%) | 0.000 (0.0%) | 0.000 (0.0%) |
+| ProgrammableSpeaker | main | 0.001 (0.0%) | 0.006 (0.1%) | 0.007 (0.1%) | 0.007 (0.2%) | 0.011 (0.1%) |
+| ArtilleryTurret | main | 0.006 (0.1%) | 0.004 (0.0%) | 0.002 (0.0%) | 0.000 (0.0%) | 0.000 (0.0%) |
+| All other entity types | main | 0.008 (0.2%) | 0.002 (0.0%) | 0.007 (0.1%) | 0.001 (0.0%) | 0.004 (0.0%) |
+| entityUpdate outside the entity types | main | 0.135 (2.7%) | 0.140 (1.5%) | 0.140 (2.4%) | 0.100 (2.3%) | 0.240 (1.8%) |
+| **entityUpdate** | main | 2.598 (52.4%) | 5.599 (61.8%) | 2.958 (50.7%) | 2.091 (47.3%) | 8.392 (62.1%) |
+
+#### Intel: overlapping or nested, NOT added above
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| electricNetworkUpdate | worker/nested | 0.481 (9.7%) | 0.511 (5.6%) | 0.723 (12.4%) | 0.508 (11.5%) | 0.728 (5.4%) |
+| heatNetworkUpdate | worker/nested | 0.220 (4.4%) | 0.081 (0.9%) | 0.146 (2.5%) | 0.160 (3.6%) | 0.234 (1.7%) |
+| fluidFlowUpdate | worker/nested | 0.165 (3.3%) | 0.182 (2.0%) | 0.353 (6.1%) | 0.201 (4.5%) | 0.316 (2.3%) |
+| collectorNavMeshPathfinding | worker/nested | 0.001 (0.0%) | 0.074 (0.8%) | 0.001 (0.0%) | 0.008 (0.2%) | 0.071 (0.5%) |
+
+### Amd: top rows, they add up to wholeUpdate
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| entityUpdate | main | 4.210 (55.0%) | 8.679 (61.6%) | 4.487 (51.7%) | 3.303 (49.4%) | 12.988 (62.4%) |
+| transportLinesUpdate | parallel | 0.807 (10.5%) | 0.984 (7.0%) | 0.691 (8.0%) | 0.573 (8.6%) | 1.279 (6.1%) |
+| electricHeatFluidCircuitUpdate | parallel | 0.634 (8.3%) | 0.717 (5.1%) | 1.043 (12.0%) | 0.721 (10.8%) | 0.960 (4.6%) |
+| controlBehaviorUpdate | parallel | 0.447 (5.8%) | 0.709 (5.0%) | 1.080 (12.4%) | 0.494 (7.4%) | 1.115 (5.4%) |
+| spacePlatforms | main | 0.154 (2.0%) | 0.721 (5.1%) | 0.136 (1.6%) | 0.091 (1.4%) | 1.126 (5.4%) |
+| particleUpdate | main | 0.174 (2.3%) | 0.336 (2.4%) | 0.096 (1.1%) | 0.010 (0.2%) | 0.505 (2.4%) |
+| turretTargetAcquisition | parallel | 0.093 (1.2%) | 0.502 (3.6%) | 0.065 (0.7%) | 0.056 (0.8%) | 0.739 (3.5%) |
+| chartUpdate | main | 0.125 (1.6%) | 0.135 (1.0%) | 0.135 (1.6%) | 0.439 (6.6%) | 0.363 (1.7%) |
+| pollutionUpdate | main | 0.125 (1.6%) | 0.165 (1.2%) | 0.087 (1.0%) | 0.359 (5.4%) | 0.275 (1.3%) |
+| trains | main | 0.104 (1.4%) | 0.103 (0.7%) | 0.179 (2.1%) | 0.037 (0.6%) | 0.124 (0.6%) |
+| logisticManagerUpdate | main | 0.113 (1.5%) | 0.170 (1.2%) | 0.060 (0.7%) | 0.061 (0.9%) | 0.068 (0.3%) |
+| lightningUpdate | main (not confirmed) | 0.067 (0.9%) | 0.052 (0.4%) | 0.041 (0.5%) | 0.097 (1.4%) | 0.111 (0.5%) |
+| constructionManagerUpdate | main | 0.042 (0.5%) | 0.022 (0.2%) | 0.032 (0.4%) | 0.026 (0.4%) | 0.036 (0.2%) |
+| collectorNavMesh | main | 0.018 (0.2%) | 0.036 (0.3%) | 0.026 (0.3%) | 0.011 (0.2%) | 0.051 (0.2%) |
+| tileHeatingUpdate | main | 0.013 (0.2%) | 0.018 (0.1%) | 0.035 (0.4%) | 0.032 (0.5%) | 0.031 (0.1%) |
+| consistencyScraper | main | 0.017 (0.2%) | 0.028 (0.2%) | 0.014 (0.2%) | 0.009 (0.1%) | 0.055 (0.3%) |
+| luaGarbageIncremental | main | 0.014 (0.2%) | 0.014 (0.1%) | 0.014 (0.2%) | 0.014 (0.2%) | 0.014 (0.1%) |
+| Remainder (untimed) | main | 0.495 (6.5%) | 0.697 (4.9%) | 0.461 (5.3%) | 0.346 (5.2%) | 0.985 (4.7%) |
+| **wholeUpdate** |  | 7.652 (100.0%) | 14.091 (100.0%) | 8.685 (100.0%) | 6.681 (100.0%) | 20.830 (100.0%) |
+
+Top rows below 0.1% in every save, not shown: scriptUpdate, planetsUpdate (together at most 0.0028 ms).
+
+#### Amd: inside entityUpdate (main thread), they add up to entityUpdate
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| Inserter | main | 1.413 (18.5%) | 2.704 (19.2%) | 1.514 (17.4%) | 1.002 (15.0%) | 3.350 (16.1%) |
+| AssemblingMachine | main | 0.803 (10.5%) | 1.001 (7.1%) | 0.862 (9.9%) | 0.563 (8.4%) | 1.444 (6.9%) |
+| Furnace | main | 0.249 (3.3%) | 0.357 (2.5%) | 0.703 (8.1%) | 0.330 (4.9%) | 0.909 (4.4%) |
+| AsteroidCollector | main | 0.101 (1.3%) | 1.267 (9.0%) | 0.123 (1.4%) | 0.045 (0.7%) | 1.868 (9.0%) |
+| Asteroid | main | 0.039 (0.5%) | 1.054 (7.5%) | 0.048 (0.6%) | 0.028 (0.4%) | 1.610 (7.7%) |
+| Lab | main | 0.415 (5.4%) | 0.333 (2.4%) | 0.134 (1.5%) | 0.203 (3.0%) | 0.469 (2.3%) |
+| AgriculturalTower | main | 0.231 (3.0%) | 0.169 (1.2%) | 0.145 (1.7%) | 0.275 (4.1%) | 0.336 (1.6%) |
+| Projectile | main | 0.013 (0.2%) | 0.641 (4.6%) | 0.004 (0.0%) | 0.000 (0.0%) | 0.934 (4.5%) |
+| Radar | main | 0.014 (0.2%) | 0.009 (0.1%) | 0.018 (0.2%) | 0.317 (4.7%) | 0.321 (1.5%) |
+| RocketSilo | main | 0.053 (0.7%) | 0.084 (0.6%) | 0.163 (1.9%) | 0.156 (2.3%) | 0.182 (0.9%) |
+| SpiderVehicle | main | 0.198 (2.6%) | 0.000 (0.0%) | 0.153 (1.8%) | 0.012 (0.2%) | 0.000 (0.0%) |
+| MiningDrill | main | 0.074 (1.0%) | 0.150 (1.1%) | 0.089 (1.0%) | 0.030 (0.5%) | 0.108 (0.5%) |
+| CargoPod | main | 0.064 (0.8%) | 0.148 (1.0%) | 0.019 (0.2%) | 0.026 (0.4%) | 0.312 (1.5%) |
+| FusionGenerator | main | 0.116 (1.5%) | 0.072 (0.5%) | 0.039 (0.4%) | 0.057 (0.9%) | 0.084 (0.4%) |
+| Turret | main | 0.022 (0.3%) | 0.228 (1.6%) | 0.018 (0.2%) | 0.007 (0.1%) | 0.317 (1.5%) |
+| Thruster | main | 0.082 (1.1%) | 0.100 (0.7%) | 0.054 (0.6%) | 0.013 (0.2%) | 0.141 (0.7%) |
+| FusionReactor | main | 0.041 (0.5%) | 0.027 (0.2%) | 0.017 (0.2%) | 0.024 (0.4%) | 0.033 (0.2%) |
+| RocketSiloRocket | main | 0.020 (0.3%) | 0.064 (0.5%) | 0.000 (0.0%) | 0.007 (0.1%) | 0.116 (0.6%) |
+| Pump | main | 0.007 (0.1%) | 0.011 (0.1%) | 0.080 (0.9%) | 0.013 (0.2%) | 0.019 (0.1%) |
+| OffshorePump | main | 0.013 (0.2%) | 0.019 (0.1%) | 0.032 (0.4%) | 0.017 (0.3%) | 0.024 (0.1%) |
+| Reactor | main | 0.006 (0.1%) | 0.014 (0.1%) | 0.027 (0.3%) | 0.011 (0.2%) | 0.013 (0.1%) |
+| Roboport | main | 0.007 (0.1%) | 0.003 (0.0%) | 0.009 (0.1%) | 0.017 (0.3%) | 0.019 (0.1%) |
+| ProgrammableSpeaker | main | 0.001 (0.0%) | 0.011 (0.1%) | 0.011 (0.1%) | 0.010 (0.2%) | 0.019 (0.1%) |
+| Character | main | 0.022 (0.3%) | 0.000 (0.0%) | 0.014 (0.2%) | 0.000 (0.0%) | 0.000 (0.0%) |
+| ArtilleryTurret | main | 0.009 (0.1%) | 0.006 (0.0%) | 0.002 (0.0%) | 0.000 (0.0%) | 0.000 (0.0%) |
+| All other entity types | main | 0.013 (0.2%) | 0.004 (0.0%) | 0.010 (0.1%) | 0.001 (0.0%) | 0.007 (0.0%) |
+| entityUpdate outside the entity types | main | 0.184 (2.4%) | 0.205 (1.5%) | 0.199 (2.3%) | 0.136 (2.0%) | 0.354 (1.7%) |
+| **entityUpdate** | main | 4.210 (55.0%) | 8.679 (61.6%) | 4.487 (51.7%) | 3.303 (49.4%) | 12.988 (62.4%) |
+
+#### Amd: overlapping or nested, NOT added above
+
+| Row | Thread | Megabase | clux | abucnasty | 8M-ammo | 8M-prom |
+|---|---|---:|---:|---:|---:|---:|
+| electricNetworkUpdate | worker/nested | 0.617 (8.1%) | 0.693 (4.9%) | 1.022 (11.8%) | 0.703 (10.5%) | 0.932 (4.5%) |
+| heatNetworkUpdate | worker/nested | 0.354 (4.6%) | 0.114 (0.8%) | 0.290 (3.3%) | 0.312 (4.7%) | 0.300 (1.4%) |
+| fluidFlowUpdate | worker/nested | 0.289 (3.8%) | 0.340 (2.4%) | 0.581 (6.7%) | 0.369 (5.5%) | 0.479 (2.3%) |
+| collectorNavMeshPathfinding | worker/nested | 0.001 (0.0%) | 0.079 (0.6%) | 0.001 (0.0%) | 0.008 (0.1%) | 0.075 (0.4%) |
+| commander | worker/nested | 0.007 (0.1%) | 0.008 (0.1%) | 0.007 (0.1%) | 0.008 (0.1%) | 0.011 (0.1%) |
+
+### Top functions inside the largest categories (sampled estimates)
+
+perf `cycles:u` on the laptop (Ryzen 7 5800H), 600 ticks, percent of the main thread's user samples. These are estimates and not exact times, and waiting for workers is not in them. The percentages do not match the server tables one to one.
+
+**Megabase**
+
+- Inserter: 25.1%. `fa_eol_inserter_win_2hop` 4.3, `isk_skip` 3.5, `Inserter::update` 3.5, `ItemStack::transferReal` 1.1, `Inserter::postTransferHook` 0.7
+- Assembling machine: 13.2%. `fa_eol_assembler_d2` 3.2, `cstep_live` 1.6, `ProductionHelper::canGiveProducts` 1.0, `CraftingMachine::craftWithCurrentRecipe` 0.6, `ProductionHelper::giveProducts` 0.6
+- Asteroid collector: 1.6%. `AsteroidCollector::update` 1.4
+- Asteroid: 0.7%. `fa_eol_asteroid_d2` 0.2, `Asteroid::update` 0.1, `Entity::release` 0.1
+- Space platforms: 2.3%. `Inventory::sumCounts` 1.2, `SpacePlatform::update` 0.6
+- Outside all timers: OrbitalLogistics: 3.0%. `Inventory::sumCounts` 1.7, `OrbitalLogistics::update` 0.6, `FlatMap` 0.2, `SpacePlatformRequestsCache::getUsedSlotCount` 0.1
+- Outside all timers: FlowStatistics: 2.8%. `FlowStatistics` 0.9, `__gnu_cxx::__normal_iterator` 0.7, `std::pair` 0.7, `float& CircularBuffer` 0.6
+
+**clux**
+
+- Inserter: 24.5%. `Inserter::update` 5.4, `fa_eol_inserter_win_2hop` 3.5, `isk_skip` 1.3, `ItemStack::transferReal` 1.1, `Inserter::moveHandTo` 0.7
+- Assembling machine: 8.3%. `fa_eol_assembler_d2` 1.4, `cstep_live` 0.8, `AssemblingMachine::giveProducts` 0.6, `CraftingMachine::craftWithCurrentRecipe` 0.5, `ProductionHelper::canTakeIngredients` 0.5
+- Asteroid collector: 9.8%. `AsteroidCollector::update` 4.0, `AsteroidCollectorArm::setAsteroidChunkTarget` 0.9, `Math::atan2` 0.7, `ProspectiveAsteroidChunkIterator::moveToValid` 0.7, `fa_acn_eval` 0.4
+- Asteroid: 8.3%. `fa_eol_asteroid_d2` 2.7, `Entity::release` 1.9, `Surface::addEntityWithoutSetup` 1.1, `Entity::changePositionWithoutCollisionCheck` 0.7, `void Notifiable::dispatch` 0.6
+- Space platforms: 5.8%. `SpacePlatform::update` 4.9, `AsteroidCollector::addProspectiveChunk` 0.2, `void std::vector` 0.1
+- Outside all timers: OrbitalLogistics: 2.5%. `OrbitalLogistics::update` 0.9, `Inventory::sumCounts` 0.7, `FlatMap` 0.4, `OrbitalLogistics::canLaunchMixedRocket` 0.2
+- Outside all timers: FlowStatistics: 2.7%. `__gnu_cxx::__normal_iterator` 1.0, `FlowStatistics` 0.7, `std::pair` 0.7, `float& CircularBuffer` 0.3
+
+**abucnasty**
+
+- Inserter: 25.4%. `Inserter::update` 4.3, `fa_eol_inserter_win_2hop` 4.2, `isk_skip` 2.4, `ItemStack::transferReal` 0.8, `Inserter::matchesFilter` 0.8
+- Assembling machine: 13.6%. `fa_eol_assembler_d2` 3.5, `cstep_live` 1.5, `CraftingMachine::craftWithCurrentRecipe` 1.4, `ProductionHelper::canGiveProducts` 1.2, `CraftingMachine::hasProductOverload` 1.0
+- Asteroid collector: 1.5%. `AsteroidCollector::update` 1.3
+- Asteroid: 0.6%. `fa_eol_asteroid_d2` 0.2, `Asteroid::update` 0.2, `Entity::changePositionWithoutCollisionCheck` 0.1
+- Space platforms: 1.6%. `Inventory::sumCounts` 0.6, `SpacePlatform::update` 0.4, `FlatMap` 0.2
+- Outside all timers: OrbitalLogistics: 2.6%. `OrbitalLogistics::update` 1.5, `Inventory::sumCounts` 0.4, `OrbitalLogistics::canLaunchMixedRocket` 0.2, `FlatMap` 0.1
+- Outside all timers: FlowStatistics: 3.0%. `FlowStatistics` 1.1, `__gnu_cxx::__normal_iterator` 0.8, `float& CircularBuffer` 0.5, `std::pair` 0.5
+
+**8M-ammo**
+
+- Inserter: 20.4%. `Inserter::update` 4.5, `fa_eol_inserter_win_2hop` 3.5, `ItemStack::transferReal` 1.0, `Inserter::moveHandTo` 0.8, `TransportLine::tryToInsert` 0.5
+- Assembling machine: 10.7%. `fa_eol_assembler_d2` 3.4, `cstep_live` 1.2, `CraftingMachine::craftWithCurrentRecipe` 1.0, `ProductionHelper::canTakeIngredients` 0.5, `AssemblingMachine::giveProducts` 0.4
+- Asteroid collector: 0.3%. `AsteroidCollector::update` 0.1
+- Asteroid: 0.5%. `fa_eol_asteroid_d2` 0.2, `Asteroid::update` 0.1
+- Space platforms: 2.0%. `Inventory::sumCounts` 0.8, `SpacePlatform::update` 0.4, `AsteroidCollectorNavMesh::update` 0.2
+- Outside all timers: OrbitalLogistics: 2.0%. `Inventory::sumCounts` 0.8, `OrbitalLogistics::update` 0.7, `SpacePlatformRequestsCache::getUsedSlotCount` 0.2, `OrbitalLogistics::canLaunchMixedRocket` 0.2
+- Outside all timers: FlowStatistics: 3.1%. `__gnu_cxx::__normal_iterator` 0.9, `FlowStatistics` 0.9, `float& CircularBuffer` 0.7, `std::pair` 0.7
+
+**8M-prom**
+
+- Inserter: 20.5%. `Inserter::update` 3.6, `fa_eol_inserter_win_2hop` 3.3, `ItemStack::transferReal` 1.2, `isk_skip` 0.8, `Inserter::moveHandTo` 0.7
+- Assembling machine: 8.3%. `fa_eol_assembler_d2` 1.4, `cstep_live` 0.8, `ProductionHelper::canTakeIngredients` 0.6, `AssemblingMachine::giveProducts` 0.6, `CraftingMachine::craftWithCurrentRecipe` 0.5
+- Asteroid collector: 9.2%. `AsteroidCollector::update` 3.8, `AsteroidCollectorArm::setAsteroidChunkTarget` 0.9, `Math::atan2` 0.6, `ProspectiveAsteroidChunkIterator::moveToValid` 0.6, `arena_alloc_aligned` 0.4
+- Asteroid: 8.2%. `fa_eol_asteroid_d2` 2.8, `Entity::release` 1.8, `Surface::addEntityWithoutSetup` 1.2, `void Notifiable::dispatch` 0.8, `Entity::changePositionWithoutCollisionCheck` 0.6
+- Space platforms: 6.4%. `SpacePlatform::update` 5.3, `Inventory::sumCounts` 0.3, `AsteroidCollector::addProspectiveChunk` 0.2
+- Outside all timers: OrbitalLogistics: 3.3%. `Inventory::sumCounts` 2.0, `OrbitalLogistics::update` 0.9, `OrbitalLogistics::canLaunchMixedRocket` 0.1
+- Outside all timers: FlowStatistics: 2.1%. `__gnu_cxx::__normal_iterator` 0.7, `FlowStatistics` 0.6, `std::pair` 0.5, `float& CircularBuffer` 0.4
+
+### What is large enough for +10% UPS
+
++10% UPS needs 9.1% of wall time removed. Rows with at least 9.1% of `wholeUpdate`:
+
+- intel, entityUpdate: Megabase 52.4%, clux 61.8%, abucnasty 50.7%, 8M-ammo 47.3%, 8M-prom 62.1%
+- intel, transportLinesUpdate: Megabase 9.6%
+- intel, electricHeatFluidCircuitUpdate: Megabase 9.9%, abucnasty 12.6%, 8M-ammo 11.7%
+- intel, controlBehaviorUpdate: abucnasty 12.9%
+- intel, Inserter: Megabase 18.1%, clux 19.7%, abucnasty 17.4%, 8M-ammo 14.5%, 8M-prom 16.1%
+- intel, AssemblingMachine: Megabase 9.5%, abucnasty 9.6%
+- intel, AsteroidCollector: clux 9.7%, 8M-prom 9.6%
+- intel, electricNetworkUpdate: Megabase 9.7%, abucnasty 12.4%, 8M-ammo 11.5%
+- amd, entityUpdate: Megabase 55.0%, clux 61.6%, abucnasty 51.7%, 8M-ammo 49.4%, 8M-prom 62.4%
+- amd, transportLinesUpdate: Megabase 10.5%
+- amd, electricHeatFluidCircuitUpdate: abucnasty 12.0%, 8M-ammo 10.8%
+- amd, controlBehaviorUpdate: abucnasty 12.4%
+- amd, Inserter: Megabase 18.5%, clux 19.2%, abucnasty 17.4%, 8M-ammo 15.0%, 8M-prom 16.1%
+- amd, AssemblingMachine: Megabase 10.5%, abucnasty 9.9%
+- amd, electricNetworkUpdate: abucnasty 11.8%, 8M-ammo 10.5%
+
+- **Verdict: BUDGET.** Entity updates take 47 to 62% of the tick. The Inserter is the only entity type above 9.1% on all 5 saves.
