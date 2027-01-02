@@ -2357,3 +2357,37 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 - **Compare modes on `Megabase_600`** (laptop, 1500 ticks, `2fd4ac6`): vanilla checksum and no mismatch with every `=2` mode of the preset features, `FA_AC_BLEND=3` and `FA_EN_WINDOW=3`. The table of `FA_CB_SKIP` is rebuilt 3 times.
 
 **Result:** `FA_ALL_OPT=1` is **`+64.8%` on Intel and `+66.8%` on AMD** faster than unmodified Factorio, `+52.1%` and `+56.0%` in Exp 44. `0d7e126` costs nothing measurable.
+
+---
+
+## Exp 68 — `FA_FLOW_FANOUT=1`, Single-Lookup 8-Precision FlowStatistics Fanout (5 Saves)
+
+**Idea:** All five `FlowStatistics` update sites (`ForceData::update` items & fluids, `FlowStatistics::onNextTick` kills/builds, `ElectricNetworkManager::update` electricity, `Map::updateEntities` pollution) call `Precision::onNextTick` eight times in a row for the same `currentPositiveSamples` / `currentNegativeSamples` deltas. `FA_FLOW_FANOUT` (`src/fa_flow_fanout.c`) looks up each nonzero delta once in precision 0, validates bounds, key equality, and intrusive link state across all 8 tables before writing, applies the native float-rounded delta to all 8 accumulators, falls back to native `private_emplace_hint_impl` + intrusive push-back on misses/new keys/unlinked rows, and runs interval rollovers in native order via the original `Precision::onNextTick` with empty sample maps. Supports Linux 2.1.28 headless, steam, and full/GUI builds. Opt-in (`0` by default).
+
+- **Hooks & unit checks:** `tests/cases/flow_fanout.c` passes normal, ASan/UBSan, and TSan (`check_fma.sh`, `check_prologue.sh` pass). Real-binary `--version` checks with `FA_ALL_OPT=1 FA_FLOW_FANOUT=1 FA_SYM=0 FA_STATS=2` report `FLOW_FANOUT hooks 0/0 patches 10/10 on` (`total hooks 266/266 patches 52/52`) on headless, full/GUI, and steam. `tests/hook_targets.py` passes on all three builds (`318 sites in 296 functions, 0 lead into replaced bytes`). `tests/hook_registers.py` passes on headless (`282 hooked functions, 419 direct calls, 0 registers kept across them`).
+- **Stage A (`20270102T100113Z-a4cdcd9851b8`, Intel, 1×500, `FA_ALL_OPT=1 FA_FLOW_FANOUT=2 FA_STATS=2`):**
+  - **1,871,807 fast / 30 fallbacks** (**99.9984%** fast-path hit rate), **14,974,456 verified checks, `mism=0`** across all 5 saves:
+    - `clux-5M-prom-106`: `fast=445,363 fb=15 checks=3,562,904 mism=0` (`items=148211/8 fluids=36800/1 entity=28525/4 elec=223538/2 poll=8289/0`)
+    - `dmb_abucnasty`: `fast=361,260 fb=0 checks=2,890,080 mism=0` (`items=87024/0 fluids=22108/0 entity=1628/0 elec=242091/0 poll=8409/0`)
+    - `mrx8024-8M-ammo`: `fast=281,515 fb=2 checks=2,252,120 mism=0` (`items=63580/0 fluids=14481/0 entity=1286/0 elec=193869/2 poll=8299/0`)
+    - `mrx8024-8M-prom`: `fast=534,247 fb=12 checks=4,273,976 mism=0` (`items=174318/10 fluids=42280/1 entity=42699/1 elec=266304/0 poll=8646/0`)
+    - `Megabase_600`: `fast=249,422 fb=1 checks=1,995,376 mism=0` (`items=58293/0 fluids=15390/0 entity=3168/0 elec=164045/1 poll=8526/0`)
+- **Stage B (`20270102T100417Z-54451dd5b575`, Intel & AMD, 2×1500, `FA_STATS=0`, strict checksums, 40/40 vanilla-exact):**
+
+| Server | Save | `FA_ALL_OPT=1` (CV%) | `+ FA_FLOW_FANOUT=1` (CV%) | Delta % |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 213.28 (`0.03%`) | 215.50 (`0.15%`) | **`+1.04%`** |
+| Intel | `clux-5M-prom-106` | 111.94 (`0.10%`) | 112.92 (`0.08%`) | **`+0.88%`** |
+| Intel | `dmb_abucnasty` | 176.13 (`0.11%`) | 178.09 (`0.05%`) | **`+1.12%`** |
+| Intel | `mrx8024-8M-ammo` | 229.90 (`0.03%`) | 233.45 (`0.03%`) | **`+1.54%`** |
+| Intel | `mrx8024-8M-prom` | 75.32 (`0.06%`) | 75.85 (`0.04%`) | **`+0.71%`** |
+| **Intel** | **Geomean (5 saves)** | — | — | **`+1.06%`** |
+| AMD | `Megabase_600_Nauvis_done` | 136.69 (`0.95%`) | 139.17 (`0.62%`) | **`+1.81%`** |
+| AMD | `clux-5M-prom-106` | 71.39 (`0.18%`) | 72.32 (`0.48%`) | **`+1.30%`** |
+| AMD | `dmb_abucnasty` | 119.19 (`0.46%`) | 119.61 (`2.12%`) | **`+0.35%`** |
+| AMD | `mrx8024-8M-ammo` | 151.40 (`0.11%`) | 154.83 (`0.04%`) | **`+2.26%`** |
+| AMD | `mrx8024-8M-prom` | 48.26 (`0.13%`) | 48.64 (`0.48%`) | **`+0.80%`** |
+| **AMD** | **Geomean (5 saves)** | — | — | **`+1.30%`** |
+
+- **Checksums:** 40/40 match unmodified Factorio (`Intel == AMD`): `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+- **Verdict: STRONG WIN (`+1.06%` Intel / `+1.30%` AMD, 10/10 saves positive, 99.9984% fast-path hit rate, 0 mismatches).** Remains opt-in (`FA_FLOW_FANOUT=1`) pending user decision on `FA_ALL_OPT=1` promotion.

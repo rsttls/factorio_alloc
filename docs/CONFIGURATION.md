@@ -80,6 +80,7 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 | `FA_CRAFT_STEP` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Skip idle output probes and pair electric [crafting calculations](INTERNALS.md#crafting-machines). `1` live, `2` shadow. Explicit `FA_CRAFT_OPT` or `FA_CRAFT_MID` takes precedence and prevents the step hook from installing. |
 | `FA_CRAFT_ITEMS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Shorten [item checks](INTERNALS.md#crafting-machines) for ingredients and products. `1` live, `2` shadow. |
 | `FA_CRAFT_FLOW` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Reuse validated [item statistics indices](INTERNALS.md#crafting-machines) for the shared item and quality map. `1` live, `2` shadow. |
+| `FA_FLOW_FANOUT` | `0` | Yes (Exp 68) | Single-lookup 8-precision `FlowStatistics` fanout across items, fluids, kills/builds, electricity, and pollution. `1` live, `2` shadow. Opt-in (not in `FA_ALL_OPT=1`). |
 | `FA_PACK_21` | `0` (`3` w/ `FA_ALL_OPT`) | Yes | Factorio 2.1.28 tight size-class packing (`0`–`3`, Exp 9). |
 | `FA_REPACK` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Online repacking of empty POD `Inventory::data` buffers (`0`–`2`, Exp 7). |
 | `FA_TL_SCHEDULE` | `0` (`1` w/ `FA_ALL_OPT`) | Yes | Transport-line group scheduling (`0` off, `1` bounded suffix promotion, `2` shadow/audit/replay, `3` boundary census, `4` identity control; Exp 33–34). |
