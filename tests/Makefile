@@ -27,10 +27,10 @@ TESTS := $(addprefix $(B)/,$(basename $(notdir $(wildcard cases/*.c))) cxx_dyn c
 # make sanitize: the programs with the sanitizer's malloc check our use of the
 # game's memory, the ones in the _POOL lists run on our allocator
 ASAN      := ac_blend ac_nurbs ac_spawn cb_skip chart_batch craft_checks craft_opt decoder_patch detours_cb en_lazy \
-             en_parallel en_sparse en_window eol_sort eol_win hub_counts ins_stacks orbit_slots radar_opt \
+             en_parallel en_sparse en_window eol_sort eol_win flow_fanout hub_counts ins_stacks orbit_slots radar_opt \
              radar_scan sp_chunks tl_schedule
 ASAN_POOL := api callsite_promotion eol_pred random_single random_threads repack_inv size_classes
-TSAN      := cb_skip chart_batch craft_checks craft_opt en_lazy en_parallel en_sparse en_window eol_dyn hub_counts \
+TSAN      := cb_skip chart_batch craft_checks craft_opt en_lazy en_parallel en_sparse en_window eol_dyn flow_fanout hub_counts \
              radar_scan tl_schedule
 TSAN_POOL := callsite_promotion invalid_free random_threads
 SAN_TESTS := $(ASAN:%=$(B)/asan_%) $(ASAN_POOL:%=$(B)/asan_pool_%) $(TSAN:%=$(B)/tsan_%) $(TSAN_POOL:%=$(B)/tsan_pool_%)

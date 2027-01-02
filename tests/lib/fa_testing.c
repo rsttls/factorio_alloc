@@ -701,6 +701,21 @@ int64_t fa_test_ins_stacks_skip(const uint8_t *stack, int64_t left, const uint8_
     return p.left;
 }
 
+void fa_test_flow_fanout(int is_key3, int mode, uint8_t *fs, uint64_t tick,
+                         void (*prec_fn)(uint8_t *, uint64_t, const uint8_t *, const uint8_t *, const void *),
+                         void *emplace_fn, unsigned long *fast, unsigned long *fb,
+                         unsigned long *checks, unsigned long *mism) {
+    int sid = is_key3 ? FF_SITE_ITEMS : FF_SITE_FLUIDS;
+    ff_sites[sid] = (FaFlowSite){ prec_fn, emplace_fn, (uint8_t)(is_key3 ? 1 : 0) };
+    memset(&ff_stats[sid], 0, sizeof(ff_stats[sid]));
+    if (mode == 2) ff_run_shadow(sid, fs, tick);
+    else           ff_run_live(sid, fs, tick, 1);
+    if (fast)   *fast   = ff_stats[sid].fast;
+    if (fb)     *fb     = ff_stats[sid].fb;
+    if (checks) *checks = ff_stats[sid].checks;
+    if (mism)   *mism   = ff_stats[sid].mism;
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;

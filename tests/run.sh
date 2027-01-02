@@ -222,6 +222,7 @@ suite_quick() {
     run "hook_report FA_STATS=1"              300 libfa_test.so $T FA_STATS=1 -- $B/hook_report 0
     run "ac_spawn"                            300 libfa_test.so $T -- $B/ac_spawn
     run "hub_counts"                          300 libfa_test.so $T -- $B/hub_counts
+    run "flow_fanout"                         300 libfa_test.so $T -- $B/flow_fanout
     run "ins_stacks"                          300 libfa_test.so $T -- $B/ins_stacks
     run "ins_motion"                          300 libfa_test.so $T -- $B/ins_motion
     run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion
