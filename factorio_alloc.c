@@ -114,4 +114,5 @@
 #include "src/fa_hub_counts.c"
 #include "src/fa_ins_stacks.c"
 #include "src/fa_flow_fanout.c"
+#include "src/fa_poll_quad.c"
 #include "src/fa_alloc.c"
