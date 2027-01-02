@@ -17,15 +17,16 @@ static struct {
 
 // An update has a fixed item prototype table. Expire every entry before
 // each update, even on reload at the same tick with reused addresses.
-// Only one thread may own scratch. Other threads and nested updates use
-// native counts. No allocation, stack-sized copies or waiting in the hook.
+// Only one thread may own scratch. Other threads use native counts.
+// No allocation, stack-sized copies or waiting in the hook.
+// The error of a script in an event of the update leaves it past orbit_leave.
+// An update never runs inside of another one, so the next one starts over.
 static OrbitEntry orbit_cache[ORBIT_BUCKETS][2];
 static unsigned char orbit_busy;
-static __thread unsigned orbit_depth;
 static __thread int orbit_owner;
 
 static void orbit_enter(void) {
-    if (orbit_depth++ || __atomic_test_and_set(&orbit_busy, __ATOMIC_ACQUIRE)) return;
+    if (!orbit_owner && __atomic_test_and_set(&orbit_busy, __ATOMIC_ACQUIRE)) return;
     orbit_owner = 1;
     for (unsigned i = 0; i < ORBIT_BUCKETS; ++i) {
         orbit_cache[i][0].point = NULL;
@@ -35,13 +36,13 @@ static void orbit_enter(void) {
 }
 
 static void orbit_leave(void) {
-    if (--orbit_depth || !orbit_owner) return;
+    if (!orbit_owner) return;
     orbit_owner = 0;
     __atomic_clear(&orbit_busy, __ATOMIC_RELEASE);
 }
 
 static uint32_t orbit_count(const uint8_t *point, uintptr_t first, uintptr_t last) {
-    if (!orbit_owner || orbit_depth != 1) return orbit_native(point, first, last);
+    if (!orbit_owner) return orbit_native(point, first, last);
     uintptr_t ranges[3][2];
     memcpy(ranges[0], point + 0x188, 16);
     memcpy(ranges[1], point + 0x1a0, 16);

@@ -67,11 +67,15 @@ int main(void) {
     split(3, 8); // Same concatenated bytes, new range boundaries.
     check(records+8, 632, 1);
     check(records+8, 632, 0);
+    // A script error in an event of the update skips the end. The next update starts
+    // over, and its end is the end
+    stack = 15;
     begin(native, 1);
     check(records+8, 632, 1);
-    end();
     check(records+8, 632, 0);
     end();
+    check(records+8, 632, 1);
+    check(records+8, 632, 1);
     stack = 20;
     check(records+8, 632, 1);
     begin(native, 2);
