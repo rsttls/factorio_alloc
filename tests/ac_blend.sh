@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline Space Age regression. Generated platform, mod and logs stay local.
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 if [[ ! -x "$root/bin/x64/factorio" || ! -d "$root/data/space-age" || ! -f "$lib" ]]; then

@@ -2,7 +2,7 @@
 # Space platforms with FA_ALL_OPT=1 against unmodified Factorio, in every tick: what the hub reports
 # after each way to change its inventories, and the asteroid chunks while collectors come and go.
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 [[ -x "$root/bin/x64/factorio" && -d "$root/data/space-age" && -f "$lib" ]]

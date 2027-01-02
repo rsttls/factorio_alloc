@@ -2,7 +2,7 @@
 # Local x86-64-v3 integration check. Use the public launcher so Steam's
 # shell wrapper and the actual game executable both see LD_PRELOAD.
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 if (( !$# )); then
     echo "Usage: $0 /path/to/factorio [/path/to/another/factorio ...]" >&2
     exit 2

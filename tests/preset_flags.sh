@@ -2,7 +2,7 @@
 # Every flag of FA_ALL_OPT=1 on its own, without the symbols the other ones ask for: it has to
 # switch on, be documented with its value in the preset, and be named by a test.
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 if (( !$# )); then
     echo "Usage: $0 /path/to/factorio [/path/to/another/factorio ...]" >&2
     exit 2

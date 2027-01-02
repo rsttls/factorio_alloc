@@ -2,7 +2,7 @@
 # Electric networks with FA_ALL_OPT=1 against unmodified Factorio, every joule in every tick:
 # power switches, brownouts, blackouts, beacons and machines which are built, removed and emptied.
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 root=$(realpath "${1:?pass the Linux 2.1.28 installation directory}")
 lib=$(realpath "${2:-$(dirname "$0")/../libfactorio_alloc.so}")
 [[ -x "$root/bin/x64/factorio" && -d "$root/data/base" && -f "$lib" ]]

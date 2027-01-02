@@ -6,7 +6,7 @@
 #    in the game, which is how FA_CB_SKIP ignored edits.
 # The test build is needed for both parts: make -C tests
 set -euo pipefail
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 (( $# )) || { echo "usage: $0 /path/to/factorio [/path/to/another ...]" >&2; exit 2; }
 lib=$(realpath "${FA_TEST_LIB:-$(dirname "$0")/build/libfa_test.so}")
 step=${FA_TEST_STEP:-1}

@@ -11,7 +11,7 @@ mkdir -p "$LOG"
 export FA_POOL_GB=-1
 
 # Some tests abort on purpose
-ulimit -c 0
+prlimit --pid $$ --core=1:1 # quieter than 0, which still starts systemd-coredump
 
 pass=0
 fail=0
