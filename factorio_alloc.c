@@ -117,4 +117,5 @@
 #include "src/fa_flow_fanout.c"
 #include "src/fa_poll_quad.c"
 #include "src/fa_lab_slots.c"
+#include "src/fa_tt_view.c"
 #include "src/fa_alloc.c"
