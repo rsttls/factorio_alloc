@@ -2508,3 +2508,46 @@ Session `20270102T114455Z-974e13d6f356`, 40/40 complete, 40/40 strict vanilla ch
 | **AMD** | **Geomean** | — | — | **`-0.09%`** | — |
 
 - **Verdict:** **Slight regression.** Despite 100% entry-0 cache hits and zero shadow mismatches, the out-of-line trampoline/C-call overhead and exact ID-array validation outweigh the short inline linear scan over 6–12 science packs. Do not promote to `FA_ALL_OPT=1`; kept opt-in behind `FA_LAB_SLOTS=0`.
+
+---
+
+## Exp 72 — `FA_TT_VIEW=0/1/2`: Per-Batch Dense Target-List Array Cache (5 Saves)
+
+Implemented and benchmarked the opt-in `FA_TT_VIEW` patch (`src/fa_tt_view.c`, Idea #5 from `UPS-ideas-2.1.28.md`) on top of `FA_ALL_OPT=1`.
+
+### Design & Stability Proof
+- `Map::updateEntities` passes `{ this->turretTargetManager }` as the sole `MultithreadedUpdatable` to `runUpdate`. Both single-threaded and multi-threaded runners execute strictly: `TurretTargetManager::prepare` (main thread) → `TurretTargetManager::update` (read-only across workers) → `ThreadPool::synchronize()` → `TurretTargetManager::finish` (main thread).
+- Between `prepare` exit (`+0x13a`, 6B) and `finish` entry (`+0x000`, 6B), `Chunk::militaryTargets[force_idx]` membership and order are stable. Lists with `len >= 2` (up to `4096`) are copied into per-worker `mmap` bump arenas (512 KB, faulted on use) indexed by a lock-free 8192-slot open-addressed hash table keyed on the list sentinel pointer.
+- Patches `TargetingLogic::findNearestEnemy(Turret&)` at `+0x5b5` (10B), `+0x5d0` (8B, leaving `+0x5d8` outside replaced bytes), and `+0x965` (6B, full 17B fingerprint verified). Identical across Linux 2.1.28 headless, GUI, and Steam (`0` instruction diffs, `TT_VIEW hooks 0/0 patches 5/5 on` with `FA_SYM=0`).
+
+### Stage A — Shadow Verification (Intel, `1×500`, `FA_STATS=2`)
+- **Session:** `20270102T121511Z-09437b41f249` — 5/5 complete, `TT_VIEW patches 5/5 on` on all 5 saves.
+- **Total:** **2,198,852 shadow checks, `mism=0`, `skip_cap=0`, `probe_full=0`, `outside=0`**.
+
+| Save | `singleton` | `builds` | `hits` | `hit_ents` | Hit Rate | `in_prog` | `probe_extra` | `mism` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Megabase_600` | 84,454 | 16,124 | 145,583 | 1,378,043 | 90.0% | 2,038 | 0 | **0** |
+| `clux` | 25,759 | 97,798 | 740,485 | 38,244,770 | 88.3% | 22,838 | 2,646 | **0** |
+| `abucnasty` | 31,549 | 15,220 | 57,290 | 281,815 | 79.0% | 1,351 | 0 | **0** |
+| `8M-ammo` | 34,248 | 15,361 | 40,885 | 159,547 | 72.7% | 191 | 0 | **0** |
+| `8M-prom` | 120,141 | 135,183 | 1,214,609 | 56,103,995 | 90.0% | 37,712 | 0 | **0** |
+
+### Stage B — Live UPS Benchmark (Intel + AMD, `2×1500`, `FA_STATS=0`, Strict Checksums)
+- **Session:** `20270102T121756Z-dbdc3fd149fc` — **40/40 complete, 40/40 strict vanilla checksums matched**.
+
+| Server | Save | `base` UPS | `tt_view` UPS | Delta % | Checksum |
+|---|---|---:|---:|---:|---|
+| Intel | `Megabase_600` | 213.84 | 213.79 | `-0.02%` | match |
+| Intel | `clux` | 111.91 | 111.91 | `0.00%` | match |
+| Intel | `abucnasty` | 176.17 | 176.28 | `+0.07%` | match |
+| Intel | `8M-ammo` | 230.25 | 230.21 | `-0.02%` | match |
+| Intel | `8M-prom` | 75.40 | 75.33 | `-0.09%` | match |
+| **Intel** | **Geomean** | — | — | **`-0.01%`** | — |
+| AMD | `Megabase_600` | 137.61 | 137.88 | `+0.20%` | match |
+| AMD | `clux` | 71.41 | 71.05 | `-0.50%` | match |
+| AMD | `abucnasty` | 119.04 | 118.97 | `-0.06%` | match |
+| AMD | `8M-ammo` | 152.60 | 152.19 | `-0.27%` | match |
+| AMD | `8M-prom` | 48.58 | 48.42 | `-0.34%` | match |
+| **AMD** | **Geomean** | — | — | **`-0.19%`** | — |
+
+- **Verdict: CORRECT & VANILLA-DETERMINISTIC, FLAT/SLIGHTLY NEGATIVE (keep opt-in).** Despite 73–90% cache hit rates (`38.2M` hit entries on `clux`, `56.1M` on `8M-prom`) and `0` mismatches, `turretTargetAcquisition` runs in parallel across workers and per-candidate checks dominate over the linked-list `next` pointer chase; view build/atomic-table/trampoline overhead leaves Intel flat (`-0.01%`) and slightly regresses AMD (`-0.19%`). Kept opt-in behind `FA_TT_VIEW=0`.
