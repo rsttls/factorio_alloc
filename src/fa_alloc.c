@@ -40,7 +40,7 @@ static int wants_patches(void) {
            cfg_tl_phase > 0 ||
            cfg_phase_diag > 0 || cfg_pollution_prefetch || cfg_chart_batch > 0 || cfg_tl_seek > 0 ||
            cfg_tl_schedule > 0 || cfg_agt_idle > 0 || cfg_surface_phase > 0 || cfg_sp_chunks > 0 ||
-           cfg_ac_spawn > 0 || cfg_hub_counts > 0 || cfg_ins_stacks > 0 || cfg_flow_fanout > 0 || cfg_poll_quad > 0;
+           cfg_ac_spawn > 0 || cfg_hub_counts > 0 || cfg_ins_stacks > 0 || cfg_flow_fanout > 0 || cfg_poll_quad > 0 || cfg_lab_slots > 0;
 }
 
 // Returns 0 when this thread allocates inside its own initialization. Another library
@@ -121,6 +121,8 @@ static int ensure_init(void) {
         if (cfg_flow_fanout < 0 || cfg_flow_fanout > 2) cfg_flow_fanout = 0;
         cfg_poll_quad    = target_proc ? env_flag("FA_POLL_QUAD", 0) : 0;
         if (cfg_poll_quad < 0 || cfg_poll_quad > 2) cfg_poll_quad = 0;
+        cfg_lab_slots    = target_proc ? env_flag("FA_LAB_SLOTS", 0) : 0;
+        if (cfg_lab_slots < 0 || cfg_lab_slots > 2) cfg_lab_slots = 0;
         cfg_ins_lab      = target_proc ? env_flag("FA_INS_LAB", 0) : 0;
         if (cfg_ins_lab < 0 || cfg_ins_lab > 2) cfg_ins_lab = 0;
         cfg_ins_motion   = target_proc ? env_flag("FA_INS_MOTION", 0) : 0;
@@ -744,6 +746,7 @@ static void on_load(void) {
         if (cfg_craft_items) FA_INSTALL("CRAFT_ITEMS", &craft_items_active, craft_items_active = fa_craft_items_install());
         if (cfg_craft_opt > 0) FA_INSTALL("CRAFT_OPT", &craft_opt_active, install_craft_detour());
         if (cfg_poll_quad) FA_INSTALL("POLL_QUAD", &poll_quad_active, poll_quad_active = fa_poll_quad_install());
+        if (cfg_lab_slots) FA_INSTALL("LAB_SLOTS", &lab_slots_active, lab_slots_active = fa_lab_slots_install());
         if (cfg_pollution_prefetch && !poll_quad_active) FA_INSTALL("POLLUTION_PREFETCH", &pollution_prefetch_active, pollution_prefetch_active = fa_poll_install());
         if (cfg_chart_batch) FA_INSTALL("CHART_BATCH", &chart_batch_active, chart_batch_active = fa_chart_install());
         if (cfg_tl_seek) FA_INSTALL("TL_SEEK", &tl_seek_active, tl_seek_active = fa_tl_seek_install(tl_seek_target));
@@ -920,6 +923,7 @@ static void on_exit_stats(void) {
         if (acrbuf[0]) fa_write_stderr(acrbuf, strlen(acrbuf));
     }
     if (cfg_stats >= 2 && cfg_poll_quad) fa_poll_quad_report();
+    if (cfg_stats >= 2 && cfg_lab_slots) fa_lab_slots_report();
     if (cfg_stats >= 2 && cfg_pollution_prefetch) fa_poll_report();
     if (cfg_stats >= 2 && cfg_chart_batch) fa_chart_report();
     if (cfg_stats >= 2 && cfg_tl_seek) fa_tl_seek_report();
@@ -949,7 +953,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_ph=%d(on=%d,ph=%u,n=%u) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d) eolp=%d(on=%d) ac_spawn=%d(on=%d) ins_stacks=%d(on=%d) cb_prep=%d hubc=%d(on=%d) flowf=%d(on=%d) pollq=%d(on=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_ph=%d(on=%d,ph=%u,n=%u) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d) eolp=%d(on=%d) ac_spawn=%d(on=%d) ins_stacks=%d(on=%d) cb_prep=%d hubc=%d(on=%d) flowf=%d(on=%d) pollq=%d(on=%d) lab_sl=%d(on=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -1002,7 +1006,7 @@ static void on_exit_stats(void) {
         cfg_tl_schedule, tl_schedule_active,
         cfg_agt_idle, agt_idle_active,
         cfg_surface_phase, surface_phase_active, surface_ac_active, cfg_surface_threads,
-        cfg_eol_pred, eol_pred_active, cfg_ac_spawn, ac_spawn_active, cfg_ins_stacks, ins_stacks_active, cfg_cb_prep, cfg_hub_counts, hub_counts_active, cfg_flow_fanout, flow_fanout_active, cfg_poll_quad, poll_quad_active);
+        cfg_eol_pred, eol_pred_active, cfg_ac_spawn, ac_spawn_active, cfg_ins_stacks, ins_stacks_active, cfg_cb_prep, cfg_hub_counts, hub_counts_active, cfg_flow_fanout, flow_fanout_active, cfg_poll_quad, poll_quad_active, cfg_lab_slots, lab_slots_active);
 
     fa_write_stderr_sn(buf, sizeof(buf), pos);
 
