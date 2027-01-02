@@ -542,6 +542,27 @@ static int            cfg_phase_diag   = 0;  // 0=off, 1=sample Inserter EOL lay
 static int            phase_opt_active = 0;
 static uint8_t        phase_opt_bytes  = 0;
 static uint16_t       phase_inserter_arena = 0xFFFFU;
+
+#define FA_TL_REQ_SIZE   312U
+#define FA_TL_SLOT_SIZE  320U
+#define FA_TL_MAX_SITES  32U
+#define FA_TL_HT_SIZE    64U
+
+typedef struct {
+    uintptr_t sites[FA_TL_MAX_SITES];
+    uint32_t  site_count;
+    uint32_t  func_found;
+    int       valid;
+} FaTlPhaseInfo;
+
+static FaTlPhaseInfo  fa_tl_phase;
+static int            cfg_tl_phase     = 0;  // 0=off, 1|48=48B phase, 2=0B control, 16=16B, 32=32B
+static int            tl_phase_active  = 0;
+static uint8_t        tl_phase_bytes   = 0;
+static uint16_t       tl_phase_arena   = 0xFFFFU;
+static uint64_t       tl_phase_pc_ht[FA_TL_HT_SIZE];
+static uint64_t       tl_phase_stat_allocs = 0;
+static uint64_t       tl_phase_stat_mod64[5];
 static int            en_prod_active   = 0;
 static int            cfg_target_proc  = 0;
 static int            cfg_stats        = 0;

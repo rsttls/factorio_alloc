@@ -37,6 +37,7 @@ static int wants_patches(void) {
            cfg_ac_blend > 0 || cfg_ac_nurbs > 0 || cfg_ac_fanout > 0 || cfg_orbit_slots > 0 || cfg_coloc_opt > 0 ||
            cfg_radar_opt > 0 || cfg_radar_scan > 0 || cfg_craft_flow > 0 || cfg_craft_step > 0 ||
            cfg_craft_items > 0 || cfg_craft_opt > 0 || cfg_craft_mid > 0 || cfg_phase_opt > 0 ||
+           cfg_tl_phase > 0 ||
            cfg_phase_diag > 0 || cfg_pollution_prefetch || cfg_chart_batch > 0 || cfg_tl_seek > 0 ||
            cfg_tl_schedule > 0 || cfg_agt_idle > 0 || cfg_surface_phase > 0 || cfg_sp_chunks > 0 ||
            cfg_ac_spawn > 0 || cfg_hub_counts > 0 || cfg_ins_stacks > 0 || cfg_flow_fanout > 0 || cfg_poll_quad > 0;
@@ -196,6 +197,7 @@ static int ensure_init(void) {
         cfg_phase_opt    = target_proc ? env_flag("FA_PHASE_OPT", 0) : 0;
         cfg_phase_eol_pf = target_proc ? env_flag("FA_PHASE_EOL_PF", 0) : 0;
         cfg_phase_diag   = target_proc ? env_flag("FA_PHASE_DIAG", 0) : 0;
+        cfg_tl_phase     = target_proc ? env_flag("FA_TL_PHASE", 0) : 0;
         if (cfg_cb_opt < 0 || cfg_cb_opt > 3) cfg_cb_opt = 0;
         if (cfg_cb_ins < 0 || cfg_cb_ins > 4) cfg_cb_ins = 0;
         if (cfg_cb_skip < 0 || cfg_cb_skip > 3) cfg_cb_skip = 0;
@@ -227,6 +229,7 @@ static int ensure_init(void) {
         if (cfg_craft_items < 0 || cfg_craft_items > 2) cfg_craft_items = 0;
         if (cfg_craft_opt < 0 || cfg_craft_opt > 4) cfg_craft_opt = 0;
         if (fa_phase_decode_flag(cfg_phase_opt) < 0) cfg_phase_opt = 0;
+        if (fa_tl_phase_decode_flag(cfg_tl_phase) < 0) cfg_tl_phase = 0;
         if (cfg_phase_eol_pf < 0 || cfg_phase_eol_pf > 1) cfg_phase_eol_pf = 0;
         if (cfg_phase_diag < 0 || cfg_phase_diag > 1) cfg_phase_diag = 0;
         if (cfg_surf_part < 0 || cfg_surf_part > 3) cfg_surf_part = 0;
@@ -695,6 +698,7 @@ static void on_load(void) {
     if (cfg_target_proc && wants_patches()) {
         fa_factorio_discover();
         if (cfg_phase_opt > 0) install_phase_opt();
+        if (cfg_tl_phase > 0) install_tl_phase();
         if (cfg_cb_opt > 0) FA_INSTALL("CB_OPT", &cb_detour_active, install_cbm_detour());
         if (cfg_cb_opt > 0 && cfg_cb_skip > 0) FA_INSTALL("CB_SKIP", &cb_skip_active, install_cb_skip_detours());
         if (cfg_en_opt > 0 || cfg_en_sparse > 0 || cfg_en_window > 0 || cfg_en_lazy > 0) FA_INSTALL("EN_OPT", &en_detour_active, install_en_detours());
@@ -869,6 +873,11 @@ static void on_exit_stats(void) {
         fa_phase_format_stats(pbuf, sizeof(pbuf));
         if (pbuf[0]) fa_write_stderr(pbuf, strlen(pbuf));
     }
+    if (cfg_stats >= 2 && (tl_phase_active || cfg_tl_phase > 0)) {
+        char tlpbuf[256];
+        fa_tl_phase_format_stats(tlpbuf, sizeof(tlpbuf));
+        if (tlpbuf[0]) fa_write_stderr(tlpbuf, strlen(tlpbuf));
+    }
     if (cfg_stats >= 2 && cfg_cb_ins == 2 && cb_ins_active) {
         char ibuf[1536];
         fa_cb_ins_format_stats(ibuf, sizeof(ibuf));
@@ -940,7 +949,7 @@ static void on_exit_stats(void) {
     char buf[2560];
     int pos = snprintf(buf, sizeof(buf),
         "\n[FA] huge: %.1f GiB (%s) / %.1f GiB virtual | peak-live: %.1f MiB | high-water: %.1f MiB | meta: %.1f MiB | arenas: %u/%u | wrap-misses: %u | "
-        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d) eolp=%d(on=%d) ac_spawn=%d(on=%d) ins_stacks=%d(on=%d) cb_prep=%d hubc=%d(on=%d) flowf=%d(on=%d) pollq=%d(on=%d)\n",
+        "flags: lazy=%d a64=%d odd64=%d pcsh=%d ckb=%d ecol=%d hyst=%d wtls=%d nf=%d sym=%d(%u funcs) htext=%d(%.0fM) cb=%d(b=%d,%d/%d/%d,on=%d) cbw=%d(state=0x%x) cb_ins=%d(on=%d) cbsk=%d(on=%d) all=%d rel=%d en=%d(on=%d,enp=%d) ensp=%d(on=%d,th=%d) enw=%d(on=%d) enlz=%d(on=%d) surf=%d(on=%d,n=%u) p21=%d churn=%d(n=%u,z1=%u) repack=%d(on=%d,n=%lu,sk=%lu/%lu) scout=%d(on=%d,cpu=%d,w=%lu,e=%lu,rs=%lu) eol=%d eol_opt=%d(n=%d,m=0x%x) eolw=%d(on=%d) insm=%d(on=%d) ins_lab=%d(on=%d) ac_rel=%d(on=%d) acb=%d(on=%d) acn=%d(on=%d) acf=%d(on=%d) orbit=%d(on=%d) eol_tr=%d(on=%d) eols=%d(on=%d,p=%d) sp=%d(on=%d) cn=%d(on=%d) ln=%d(on=%d) radar=%d(on=%d) rscan=%d(on=%d) rq=%d(on=%d) chart=%d(on=%d) pollpf=%d(on=%d) craft=%d(on=%d) craft_flow=%d(on=%d) craft_step=%d(on=%d) craft_items=%d(on=%d) cmid=%d(on=0x%x) phase=%d(on=%d,ph=%u,pf=%d) tl_ph=%d(on=%d,ph=%u,n=%u) tl_seek=%d(on=%d) tl_s=%d(on=%d) agt_i=%d(on=%d) sph=%d(on=%d,ac=%d,t=%d) eolp=%d(on=%d) ac_spawn=%d(on=%d) ins_stacks=%d(on=%d) cb_prep=%d hubc=%d(on=%d) flowf=%d(on=%d) pollq=%d(on=%d)\n",
         (double)(is_1gb ? hbytes : psize) / (1024.0 * 1024.0 * 1024.0),
         is_1gb ? "1GiB hugetlb" : "2MiB THP",
         (double)psize / (1024.0 * 1024.0 * 1024.0),
@@ -988,6 +997,7 @@ static void on_exit_stats(void) {
         cfg_craft_items, craft_items_active,
         cfg_craft_mid, (unsigned)craft_mid_active_mask,
         cfg_phase_opt, phase_opt_active, (unsigned)phase_opt_bytes, cfg_phase_eol_pf,
+        cfg_tl_phase, tl_phase_active, (unsigned)tl_phase_bytes, (unsigned)fa_tl_phase.site_count,
         cfg_tl_seek, tl_seek_active,
         cfg_tl_schedule, tl_schedule_active,
         cfg_agt_idle, agt_idle_active,
@@ -1400,6 +1410,17 @@ static inline void *dispatch_alloc(size_t size, int zero, uintptr_t caller) {
                 if (is_loader) __atomic_fetch_add(&phase_stat_loader_allocs, 1ULL, __ATOMIC_RELAXED);
                 else           __atomic_fetch_add(&phase_stat_create_allocs, 1ULL, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&phase_stat_alloc_mod64[fa_phase_mod64_bucket((uintptr_t)p)], 1ULL, __ATOMIC_RELAXED);
+            }
+            return p;
+        }
+    }
+    uint16_t tl_aid = __atomic_load_n(&tl_phase_arena, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(tl_aid != 0xFFFFU && size == FA_TL_REQ_SIZE, 0)) {
+        if (fa_tl_phase_match_caller(caller)) {
+            void *p = arena_alloc(tl_aid, size, zero);
+            if (__builtin_expect(cfg_stats >= 2 && p != NULL, 0)) {
+                __atomic_fetch_add(&tl_phase_stat_allocs, 1ULL, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&tl_phase_stat_mod64[fa_phase_mod64_bucket((uintptr_t)p)], 1ULL, __ATOMIC_RELAXED);
             }
             return p;
         }
