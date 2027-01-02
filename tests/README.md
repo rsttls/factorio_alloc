@@ -146,6 +146,12 @@ make -C tests build/libfa_test.so
 ./tests/hook_targets.py /path/to/factorio [/path/to/another ...]
 ```
 
+The compiler of the game may know which registers a function leaves alone and let its callers keep values in them, although the calling convention does not allow it. Our code in C would overwrite them. The next check follows the code after every direct call of a hooked function until each register is written. It needs 2 GB in `TMPDIR` and 30 seconds per installation. `-v` also lists the registers which are in use at the hooks inside of functions, which their stubs have to keep.
+
+```bash
+./tests/hook_registers.py /path/to/factorio [/path/to/another ...]
+```
+
 ## Electric networks
 
 `en_parallel` runs the whole electric update (`FA_EN_SPARSE`, `FA_EN_WINDOW`, `FA_EN_LAZY`) with random networks, brownouts and edits against a scalar reference. Four threads call each update, as in the game. With a local Linux 2.1.28 installation, the optional check below compares the energy of every beacon and machine with unmodified Factorio in every tick, through brownouts, blackouts and power switches:
