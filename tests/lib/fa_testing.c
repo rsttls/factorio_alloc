@@ -716,6 +716,22 @@ void fa_test_flow_fanout(int is_key3, int mode, uint8_t *fs, uint64_t tick,
     if (mism)   *mism   = ff_stats[sid].mism;
 }
 
+int fa_test_poll_quad(int mode, uint8_t *node, const uint8_t *settings,
+                      void (*native_fn)(uint8_t *, const uint8_t *),
+                      unsigned long *checks, unsigned long *mism) {
+    if (mode == 2) {
+        __atomic_store_n(&pq_stats.checks, 0UL, __ATOMIC_RELAXED);
+        __atomic_store_n(&pq_stats.mism, 0UL, __ATOMIC_RELAXED);
+        int rc = fa_poll_quad_shadow_enter(node, settings);
+        if (native_fn) native_fn(node, settings);
+        fa_poll_quad_shadow_verify();
+        if (checks) *checks = __atomic_load_n(&pq_stats.checks, __ATOMIC_RELAXED);
+        if (mism)   *mism   = __atomic_load_n(&pq_stats.mism, __ATOMIC_RELAXED);
+        return rc;
+    }
+    return fa_poll_quad_live(node, settings);
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;
