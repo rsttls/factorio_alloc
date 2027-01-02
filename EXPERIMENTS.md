@@ -2463,3 +2463,48 @@ Session `20270102T110659Z-2ede00b87b02`, 60/60 complete, 60/60 strict vanilla ch
 | **AMD** | **Geomean** | — | — | — | **`+0.10%`** | **`-0.19%`** | **`-0.09%`** |
 
 - **Verdict:** **Null / slight regression.** Arena isolation alone (`ph=0` vs `opt`) is flat (`+0.06%` Intel / `+0.10%` AMD), and the pure 48-byte phase shift (`ph=48` vs `ph=0`) is slightly negative on both CPUs (`-0.17%` Intel, 5/5 saves negative; `-0.19%` AMD). Do not promote to `FA_ALL_OPT=1`; kept opt-in behind `FA_TL_PHASE=0`.
+
+---
+
+## Exp 71: `FA_LAB_SLOTS` — Share science-pack slot indices across labs (Idea #4)
+
+- **Hypothesis:** `Lab::performResearch` (`+0x05a..+0x16f` and `+0x33f..+0x4fb`) restarts a linear search over `stackData` for every ingredient in both passes. Caching the exact first-match ingredient → stack slot mapping in a thread-local 8-entry MRU table should eliminate repeated ID comparisons while preserving vanilla determinism.
+- **Implementation:** `src/fa_lab_slots.c` (`FA_LAB_SLOTS=0/1/2`, opt-in, default `0`).
+  - Pass 1 (`+0x05a`, 6B) checks all packs have `durability >= d_base * drain` with no-FMA arithmetic; Pass 2 (`+0x33f`, 6B) re-validates fresh after the `EnergySource::drain` callback and checks all packs remain `>= -1e-6` before writing any slot.
+  - Preserves first-match semantics on duplicate stack IDs; falls back cleanly on missing packs, duplicate ingredient IDs, refills, NaN, and caps (`> 32`).
+  - **3-build verification:** Identical byte fingerprints (`_ZN3Lab15performResearchEv`, size `0x7d1`) and clean `FA_SYM=0` installation across Linux 2.1.28 headless, GUI, and Steam (`LAB_SLOTS patches 2/2` live / `5/5` shadow; `total hooks 266/266 patches 44/44` live / `47/47` shadow). `tests/hook_targets.py` reported `0 lead into replaced bytes` on all 3 builds for both modes.
+  - **Unit & sanitizer tests:** `lab_slots` passed on `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `asan_lab_slots`, and `tsan_lab_slots`. `check_fma.sh` and `check_prologue.sh` passed on release, v3, v4, and clang builds.
+
+### Stage A — Shadow Verification (Intel, `1×500`, `FA_STATS=2`)
+Session `20270102T114208Z-b8c6bb9a313b`, 5/5 complete, **`mism=0` across all 5 saves**:
+
+| Save | P1 Fast | P1 `fb_dur` | P1 Checks / `mism` | P2 Fast | P2 `fb_refill` | P2 Checks / `mism` | Cache (`hit0` / `hitN` / `build`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Megabase_600` | 1,350,837 | 155,889 | 1,350,837 / 0 | 1,357,485 | 139,233 | 1,357,485 / 0 | 3,003,443 / 0 / 1 |
+| `clux` | 831,298 | 193,588 | 831,298 / 0 | 831,361 | 191,947 | 831,361 / 0 | 2,048,193 / 0 / 1 |
+| `abucnasty` | 421,323 | 99,340 | 421,323 / 0 | 421,342 | 96,658 | 421,342 / 0 | 1,038,662 / 0 / 1 |
+| `8M-ammo` | 706,730 | 57,673 | 706,730 / 0 | 707,915 | 53,512 | 707,915 / 0 | 1,525,829 / 0 / 1 |
+| `8M-prom` | 1,424,118 | 155,830 | 1,424,118 / 0 | 1,424,124 | 153,277 | 1,424,124 / 0 | 3,157,348 / 0 / 1 |
+| **Total** | **4,734,306** | **662,320** | **4,734,306 / 0** | **4,742,227** | **634,627** | **4,742,227 / 0** | **10,773,475 / 0 / 5** |
+
+- `fb_miss=0` and `fb_cap=0` on every save; **100% entry-0 cache hit rate** after the single initial layout build per save.
+
+### Stage B — Live Benchmarks (Intel & AMD, `2×1500`, `FA_STATS=0`, strict checksums)
+Session `20270102T114455Z-974e13d6f356`, 40/40 complete, 40/40 strict vanilla checksum matches.
+
+| Server | Save | `all_opt` (UPS) | `lab_slots` (UPS) | Delta | Checksum |
+|---|---|---:|---:|---:|---|
+| Intel | `Megabase_600` | 213.78 | 211.40 | `-1.11%` | match |
+| Intel | `clux` | 112.03 | 111.99 | `-0.03%` | match |
+| Intel | `abucnasty` | 176.26 | 176.00 | `-0.15%` | match |
+| Intel | `8M-ammo` | 230.27 | 229.23 | `-0.45%` | match |
+| Intel | `8M-prom` | 75.39 | 75.48 | `+0.12%` | match |
+| **Intel** | **Geomean** | — | — | **`-0.33%`** | — |
+| AMD | `Megabase_600` | 135.86 | 136.99 | `+0.83%` | match |
+| AMD | `clux` | 71.49 | 71.12 | `-0.52%` | match |
+| AMD | `abucnasty` | 119.69 | 119.66 | `-0.02%` | match |
+| AMD | `8M-ammo` | 152.89 | 151.83 | `-0.70%` | match |
+| AMD | `8M-prom` | 48.43 | 48.41 | `-0.04%` | match |
+| **AMD** | **Geomean** | — | — | **`-0.09%`** | — |
+
+- **Verdict:** **Slight regression.** Despite 100% entry-0 cache hits and zero shadow mismatches, the out-of-line trampoline/C-call overhead and exact ID-array validation outweigh the short inline linear scan over 6–12 science packs. Do not promote to `FA_ALL_OPT=1`; kept opt-in behind `FA_LAB_SLOTS=0`.
