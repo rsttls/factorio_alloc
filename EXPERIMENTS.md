@@ -2551,3 +2551,48 @@ Implemented and benchmarked the opt-in `FA_TT_VIEW` patch (`src/fa_tt_view.c`, I
 | **AMD** | **Geomean** | — | — | **`-0.19%`** | — |
 
 - **Verdict: CORRECT & VANILLA-DETERMINISTIC, FLAT/SLIGHTLY NEGATIVE (keep opt-in).** Despite 73–90% cache hit rates (`38.2M` hit entries on `clux`, `56.1M` on `8M-prom`) and `0` mismatches, `turretTargetAcquisition` runs in parallel across workers and per-candidate checks dominate over the linked-list `next` pointer chase; view build/atomic-table/trampoline overhead leaves Intel flat (`-0.01%`) and slightly regresses AMD (`-0.19%`). Kept opt-in behind `FA_TT_VIEW=0`.
+
+---
+
+## Exp 73 — `FA_TL_FRONT=0/1/2`: Recursive Source Deque-Head Prefetch (5 Saves)
+
+Implemented and benchmarked the opt-in `FA_TL_FRONT` patch (`src/fa_tl_front.c`, Idea #6 from `UPS-ideas-2.1.28.md`) on top of `FA_ALL_OPT=1`.
+
+### Design
+- Patches the 5-byte self-recursive `call _ZN13TransportLine6updateE7MapTickj` at `+0x2b1` (size `0x4d5`, no-leading-splitter path) via `fa_patch_branches(&patch, 1, 1)`. The 48-byte sequence at `+0x28c..+0x2bc` is byte-for-byte identical across Linux 2.1.28 headless, GUI, and Steam (`TL_FRONT hooks 0/0 patches 1/1 on`, `total hooks 266/266 patches 43/43` with `FA_SYM=0`).
+- When `items.size > 0`, `firstItemDistance < speed`, and `items.data != NULL`, issues `prefetcht0 items.data + 32 * items.head` before entering the recursive call to the downstream line. All live state is re-read natively on return.
+- Live mode (`FA_TL_FRONT=1`, `FA_STATS < 2`) uses a 34-byte inline asm fast stub with zero C-call overhead. Shadow/diagnostic mode (`FA_TL_FRONT=2` or `FA_STATS >= 2`) counts calls and invariants without issuing `prefetcht0` in mode 2.
+- `tests/hook_targets.py` passed (`0 lead into replaced bytes`) on headless, GUI, and Steam for both modes. All 5 `tl_front` unit/sanitizer runners (`libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `asan_tl_front`, `tsan_tl_front`), `check_fma.sh`, and `check_prologue.sh` passed.
+
+### Stage A — Telemetry & Shadow Verification (Intel, `1×500`, `FA_STATS=2`)
+- **Session:** `20270102T124111Z-bcdfdee3e05c` — 10/10 complete, 10/10 checksum match, `TL_FRONT hooks 0/0 patches 1/1 on`, **`bad_state=0`, `depth_cap=0`, `down_speed0=0`, `same_line=0`** on all 5 saves. Mode 1 and mode 2 counters matched identically on every save.
+
+| Save | `calls` | `empty` | `gap_ge` | `prefetched` | `down_already` | `down_blocked_pre` | `side_conn` | `bad_state` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `clux` | 10,870,013 | 59,602 | 5,942,267 | 4,868,144 (44.8%) | 1,071,589 | 3,457,490 | 834,685 | **0** |
+| `abucnasty` | 5,812,987 | 31,640 | 3,282,530 | 2,498,817 (43.0%) | 635,732 | 1,672,361 | 482,001 | **0** |
+| `8M-ammo` | 6,108,321 | 32,372 | 3,363,243 | 2,712,706 (44.4%) | 702,120 | 1,788,120 | 566,139 | **0** |
+| `8M-prom` | 10,101,317 | 69,511 | 5,405,795 | 4,626,011 (45.8%) | 1,359,453 | 2,877,762 | 972,923 | **0** |
+| `Megabase_600` | 8,032,293 | 25,578 | 4,431,467 | 3,575,248 (44.5%) | 706,959 | 2,656,127 | 531,251 | **0** |
+
+### Stage B — Live UPS Benchmark (Intel + AMD, `2×1500`, `FA_STATS=0`, Strict Checksums)
+- **Session:** `20270102T124535Z-16bc18e23499` — **40/40 complete, 40/40 strict vanilla checksums matched**.
+
+| Server | Save | `base` UPS | `tl_front` UPS | Delta % | Checksum |
+|---|---|---:|---:|---:|---|
+| Intel | `Megabase_600` | 213.93 | 214.56 | `+0.29%` | match |
+| Intel | `clux` | 112.02 | 112.30 | `+0.25%` | match |
+| Intel | `abucnasty` | 176.34 | 176.67 | `+0.19%` | match |
+| Intel | `8M-ammo` | 230.59 | 231.43 | `+0.36%` | match |
+| Intel | `8M-prom` | 75.47 | 75.52 | `+0.07%` | match |
+| **Intel** | **Geomean** | — | — | **`+0.23%`** | — |
+| AMD | `Megabase_600` | 136.82 | 137.86 | `+0.76%` | match |
+| AMD | `clux` | 71.49 | 71.22 | `-0.38%` | match |
+| AMD | `abucnasty` | 115.03 | 119.56 | `+3.94%`\* | match |
+| AMD | `8M-ammo` | 151.72 | 150.34 | `-0.91%` | match |
+| AMD | `8M-prom` | 48.56 | 48.48 | `-0.16%` | match |
+| **AMD** | **Geomean** | — | — | **`+0.63%`** | — |
+
+\* Note: AMD `abucnasty` `base` (`115.03`) ran below its typical `~119.0–119.7` baseline; excluding it, AMD is mixed (`-0.18%` geomean across the other 4 saves).
+
+- **Verdict: SMALL POSITIVE ON INTEL (5/5 saves, `+0.23%` geomean), MIXED ON AMD; VANILLA-DETERMINISTIC (keep opt-in).** Pure read-only prefetch with zero C-call overhead and `bad_state=0`. Kept opt-in behind `FA_TL_FRONT=0` pending user decision on promotion to `FA_ALL_OPT=1`.
