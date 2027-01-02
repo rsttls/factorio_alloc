@@ -2424,3 +2424,42 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 | **AMD** | **Geomean (5 saves)** | — | — | **`+0.17%`** |
 
 - **Verdict: TARGETED WIN ON `8M-ammo` (`+0.43%` Intel / `+1.50%` AMD), NEUTRAL OVERALL (`+0.06%` Intel / `+0.17%` AMD geomean, 99.95% fast-path hit rate, 0 mismatches).** Remains opt-in (`FA_POLL_QUAD=1`).
+
+## Exp 70 — `FA_TL_PHASE`: Dedicated 320-Byte Phased `TransportLine` Arena (2×1500, Intel & AMD)
+
+Opt-in (`FA_TL_PHASE=0` default, not in `FA_ALL_OPT=1`) dedicated 320-byte slab arena isolating all 25 Linux 2.1.28 `TransportLine` heap allocation sites (312-byte `operator new` calls immediately followed by `TransportLine::TransportLine`) across 9 functions:
+- `TransportLine::unmergeTransportLine` (1), `TransportBeltConnectable` creation/loading ctors (2+2), `InstanceLoader<UndergroundBelt>` / `UndergroundBeltPrototype::createInternal` (2+2), `InstanceLoader<Splitter>` / `SplitterPrototype::createInternal` (6+6), `InstanceLoader<LaneSplitter>` / `LaneSplitterPrototype::createInternal` (2+2).
+- `TransportLineDeserialiser::TransportLineRecord` and stronger-alignment requests (`align > 16`) are excluded.
+- **False-sharing check:** At phase 48, adjacent 320B slots share one 64B line holding `obj[i]+0x110..0x137` and `obj[i+1]+0x00..0x0f`. Disassembly of `TransportLine::update`, `move`, `unsquash`, `activateSideInputs`, and `SplitterLogic::resolveSplitting` confirmed zero accesses to `+0x110..0x13f` and zero writes to `+0x00..+0x0f`.
+- **Modes:** `0`=off, `1`/`48`=48B phase shift, `2`=0B control (identical dedicated arena), `16`/`32`=16B/32B shift.
+- **3-build discovery (`FA_SYM=0`, `--version`):** `sites=25 funcs=9/9` on headless, GUI, and Steam; `total hooks 266/266 patches 42/42`; `hook_targets.py` reported 308 sites and 0 branches leading into replaced bytes on all 3 builds.
+- **Unit & sanitizer tests:** `tl_phase` passed on `libfa_test.so`, `libfa_ubsan.so`, `libfa_clang.so`, `asan_pool_tl_phase`, and `tsan_pool_tl_phase`. `check_fma.sh` and `check_prologue.sh` passed on release, v3, v4, and clang builds.
+
+### Stage A — Allocation & Phase Verification (Intel, `1×500`, `FA_STATS=2`)
+Session `20270102T110217Z-e43593f0c57b`, 10/10 complete, 10/10 strict vanilla checksum matches:
+- `sites=25 funcs=9/9` on every save; **8,442,331 total allocations**, 100.00% phase accuracy (`ph=0` all in bucket 0, `ph=48` all in bucket 48):
+  - `Megabase_600`: 684,278
+  - `clux`: 1,964,348
+  - `abucnasty`: 1,492,854
+  - `8M-ammo`: 1,384,034
+  - `8M-prom`: 2,916,817
+
+### Stage B — Live Benchmarks (Intel & AMD, `2×1500`, `FA_STATS=0`, strict checksums)
+Session `20270102T110659Z-2ede00b87b02`, 60/60 complete, 60/60 strict vanilla checksum matches.
+
+| Server | Save | `all_opt` (UPS) | `ph=0` (UPS) | `ph=48` (UPS) | `ph=0` vs `opt` | `ph=48` vs `ph=0` | `ph=48` vs `opt` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Intel | `Megabase_600` | 213.73 | 213.45 | 212.74 | `-0.13%` | `-0.34%` | `-0.46%` |
+| Intel | `clux` | 111.92 | 112.16 | 111.91 | `+0.21%` | `-0.22%` | `-0.01%` |
+| Intel | `abucnasty` | 176.45 | 176.75 | 176.52 | `+0.17%` | `-0.13%` | `+0.04%` |
+| Intel | `8M-ammo` | 230.48 | 230.63 | 230.41 | `+0.07%` | `-0.10%` | `-0.03%` |
+| Intel | `8M-prom` | 75.43 | 75.41 | 75.35 | `-0.03%` | `-0.08%` | `-0.12%` |
+| **Intel** | **Geomean** | — | — | — | **`+0.06%`** | **`-0.17%`** | **`-0.12%`** |
+| AMD | `Megabase_600` | 137.22 | 138.37 | 136.99 | `+0.84%` | `-1.00%` | `-0.17%` |
+| AMD | `clux` | 71.54 | 71.24 | 71.36 | `-0.41%` | `+0.16%` | `-0.25%` |
+| AMD | `abucnasty` | 118.30 | 118.53 | 119.53 | `+0.20%` | `+0.84%` | `+1.04%` |
+| AMD | `8M-ammo` | 152.22 | 151.69 | 151.42 | `-0.35%` | `-0.18%` | `-0.52%` |
+| AMD | `8M-prom` | 48.40 | 48.51 | 48.15 | `+0.24%` | `-0.76%` | `-0.52%` |
+| **AMD** | **Geomean** | — | — | — | **`+0.10%`** | **`-0.19%`** | **`-0.09%`** |
+
+- **Verdict:** **Null / slight regression.** Arena isolation alone (`ph=0` vs `opt`) is flat (`+0.06%` Intel / `+0.10%` AMD), and the pure 48-byte phase shift (`ph=48` vs `ph=0`) is slightly negative on both CPUs (`-0.17%` Intel, 5/5 saves negative; `-0.19%` AMD). Do not promote to `FA_ALL_OPT=1`; kept opt-in behind `FA_TL_PHASE=0`.

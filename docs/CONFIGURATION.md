@@ -150,6 +150,7 @@ These experiments are off by default on `2.1.28-experiemental`. The table record
 | `FA_EOL_DYN_CPU` | `-1` | Yes | Optional CPU pin override for the `FA_EOL_DYN` scout thread. |
 | `FA_CRAFT_OPT` | `0` | Yes | CraftingMachine full-power fast path & 1-entry setup cache (`0`–`4`, Exp 21). |
 | `FA_PHASE_OPT` | `0` | Yes | Dedicated phased 704-byte Inserter arena (`0`, `1`/0B, `2`/16B, `3`/32B, `4`/48B, Exp 17). |
+| `FA_TL_PHASE` | `0` | Yes | Dedicated phased 320-byte `TransportLine` arena covering the 25 `312`-byte constructor/loader/unmerge sites across 9 functions (`0`=off, `1`/`48`=48B, `2`=0B control, `16`/`32`=16B/32B, Exp 70). |
 | `FA_PHASE_EOL_PF` | `0` | Yes | Also prefetch `e2+0x2a0` in Inserter EOL when `FA_PHASE_OPT` is active. |
 | `FA_PHASE_DIAG` | `0` | Yes | Sample Inserter EOL layout/distances (`0`–`1`). |
 | `FA_COLOC_OPT` | `0` | Yes | Constructor-scoped vertical `[Parent | Child]` entity co-location (`0`–`3`, Exp 14). |
