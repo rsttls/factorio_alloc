@@ -156,6 +156,13 @@ FA_TEST_HOOK int      fa_test_lab_slots_p2(int mode, uint8_t *lab,
                                            void (*native_p2)(uint8_t *, const uint8_t *, const uint8_t *, double),
                                            unsigned long *checks, unsigned long *mism);
 FA_TEST_HOOK void     fa_test_lab_slots_stats(unsigned long out[15]);
+
+FA_TEST_HOOK void     fa_test_tt_view_reset(void);
+FA_TEST_HOOK void     fa_test_tt_view_prepare(void);
+FA_TEST_HOOK void     fa_test_tt_view_finish(void);
+FA_TEST_HOOK int      fa_test_tt_view_lookup(int mode, void *sentinel, void *head,
+                                             uintptr_t *out_ents, size_t max_ents);
+FA_TEST_HOOK void     fa_test_tt_view_stats(unsigned long out[16]);
 FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                                             uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out);
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,

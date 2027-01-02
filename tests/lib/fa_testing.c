@@ -847,6 +847,62 @@ void fa_test_lab_slots_stats(unsigned long out[15]) {
     out[14] = __atomic_load_n(&ls_stats.cache_build, __ATOMIC_RELAXED);
 }
 
+void fa_test_tt_view_reset(void) {
+    __atomic_store_n(&tt_batch_active, 0, __ATOMIC_RELEASE);
+    tt_ensure_table();
+    tt_view_reset_batch();
+    memset(&tt_stats, 0, sizeof(tt_stats));
+}
+
+void fa_test_tt_view_prepare(void) {
+    fa_tt_view_on_prepare();
+}
+
+void fa_test_tt_view_finish(void) {
+    fa_tt_view_on_finish();
+}
+
+int fa_test_tt_view_lookup(int mode, void *sentinel, void *head,
+                           uintptr_t *out_ents, size_t max_ents) {
+    FaTtView *v = NULL;
+    if (mode == 1)      v = fa_tt_view_get_live(sentinel, head);
+    else if (mode == 2) v = fa_tt_view_get_shadow(sentinel, head);
+    else                v = fa_tt_view_get_count(sentinel, head);
+    if (!v) return -1;
+
+    uintptr_t end_tagged = v->end_tagged;
+    if ((end_tagged & 1ULL) == 0) return -2;
+    uintptr_t r14 = end_tagged;
+    uintptr_t rbx = (uintptr_t)v->items | 1ULL;
+    size_t n = 0;
+    while (rbx != r14) {
+        uintptr_t ent = *(const uintptr_t *)(rbx - 1U);
+        if (out_ents && n < max_ents) out_ents[n] = ent;
+        n++;
+        rbx += 8U;
+    }
+    return (int)n;
+}
+
+void fa_test_tt_view_stats(unsigned long out[16]) {
+    out[0]  = __atomic_load_n(&tt_stats.batches, __ATOMIC_RELAXED);
+    out[1]  = __atomic_load_n(&tt_stats.outside, __ATOMIC_RELAXED);
+    out[2]  = __atomic_load_n(&tt_stats.singleton, __ATOMIC_RELAXED);
+    out[3]  = __atomic_load_n(&tt_stats.builds, __ATOMIC_RELAXED);
+    out[4]  = __atomic_load_n(&tt_stats.build_ents, __ATOMIC_RELAXED);
+    out[5]  = __atomic_load_n(&tt_stats.hits, __ATOMIC_RELAXED);
+    out[6]  = __atomic_load_n(&tt_stats.hit_ents, __ATOMIC_RELAXED);
+    out[7]  = __atomic_load_n(&tt_stats.in_prog, __ATOMIC_RELAXED);
+    out[8]  = __atomic_load_n(&tt_stats.skip_cap, __ATOMIC_RELAXED);
+    out[9]  = __atomic_load_n(&tt_stats.probe_extra, __ATOMIC_RELAXED);
+    out[10] = __atomic_load_n(&tt_stats.probe_full, __ATOMIC_RELAXED);
+    out[11] = __atomic_load_n(&tt_stats.len2_3, __ATOMIC_RELAXED);
+    out[12] = __atomic_load_n(&tt_stats.len4_15, __ATOMIC_RELAXED);
+    out[13] = __atomic_load_n(&tt_stats.len16p, __ATOMIC_RELAXED);
+    out[14] = __atomic_load_n(&tt_stats.checked, __ATOMIC_RELAXED);
+    out[15] = __atomic_load_n(&tt_stats.mism, __ATOMIC_RELAXED);
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;
