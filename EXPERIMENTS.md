@@ -2391,3 +2391,36 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 
 - **Checksums:** 40/40 match unmodified Factorio (`Intel == AMD`): `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
 - **Verdict: STRONG WIN (`+1.06%` Intel / `+1.30%` AMD, 10/10 saves positive, 99.9984% fast-path hit rate, 0 mismatches).** Remains opt-in (`FA_FLOW_FANOUT=1`) pending user decision on `FA_ALL_OPT=1` promotion.
+
+---
+
+## Exp 69 — `FA_POLL_QUAD=1`, Quad-Neighbor Pollution Diffusion (5 Saves)
+
+**Idea:** In `Surface::update` (`+0x3d49..+0x3f19`), pollution diffusion visits four neighbors (`+Y`, `-Y`, `+X`, `-X`) one at a time, repeating bounds checks and grid lookups on the same three columns. `FA_POLL_QUAD` (`src/fa_poll_quad.c`) fetches all four neighbor `Chunk*` pointers from the three columns up front, issues independent status, pollution, and activation reads together, validates bounds/generation/activation/NaN preconditions before any store, and performs strictly sequential **+Y, -Y, +X, -X** transfers with FMA disabled (`fp-contract=off`), subtracting from the source after each transfer. Mutually exclusive with `FA_POLLUTION_PREFETCH`. Supports Linux 2.1.28 headless, steam, and full/GUI builds. Opt-in (`0` by default).
+
+- **Hooks & unit checks:** `tests/cases/poll_quad.c` passes normal, UBSan, Clang, ASan/UBSan, and TSan (`check_fma.sh` and `check_prologue.sh` pass). Real-binary `--version` checks with `FA_ALL_OPT=1 FA_SYM=0 FA_STATS=2` report `POLL_QUAD hooks 0/0 patches 1/1 on` (`FA_POLL_QUAD=1`, `total hooks 266/266 patches 43/43`) and `2/2 on` (`FA_POLL_QUAD=2`, `total hooks 266/266 patches 44/44`) on headless, full/GUI, and steam. `tests/hook_targets.py` passes on all three builds for both modes (`309`/`310 sites in 294 functions, 0 lead into replaced bytes`). `tests/hook_registers.py` passes on headless (`282 hooked functions, 419 direct calls, 0 registers kept across them`).
+- **Stage A (`20270102T103221Z-def3e762e31a`, Intel, 1×500, `FA_ALL_OPT=1 FA_POLL_QUAD=2 FA_STATS=2`):**
+  - **1,626,063 fast / 778 fallbacks** (**99.9522%** fast-path hit rate, all fallbacks `act=`), **1,626,063 verified checks, `mism=0`** across all 5 saves:
+    - `clux-5M-prom-106`: `fast=266,581 xfer=266,517 no_xfer=64 fb=377 (act=377) checks=266,581 mism=0`
+    - `dmb_abucnasty`: `fast=127,219 xfer=126,973 no_xfer=246 fb=89 (act=89) checks=127,219 mism=0`
+    - `mrx8024-8M-ammo`: `fast=620,374 xfer=620,113 no_xfer=261 fb=103 (act=103) checks=620,374 mism=0`
+    - `mrx8024-8M-prom`: `fast=441,894 xfer=441,178 no_xfer=716 fb=104 (act=104) checks=441,894 mism=0`
+    - `Megabase_600`: `fast=169,995 xfer=169,596 no_xfer=399 fb=105 (act=105) checks=169,995 mism=0`
+- **Stage B (`20270102T103511Z-723cb5f2f118`, Intel & AMD, 2×1500, `FA_STATS=0`, strict checksums, 40/40 match):**
+
+| Server | Save | `FA_ALL_OPT=1` (CV%) | `+ FA_POLL_QUAD=1` (CV%) | Delta % |
+|---|---|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 213.97 (`0.09%`) | 213.97 (`0.06%`) | `-0.00%` |
+| Intel | `clux-5M-prom-106` | 112.03 (`0.07%`) | 112.04 (`0.03%`) | `+0.01%` |
+| Intel | `dmb_abucnasty` | 176.32 (`0.15%`) | 176.56 (`0.06%`) | `+0.13%` |
+| Intel | `mrx8024-8M-ammo` | 230.27 (`0.13%`) | 231.27 (`0.13%`) | **`+0.43%`** |
+| Intel | `mrx8024-8M-prom` | 75.42 (`0.12%`) | 75.21 (`0.43%`) | `-0.28%` |
+| **Intel** | **Geomean (5 saves)** | — | — | **`+0.06%`** |
+| AMD | `Megabase_600_Nauvis_done` | 137.74 (`0.02%`) | 138.30 (`0.65%`) | `+0.40%` |
+| AMD | `clux-5M-prom-106` | 71.50 (`0.14%`) | 71.28 (`0.28%`) | `-0.30%` |
+| AMD | `dmb_abucnasty` | 120.38 (`0.01%`) | 119.16 (`0.10%`) | `-1.01%` |
+| AMD | `mrx8024-8M-ammo` | 151.94 (`0.09%`) | 154.23 (`0.24%`) | **`+1.50%`** |
+| AMD | `mrx8024-8M-prom` | 48.51 (`0.15%`) | 48.64 (`0.08%`) | `+0.26%` |
+| **AMD** | **Geomean (5 saves)** | — | — | **`+0.17%`** |
+
+- **Verdict: TARGETED WIN ON `8M-ammo` (`+0.43%` Intel / `+1.50%` AMD), NEUTRAL OVERALL (`+0.06%` Intel / `+0.17%` AMD geomean, 99.95% fast-path hit rate, 0 mismatches).** Remains opt-in (`FA_POLL_QUAD=1`).
