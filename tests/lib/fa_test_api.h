@@ -160,6 +160,12 @@ FA_TEST_HOOK int      fa_test_eol_sort_list(void *sent, int eol_idx, uint32_t no
 FA_TEST_HOOK int      fa_test_setup_phase_arena(uintptr_t loader_ret_pc, uintptr_t create_ret_pc,
                                                 uint32_t req_size, int phase_flag);
 FA_TEST_HOOK int      fa_test_arena_phase(int aid);
+FA_TEST_HOOK uintptr_t fa_test_arena_caller_pc(int aid);
+FA_TEST_HOOK uint32_t fa_test_decode_tl_new_sites(const uint8_t *code, size_t len, uintptr_t base,
+                                                  uintptr_t znwm_addr, uintptr_t tl_ctor_addr,
+                                                  uintptr_t *out_sites, uint32_t max_sites);
+FA_TEST_HOOK int      fa_test_setup_tl_phase(const uintptr_t *sites, uint32_t count, int flag);
+FA_TEST_HOOK void     fa_test_reset_tl_phase(void);
 FA_TEST_HOOK uint16_t fa_test_slab_bias(const void *p);
 #ifdef __cplusplus
 }

@@ -566,6 +566,59 @@ int fa_test_arena_phase(int aid) {
     return (int)arenas[aid].slot_phase;
 }
 
+FA_TEST_HOOK uintptr_t fa_test_arena_caller_pc(int aid) {
+    if (aid < 0 || aid >= (int)MAX_ARENAS) return 0;
+    return arenas[aid].caller_pc;
+}
+
+FA_TEST_HOOK uint32_t fa_test_decode_tl_new_sites(const uint8_t *code, size_t len, uintptr_t base,
+                                                  uintptr_t znwm_addr, uintptr_t tl_ctor_addr,
+                                                  uintptr_t *out_sites, uint32_t max_sites) {
+    return fa_decode_tl_new_sites(code, len, base, znwm_addr, tl_ctor_addr, out_sites, max_sites);
+}
+
+FA_TEST_HOOK void fa_test_reset_tl_phase(void) {
+    __atomic_store_n(&tl_phase_arena, 0xFFFFU, __ATOMIC_RELEASE);
+    tl_phase_active = 0;
+    tl_phase_bytes = 0;
+    memset(&fa_tl_phase, 0, sizeof(fa_tl_phase));
+    memset(tl_phase_pc_ht, 0, sizeof(tl_phase_pc_ht));
+    __atomic_store_n(&tl_phase_stat_allocs, 0ULL, __ATOMIC_RELAXED);
+    for (int i = 0; i < 5; i++) {
+        __atomic_store_n(&tl_phase_stat_mod64[i], 0ULL, __ATOMIC_RELAXED);
+    }
+}
+
+FA_TEST_HOOK int fa_test_setup_tl_phase(const uintptr_t *sites, uint32_t count, int flag) {
+    ensure_init();
+    fa_test_reset_tl_phase();
+    if (!sites || count == 0U || count > FA_TL_MAX_SITES) return -1;
+    if (fa_tl_phase_decode_flag(flag) < 0) return -1;
+
+    int prev_target = cfg_target_proc;
+    int prev_unwrap = cfg_unwrap;
+    int prev_tl     = cfg_tl_phase;
+
+    cfg_target_proc = 1;
+    cfg_unwrap = 1;
+    cfg_tl_phase = flag;
+    for (uint32_t i = 0; i < count; i++) {
+        fa_tl_phase.sites[i] = sites[i];
+    }
+    fa_tl_phase.site_count = count;
+    fa_tl_phase.func_found = 1U;
+    fa_tl_phase.valid = 1;
+
+    install_tl_phase();
+    int aid = (tl_phase_arena != 0xFFFFU) ? (int)tl_phase_arena : -1;
+
+    cfg_target_proc = prev_target;
+    cfg_unwrap = prev_unwrap;
+    cfg_tl_phase = prev_tl;
+    if (aid < 0) fa_test_reset_tl_phase();
+    return aid;
+}
+
 uint16_t fa_test_slab_bias(const void *p) {
     if (!p) return 0;
     size_t psz = __atomic_load_n(&pool_size, __ATOMIC_ACQUIRE);

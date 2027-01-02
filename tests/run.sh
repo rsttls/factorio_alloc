@@ -92,7 +92,7 @@ run() {
 T=FA_FORCE_INIT=1
 
 # Tests of single features which need no arguments
-feature_cases="avx2_opts cb_skip craft_opt eol_opt phase_opt radar_opt"
+feature_cases="avx2_opts cb_skip craft_opt eol_opt phase_opt radar_opt tl_phase"
 
 # run_features NAME_PREFIX LIB
 run_features() {
