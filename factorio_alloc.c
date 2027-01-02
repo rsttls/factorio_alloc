@@ -118,4 +118,5 @@
 #include "src/fa_poll_quad.c"
 #include "src/fa_lab_slots.c"
 #include "src/fa_tt_view.c"
+#include "src/fa_tl_front.c"
 #include "src/fa_alloc.c"
