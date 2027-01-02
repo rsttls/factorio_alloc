@@ -53,7 +53,7 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 
 | Variable | Default | Vanilla checksum | Description |
 | :--- | :---: | :---: | :--- |
-| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_CB_PREP=1`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2`, `FA_AC_NURBS=1`, `FA_CRAFT_FLOW=1`, `FA_CRAFT_ITEMS=1`, `FA_CRAFT_STEP=1`, `FA_EN_LAZY=3`, `FA_RADAR_QUEUE=1`, `FA_ORBIT_SLOTS=1`, `FA_HUB_COUNTS=1`, `FA_REPACK=2`, `FA_TL_SCHEDULE=1`, `FA_PACK_21=3`, `FA_EOL_PRED=1`, `FA_AC_SPAWN=1` and `FA_INS_STACKS=1`. The last two stay off by default when `FA_AC_FANOUT` or `FA_INS_LAB`, respectively, is set, as these work on the same code. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
+| `FA_ALL_OPT` | `0` | Yes | The `2.1.28` preset enables `FA_HUGE_TEXT=2`, `FA_CB_OPT=2` on AMD / `1` on Intel (via CPUID), `FA_CB_SKIP=3`, `FA_CB_PREP=1`, `FA_EN_OPT=1`, `FA_EN_SPARSE=1`, `FA_EN_WINDOW=1`, `FA_EOL_OPT=2`, `FA_EOL_WIN=4`, `FA_RADAR_OPT=1`, `FA_RADAR_SCAN=4`, `FA_CHART_BATCH=1`, `FA_AC_BLEND=2`, `FA_AC_NURBS=1`, `FA_CRAFT_FLOW=1`, `FA_CRAFT_ITEMS=1`, `FA_CRAFT_STEP=1`, `FA_EN_LAZY=3`, `FA_RADAR_QUEUE=1`, `FA_ORBIT_SLOTS=1`, `FA_HUB_COUNTS=1`, `FA_FLOW_FANOUT=1`, `FA_REPACK=2`, `FA_TL_SCHEDULE=1`, `FA_PACK_21=3`, `FA_EOL_PRED=1`, `FA_AC_SPAWN=1` and `FA_INS_STACKS=1`. The last two stay off by default when `FA_AC_FANOUT` or `FA_INS_LAB`, respectively, is set, as these work on the same code. `FA_OPT_ALL` is an alias. A nonempty `FA_ALL_OPT` takes precedence. Individual flags override in either direction. |
 | `FA_HUGE_TEXT` | `0` (`2` w/ `FA_ALL_OPT`) | Yes | Executable remapping (`0` off, `1` executable, `2` executable and read-only segments). |
 | `FA_CB_OPT` | `0` (`2` AMD / `1` Intel w/ `FA_ALL_OPT`) | Yes | Control behavior worker mode (`0`–`3`, see [technical internals](INTERNALS.md#control-behavior-prefetching-fa_cb_opt)). |
 | `FA_CB_PREFETCHW` | `1` | Yes | Enable the guarded `FA_CB_OPT=2` state write hint when supported. |
@@ -80,7 +80,7 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 | `FA_CRAFT_STEP` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Skip idle output probes and pair electric [crafting calculations](INTERNALS.md#crafting-machines). `1` live, `2` shadow. Explicit `FA_CRAFT_OPT` or `FA_CRAFT_MID` takes precedence and prevents the step hook from installing. |
 | `FA_CRAFT_ITEMS` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Shorten [item checks](INTERNALS.md#crafting-machines) for ingredients and products. `1` live, `2` shadow. |
 | `FA_CRAFT_FLOW` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 47) | Reuse validated [item statistics indices](INTERNALS.md#crafting-machines) for the shared item and quality map. `1` live, `2` shadow. |
-| `FA_FLOW_FANOUT` | `0` | Yes (Exp 68) | Single-lookup 8-precision `FlowStatistics` fanout across items, fluids, kills/builds, electricity, and pollution. `1` live, `2` shadow. Opt-in (not in `FA_ALL_OPT=1`). |
+| `FA_FLOW_FANOUT` | `0` (`1` w/ `FA_ALL_OPT`) | Yes (Exp 68) | Single-lookup 8-precision `FlowStatistics` fanout across items, fluids, kills/builds, electricity, and pollution. `0` disables fanout, `1` runs it live and `2` checks results in shadow mode. |
 | `FA_POLL_QUAD` | `0` | Yes (Exp 69) | Fetch all four pollution neighbors (`+Y`, `-Y`, `+X`, `-X`) from three grid columns in `Surface::update`, validate preconditions before any store, and apply sequential no-FMA transfers. `1` live, `2` shadow. Mutually exclusive with `FA_POLLUTION_PREFETCH`. Opt-in (not in `FA_ALL_OPT=1`). |
 | `FA_LAB_SLOTS` | `0` | Yes (Exp 71) | Cache first-match `researchUnitIngredients` → `stackData` slot indices in a thread-local 8-entry MRU table across `Lab::performResearch` Pass 1 and Pass 2 (re-validated after `EnergySource::drain`). Preserves duplicate-pack first-match order and falls back on refills, missing packs, duplicate ingredient IDs, and NaN/cap edge cases. `1` live, `2` shadow. Opt-in (not in `FA_ALL_OPT=1`). |
 | `FA_TT_VIEW` | `0` | Yes (Exp 72) | Cache repeated dense `Chunk::militaryTargets[force_idx]` intrusive linked lists (`len >= 2`) as compact, ordered `EntityWithOwner*` arrays within a single `TurretTargetManager` batch (`prepare` → read-only parallel `update` → `finish`). Discarded at `finish()` and gated on `tt_batch_active` so calls outside a batch fall straight through to native. `1` live, `2` shadow. Opt-in (not in `FA_ALL_OPT=1`). |
@@ -93,12 +93,12 @@ The supported x86-64 Linux builds of Factorio 2.1.28 are graphical standalone (`
 
 With both presets enabled, `FA_RELAXED=1` selects `FA_CB_SKIP=1` and `FA_EOL_SORT=7`. Hub counts stay enabled. Bitmap preparation requires `FA_CB_SKIP=3`, so it turns off unless you explicitly select mode `3`. Individual flags override preset defaults, including `0`.
 
-To restore the Exp 54 feature set, set `FA_CB_PREP=0 FA_HUB_COUNTS=0`. For `all_opt_max` in Exp 49, also set `FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0`. To reproduce the original `all_opt` baseline of Exp 49, disable the nine modes added there as well.
+Set `FA_FLOW_FANOUT=0` to restore the Exp 67 preset. For Exp 54, also set `FA_CB_PREP=0 FA_HUB_COUNTS=0`. For `all_opt_max` in Exp 49, also set `FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0`. To reproduce the original `all_opt` baseline of Exp 49, disable the nine modes added there as well.
 
 ```bash
 FA_CRAFT_FLOW=0 FA_CRAFT_ITEMS=0 FA_CRAFT_STEP=0 FA_EN_LAZY=0 \
 FA_RADAR_QUEUE=0 FA_ORBIT_SLOTS=0 FA_REPACK=0 FA_TL_SCHEDULE=0 FA_PACK_21=0 \
-FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0 FA_CB_PREP=0 FA_HUB_COUNTS=0
+FA_EOL_PRED=0 FA_AC_SPAWN=0 FA_INS_STACKS=0 FA_CB_PREP=0 FA_HUB_COUNTS=0 FA_FLOW_FANOUT=0
 ```
 
 For the Exp 43 baseline, also set `FA_AC_BLEND=0 FA_AC_NURBS=0`. For the baseline through Exp 42, also set `FA_CB_SKIP=0 FA_CHART_BATCH=0`.

@@ -2390,7 +2390,7 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 | **AMD** | **Geomean (5 saves)** | — | — | **`+1.30%`** |
 
 - **Checksums:** 40/40 match unmodified Factorio (`Intel == AMD`): `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
-- **Verdict: STRONG WIN (`+1.06%` Intel / `+1.30%` AMD, 10/10 saves positive, 99.9984% fast-path hit rate, 0 mismatches).** Remains opt-in (`FA_FLOW_FANOUT=1`) pending user decision on `FA_ALL_OPT=1` promotion.
+- **Verdict: STRONG WIN (`+1.06%` Intel / `+1.30%` AMD, 10/10 saves positive, 99.9984% fast-path hit rate, 0 mismatches).** Added to `FA_ALL_OPT=1` after Exp 73. Set `FA_FLOW_FANOUT=0` to reproduce the baseline used in Exps 68–73.
 
 ---
 

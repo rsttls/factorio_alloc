@@ -117,7 +117,7 @@ static int ensure_init(void) {
         if (cfg_hub_counts < 0 || cfg_hub_counts > 2) cfg_hub_counts = 0;
         cfg_ins_stacks   = target_proc ? env_flag("FA_INS_STACKS", cfg_all_opt && env_flag("FA_INS_LAB", 0) <= 0 ? 1 : 0) : 0;
         if (cfg_ins_stacks < 0 || cfg_ins_stacks > 2) cfg_ins_stacks = 0;
-        cfg_flow_fanout  = target_proc ? env_flag("FA_FLOW_FANOUT", 0) : 0;
+        cfg_flow_fanout  = target_proc ? env_flag("FA_FLOW_FANOUT", cfg_all_opt ? 1 : 0) : 0;
         if (cfg_flow_fanout < 0 || cfg_flow_fanout > 2) cfg_flow_fanout = 0;
         cfg_poll_quad    = target_proc ? env_flag("FA_POLL_QUAD", 0) : 0;
         if (cfg_poll_quad < 0 || cfg_poll_quad > 2) cfg_poll_quad = 0;

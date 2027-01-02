@@ -36,6 +36,7 @@ FA_AC_BLEND=2    | -                         | acb=2(on=1)     | ac_blend
 FA_AC_NURBS=1    | -                         | acn=1(on=1)     | ac_nurbs
 FA_AC_SPAWN=1    | -                         | ac_spawn=1(on=1)    | ac_spawn
 FA_HUB_COUNTS=1  | -                         | hubc=1(on=1)        | hub_counts
+FA_FLOW_FANOUT=1 | -                         | flowf=1(on=1)       | flow_fanout
 FA_ORBIT_SLOTS=1 | -                         | orbit=1(on=1)       | orbit_slots
 FA_INS_STACKS=1  | -                         | ins_stacks=1(on=1)  | ins_stacks
 FA_CRAFT_FLOW=1  | -                         | craft_flow=1(on=1)  | craft_checks
