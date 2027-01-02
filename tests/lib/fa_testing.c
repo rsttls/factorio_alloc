@@ -785,6 +785,68 @@ int fa_test_poll_quad(int mode, uint8_t *node, const uint8_t *settings,
     return fa_poll_quad_live(node, settings);
 }
 
+void fa_test_lab_slots_reset(void) {
+    memset(&tls_ls_cache, 0, sizeof(tls_ls_cache));
+    memset(&tls_ls_shadow, 0, sizeof(tls_ls_shadow));
+    memset(&ls_stats, 0, sizeof(ls_stats));
+}
+
+int fa_test_lab_slots_p1(int mode, uint8_t *lab,
+                         const uint8_t *ing_beg, const uint8_t *ing_end,
+                         double d_base,
+                         double (*native_p1)(uint8_t *, const uint8_t *, const uint8_t *, double, int *),
+                         unsigned long *checks, unsigned long *mism) {
+    if (mode == 2) {
+        __atomic_store_n(&ls_stats.p1_checks, 0UL, __ATOMIC_RELAXED);
+        __atomic_store_n(&ls_stats.p1_mism, 0UL, __ATOMIC_RELAXED);
+        int rc = fa_lab_slots_p1_shadow_enter(lab, ing_beg, ing_end, d_base);
+        int returned_early = 0;
+        double native_d = native_p1 ? native_p1(lab, ing_beg, ing_end, d_base, &returned_early) : d_base;
+        if (returned_early) fa_lab_slots_shadow_epilogue();
+        else                fa_lab_slots_p1_shadow_verify(d_base, native_d);
+        if (checks) *checks = __atomic_load_n(&ls_stats.p1_checks, __ATOMIC_RELAXED);
+        if (mism)   *mism   = __atomic_load_n(&ls_stats.p1_mism, __ATOMIC_RELAXED);
+        return rc;
+    }
+    return fa_lab_slots_p1_count(lab, ing_beg, ing_end, d_base);
+}
+
+int fa_test_lab_slots_p2(int mode, uint8_t *lab,
+                         const uint8_t *ing_beg, const uint8_t *ing_end,
+                         double consume_amount,
+                         void (*native_p2)(uint8_t *, const uint8_t *, const uint8_t *, double),
+                         unsigned long *checks, unsigned long *mism) {
+    if (mode == 2) {
+        __atomic_store_n(&ls_stats.p2_checks, 0UL, __ATOMIC_RELAXED);
+        __atomic_store_n(&ls_stats.p2_mism, 0UL, __ATOMIC_RELAXED);
+        int rc = fa_lab_slots_p2_shadow_enter(lab, ing_beg, ing_end, consume_amount);
+        if (native_p2) native_p2(lab, ing_beg, ing_end, consume_amount);
+        fa_lab_slots_p2_shadow_verify(lab);
+        if (checks) *checks = __atomic_load_n(&ls_stats.p2_checks, __ATOMIC_RELAXED);
+        if (mism)   *mism   = __atomic_load_n(&ls_stats.p2_mism, __ATOMIC_RELAXED);
+        return rc;
+    }
+    return fa_lab_slots_p2_count(lab, ing_beg, ing_end, consume_amount);
+}
+
+void fa_test_lab_slots_stats(unsigned long out[15]) {
+    out[0]  = __atomic_load_n(&ls_stats.p1_fast, __ATOMIC_RELAXED);
+    out[1]  = __atomic_load_n(&ls_stats.p1_fb_dur, __ATOMIC_RELAXED);
+    out[2]  = __atomic_load_n(&ls_stats.p1_fb_miss, __ATOMIC_RELAXED);
+    out[3]  = __atomic_load_n(&ls_stats.p1_fb_cap, __ATOMIC_RELAXED);
+    out[4]  = __atomic_load_n(&ls_stats.p1_checks, __ATOMIC_RELAXED);
+    out[5]  = __atomic_load_n(&ls_stats.p1_mism, __ATOMIC_RELAXED);
+    out[6]  = __atomic_load_n(&ls_stats.p2_fast, __ATOMIC_RELAXED);
+    out[7]  = __atomic_load_n(&ls_stats.p2_fb_refill, __ATOMIC_RELAXED);
+    out[8]  = __atomic_load_n(&ls_stats.p2_fb_miss, __ATOMIC_RELAXED);
+    out[9]  = __atomic_load_n(&ls_stats.p2_fb_cap, __ATOMIC_RELAXED);
+    out[10] = __atomic_load_n(&ls_stats.p2_checks, __ATOMIC_RELAXED);
+    out[11] = __atomic_load_n(&ls_stats.p2_mism, __ATOMIC_RELAXED);
+    out[12] = __atomic_load_n(&ls_stats.cache_hit0, __ATOMIC_RELAXED);
+    out[13] = __atomic_load_n(&ls_stats.cache_hitn, __ATOMIC_RELAXED);
+    out[14] = __atomic_load_n(&ls_stats.cache_build, __ATOMIC_RELAXED);
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;

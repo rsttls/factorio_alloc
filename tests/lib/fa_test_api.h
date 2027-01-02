@@ -144,6 +144,18 @@ FA_TEST_HOOK void     fa_test_flow_fanout(int is_key3, int mode, uint8_t *fs, ui
 FA_TEST_HOOK int      fa_test_poll_quad(int mode, uint8_t *node, const uint8_t *settings,
                                         void (*native_fn)(uint8_t *, const uint8_t *),
                                         unsigned long *checks, unsigned long *mism);
+FA_TEST_HOOK void     fa_test_lab_slots_reset(void);
+FA_TEST_HOOK int      fa_test_lab_slots_p1(int mode, uint8_t *lab,
+                                           const uint8_t *ing_beg, const uint8_t *ing_end,
+                                           double d_base,
+                                           double (*native_p1)(uint8_t *, const uint8_t *, const uint8_t *, double, int *),
+                                           unsigned long *checks, unsigned long *mism);
+FA_TEST_HOOK int      fa_test_lab_slots_p2(int mode, uint8_t *lab,
+                                           const uint8_t *ing_beg, const uint8_t *ing_end,
+                                           double consume_amount,
+                                           void (*native_p2)(uint8_t *, const uint8_t *, const uint8_t *, double),
+                                           unsigned long *checks, unsigned long *mism);
+FA_TEST_HOOK void     fa_test_lab_slots_stats(unsigned long out[15]);
 FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                                             uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out);
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
