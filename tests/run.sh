@@ -226,6 +226,7 @@ suite_quick() {
     run "poll_quad"                           300 libfa_test.so $T -- $B/poll_quad
     run "lab_slots"                           300 libfa_test.so $T -- $B/lab_slots
     run "tt_view"                             300 libfa_test.so $T -- $B/tt_view
+    run "tl_front"                            300 libfa_test.so $T -- $B/tl_front
     run "ins_stacks"                          300 libfa_test.so $T -- $B/ins_stacks
     run "ins_motion"                          300 libfa_test.so $T -- $B/ins_motion
     run "ins_motion FA_SYM=0"                 300 libfa_test.so $T FA_SYM=0 -- $B/ins_motion

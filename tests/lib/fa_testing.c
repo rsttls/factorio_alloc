@@ -903,6 +903,30 @@ void fa_test_tt_view_stats(unsigned long out[16]) {
     out[15] = __atomic_load_n(&tt_stats.mism, __ATOMIC_RELAXED);
 }
 
+void fa_test_tl_front_reset(void) {
+    memset(&tl_front_stats, 0, sizeof(tl_front_stats));
+}
+
+uintptr_t fa_test_tl_front_eval(const uint8_t *src, const uint8_t *down,
+                                uint64_t tick, uint32_t depth,
+                                int do_prefetch, int record_stats) {
+    return fa_tl_front_eval(src, down, tick, depth, do_prefetch, record_stats);
+}
+
+void fa_test_tl_front_stats(unsigned long out[11]) {
+    out[0]  = __atomic_load_n(&tl_front_stats.calls, __ATOMIC_RELAXED);
+    out[1]  = __atomic_load_n(&tl_front_stats.empty, __ATOMIC_RELAXED);
+    out[2]  = __atomic_load_n(&tl_front_stats.gap_ge, __ATOMIC_RELAXED);
+    out[3]  = __atomic_load_n(&tl_front_stats.bad_state, __ATOMIC_RELAXED);
+    out[4]  = __atomic_load_n(&tl_front_stats.prefetched, __ATOMIC_RELAXED);
+    out[5]  = __atomic_load_n(&tl_front_stats.down_already, __ATOMIC_RELAXED);
+    out[6]  = __atomic_load_n(&tl_front_stats.depth_cap, __ATOMIC_RELAXED);
+    out[7]  = __atomic_load_n(&tl_front_stats.down_speed0, __ATOMIC_RELAXED);
+    out[8]  = __atomic_load_n(&tl_front_stats.down_blocked_pre, __ATOMIC_RELAXED);
+    out[9]  = __atomic_load_n(&tl_front_stats.side_conn, __ATOMIC_RELAXED);
+    out[10] = __atomic_load_n(&tl_front_stats.same_line, __ATOMIC_RELAXED);
+}
+
 int fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                           uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out) {
     static uint16_t empty;

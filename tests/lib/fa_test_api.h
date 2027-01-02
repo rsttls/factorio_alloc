@@ -163,6 +163,12 @@ FA_TEST_HOOK void     fa_test_tt_view_finish(void);
 FA_TEST_HOOK int      fa_test_tt_view_lookup(int mode, void *sentinel, void *head,
                                              uintptr_t *out_ents, size_t max_ents);
 FA_TEST_HOOK void     fa_test_tt_view_stats(unsigned long out[16]);
+
+FA_TEST_HOOK void     fa_test_tl_front_reset(void);
+FA_TEST_HOOK uintptr_t fa_test_tl_front_eval(const uint8_t *src, const uint8_t *down,
+                                              uint64_t tick, uint32_t depth,
+                                              int do_prefetch, int record_stats);
+FA_TEST_HOOK void     fa_test_tl_front_stats(unsigned long out[11]);
 FA_TEST_HOOK int      fa_test_sp_chunks_run(uint8_t *cur, uint8_t *end, uint64_t idx, const uint8_t *frame,
                                             uint8_t *platform, uint16_t empty_tile, FaSpcTestOut *out);
 FA_TEST_HOOK int      fa_test_decode_entity_pos(const uint8_t *code, size_t len,
