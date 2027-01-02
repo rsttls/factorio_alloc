@@ -2328,3 +2328,32 @@ Does a game go on in the same way after it was saved and loaded? This matters fo
 | the same with `FA_CB_SKIP=3 FA_CB_PREP=1` | 2374807757 | 811391603 | 3467142397 | 395623719 | 1019039997 |
 
 **Result:** the new schedule costs nothing measurable. `FA_CB_SKIP=1` gives about 0.6% over mode 3, and with mode 3 the relaxed preset would go on in the same way after loading. Preset not changed.
+
+---
+
+## Exp 67 — `FA_ALL_OPT=1` Against Unmodified Factorio, and the Cost of `0d7e126` (5 Saves)
+
+**Question:** how much does the preset gain now (the last full comparison is Exp 44), and does `0d7e126`, which calls the entity loops from the code of the game so that exceptions can pass them, cost speed?
+
+**Sessions:** `20270102T081734Z-5c12024f71c2` (`glibc` and `0e60fbf` in turn) and directly after it `20270102T083336Z-8df6f627b430` (`48c48fa`, the code before `0d7e126`). Intel and AMD, 2×1500 ticks for each, `FA_STATS=0`. All 60 runs are complete.
+
+| Server | Save | `glibc` | `48c48fa` | `0e60fbf` | `0e60fbf` vs `glibc` | `0e60fbf` vs `48c48fa` |
+|---|---|---:|---:|---:|---:|---:|
+| Intel | `Megabase_600_Nauvis_done` | 122.52 | 215.23 | 214.92 | `+75.42%` | `-0.14%` |
+| Intel | `clux-5M-prom-106` | 75.52 | 112.52 | 112.50 | `+48.96%` | `-0.01%` |
+| Intel | `dmb_abucnasty` | 111.90 | 177.44 | 177.44 | `+58.56%` | `-0.00%` |
+| Intel | `mrx8024-8M-ammo` | 126.21 | 232.37 | 232.52 | `+84.24%` | `+0.07%` |
+| Intel | `mrx8024-8M-prom` | 47.55 | 75.71 | 75.80 | `+59.41%` | `+0.12%` |
+| **Intel** | **Geomean (5 saves)** | — | — | — | **`+64.84%`** | **`+0.01%`** |
+| AMD | `Megabase_600_Nauvis_done` | 77.53 | 140.01 | 138.35 | `+78.46%` | `-1.18%` |
+| AMD | `clux-5M-prom-106` | 49.52 | 72.10 | 71.88 | `+45.14%` | `-0.30%` |
+| AMD | `dmb_abucnasty` | 71.85 | 119.05 | 119.75 | `+66.66%` | `+0.59%` |
+| AMD | `mrx8024-8M-ammo` | 79.13 | 149.23 | 153.80 | `+94.36%` | `+3.06%` |
+| AMD | `mrx8024-8M-prom` | 31.78 | 48.89 | 48.84 | `+53.70%` | `-0.09%` |
+| **AMD** | **Geomean (5 saves)** | — | — | — | **`+66.76%`** | **`+0.41%`** |
+
+- **Checksums:** all runs equal unmodified Factorio on both servers: `Megabase_600=1148020752`, `clux=4212373921`, `abucnasty=1560402840`, `8M-ammo=1524464054`, `8M-prom=764029196`.
+- **Noise:** the two runs of one variant differ by at most 0.24% (coefficient of variation) on Intel. On AMD it is up to 2.1% for `abucnasty` and 4.6% for `8M-ammo` with `48c48fa`, which explains the `+3.06%`. The versions ran in two sessions, not in turn. AMD swapped out 32 MiB and 4 MiB, and nothing back in.
+- **Compare modes on `Megabase_600`** (laptop, 1500 ticks, `2fd4ac6`): vanilla checksum and no mismatch with every `=2` mode of the preset features, `FA_AC_BLEND=3` and `FA_EN_WINDOW=3`. The table of `FA_CB_SKIP` is rebuilt 3 times.
+
+**Result:** `FA_ALL_OPT=1` is **`+64.8%` on Intel and `+66.8%` on AMD** faster than unmodified Factorio, `+52.1%` and `+56.0%` in Exp 44. `0d7e126` costs nothing measurable.
